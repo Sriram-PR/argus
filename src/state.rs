@@ -1,0 +1,252 @@
+use crate::config;
+use chrono::{DateTime, Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Changed,
+    CantCheck,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CheckResult {
+    pub id: String,
+    pub status: Status,
+    pub detail: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+    pub since: DateTime<Local>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Finding {
+    pub time: DateTime<Local>,
+    pub text: String,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub interval_minutes: u32,
+    pub first_check_delay_seconds: u32,
+    pub notifications: bool,
+    pub defer_while_gaming: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { interval_minutes: 60, first_check_delay_seconds: 120, notifications: true, defer_while_gaming: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct AppState {
+    pub settings: Settings,
+    pub muted: Vec<String>,
+    pub results: Vec<CheckResult>,
+    pub findings: Vec<Finding>,
+    pub known_startup: Vec<String>,
+    pub known_apps: Vec<String>,
+    pub last_event_check: Option<DateTime<Local>>,
+    pub last_run: Option<DateTime<Local>>,
+    pub next_run: Option<DateTime<Local>>,
+    pub last_heartbeat: Option<DateTime<Local>>,
+    pub last_reminder: Option<DateTime<Local>>,
+    pub last_daily_log: Option<NaiveDate>,
+    pub runs_since_heartbeat: u32,
+}
+
+impl AppState {
+    pub fn is_muted(&self, id: &str) -> bool { self.muted.iter().any(|m| m == id) }
+    pub fn result(&self, id: &str) -> Option<&CheckResult> { self.results.iter().find(|r| r.id == id) }
+
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let live = self.results.iter().filter(|r| !self.is_muted(&r.id));
+        let (mut ch, mut cc) = (0, 0);
+        for r in live {
+            match r.status {
+                Status::Changed => ch += 1,
+                Status::CantCheck => cc += 1,
+                Status::Ok => {}
+            }
+        }
+        (ch, cc, self.findings.iter().filter(|f| !f.dismissed).count())
+    }
+}
+
+/// Old watchdog.ps1 state.json, read once so the first run doesn't report every app as new.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldState {
+    #[serde(rename = "Startup")]
+    startup: Vec<String>,
+    #[serde(rename = "Apps")]
+    apps: Vec<String>,
+    #[serde(rename = "LastEventCheck")]
+    last_event_check: Option<String>,
+    #[serde(rename = "LastHeartbeat")]
+    last_heartbeat: Option<String>,
+}
+
+fn parse_local(s: &Option<String>) -> Option<DateTime<Local>> {
+    let s = s.as_deref()?;
+    let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()?;
+    naive.and_local_timezone(Local).single()
+}
+
+pub fn load() -> AppState {
+    let path = config::state_file();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(s) = serde_json::from_str::<AppState>(&text) {
+            return s;
+        }
+    }
+    let mut s = AppState::default();
+    if let Ok(text) = std::fs::read_to_string(config::old_state_file()) {
+        if let Ok(old) = serde_json::from_str::<OldState>(text.trim_start_matches('\u{feff}')) {
+            s.known_startup = old.startup;
+            s.known_apps = old.apps;
+            s.last_event_check = parse_local(&old.last_event_check);
+            s.last_heartbeat = parse_local(&old.last_heartbeat);
+        }
+    }
+    s
+}
+
+pub fn save(s: &AppState) -> Result<(), String> {
+    let path = config::state_file();
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("could not write state: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("could not save state: {e}"))
+}
+
+/// Loads, changes and saves the state while holding the lock, so the tray and the window never overwrite each other.
+pub fn update<R>(f: impl FnOnce(&mut AppState) -> R) -> Result<R, String> {
+    let _g = Lock::acquire("Local\\SettingsWatchdogState");
+    let mut s = load();
+    let r = f(&mut s);
+    save(&s)?;
+    Ok(r)
+}
+
+pub fn modified_time() -> Option<std::time::SystemTime> {
+    std::fs::metadata(config::state_file()).and_then(|m| m.modified()).ok()
+}
+
+
+pub struct Lock(windows_sys::Win32::Foundation::HANDLE);
+
+impl Lock {
+    pub fn acquire(name: &str) -> Lock {
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let w = wide(name);
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, w.as_ptr());
+            if !h.is_null() {
+                WaitForSingleObject(h, 60_000);
+            }
+            Lock(h)
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::ReleaseMutex;
+        if !self.0.is_null() {
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub struct SingleInstance(windows_sys::Win32::Foundation::HANDLE);
+
+impl SingleInstance {
+    pub fn try_new(name: &str) -> Option<SingleInstance> {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let w = wide(name);
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, w.as_ptr());
+            if h.is_null() {
+                return Some(SingleInstance(h));
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return None;
+            }
+            Some(SingleInstance(h))
+        }
+    }
+
+    pub fn is_running(name: &str) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        let w = wide(name);
+        unsafe {
+            let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, w.as_ptr());
+            if h.is_null() {
+                false
+            } else {
+                CloseHandle(h);
+                true
+            }
+        }
+    }
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+
+/// Line types, padded like the old watchdog.ps1 log so old and new lines line up.
+pub fn log_lines(kind: &str, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let stamp = Local::now().format("%Y-%m-%d %H:%M");
+    let path = config::log_file();
+    let _g = Lock::acquire("Local\\SettingsWatchdogLog");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        for l in lines {
+            let _ = writeln!(f, "{stamp}  {kind:<10} {l}");
+        }
+    }
+    trim_log(&path);
+}
+
+pub fn log(kind: &str, line: impl Into<String>) { log_lines(kind, &[line.into()]); }
+
+fn trim_log(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > 2200 {
+        let keep = lines[lines.len() - 2000..].join("\r\n") + "\r\n";
+        let _ = std::fs::write(path, keep);
+    }
+}
+
+pub fn read_log_tail(max: usize) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(config::log_file()) else { return vec![] };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<String> = text.lines().map(|l| l.trim_start_matches('\u{feff}').to_string()).collect();
+    let start = lines.len().saturating_sub(max);
+    lines[start..].to_vec()
+}

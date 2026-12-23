@@ -1,0 +1,184 @@
+use crate::checks::{run_key, startup_folder, CREATE_NO_WINDOW};
+use crate::config::{self, Check, Expected, Kind};
+use crate::state::{self, CheckResult};
+use std::os::windows::process::CommandExt;
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    Script { script: String, admin: bool },
+    Open { target: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub summary: String,
+    pub action: Action,
+}
+
+fn q(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+
+fn ps_path(reg: &str) -> String {
+    let p = reg.replace(":\\", "\\");
+    let (hive, rest) = p.split_once('\\').unwrap_or((&p, ""));
+    format!("{}:\\{}", hive.to_ascii_uppercase(), rest)
+}
+
+fn is_hklm(path: &str) -> bool { path.to_ascii_uppercase().starts_with("HKLM") }
+
+fn disable_approved(approved: &str, name: &str) -> String {
+    format!(
+        "$path = {p}\nif (-not (Test-Path $path)) {{ New-Item -Path $path -Force | Out-Null }}\n# 03 = disabled (same as switching it off in Task Manager > Startup apps)\nNew-ItemProperty -Path $path -Name {n} -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null",
+        p = q(&ps_path(approved)),
+        n = q(name)
+    )
+}
+
+pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
+    if let Some(custom) = &check.fix {
+        if custom.trim().eq_ignore_ascii_case("none") {
+            return None;
+        }
+        return Some(Plan {
+            summary: "Runs the fix written in checks.toml for this check.".into(),
+            action: Action::Script { script: custom.clone(), admin: check.fix_admin.unwrap_or(true) },
+        });
+    }
+    let script = |s: String, admin: bool| Action::Script { script: s, admin: check.fix_admin.unwrap_or(admin) };
+    let p = match &check.kind {
+        Kind::Registry { path, value, expected } => {
+            let (val, ty) = match expected {
+                Expected::Int(i) => (i.to_string(), "DWord"),
+                Expected::Bool(b) => ((*b as i32).to_string(), "DWord"),
+                Expected::Text(t) => (q(t), "String"),
+            };
+            Plan {
+                summary: format!("Sets {value} back to {expected}."),
+                action: script(
+                    format!(
+                        "$path = {p}\nif (-not (Test-Path $path)) {{ New-Item -Path $path -Force | Out-Null }}\nNew-ItemProperty -Path $path -Name {n} -Value {val} -PropertyType {ty} -Force | Out-Null",
+                        p = q(&ps_path(path)),
+                        n = q(value)
+                    ),
+                    is_hklm(path),
+                ),
+            }
+        }
+        Kind::RegistryAbsent { path, value } => Plan {
+            summary: format!("Deletes the registry value {value}."),
+            action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), is_hklm(path)),
+        },
+        Kind::StartupRun { hive, value } => {
+            let (_, approved) = run_key(hive);
+            Plan { summary: format!("Turns off '{value}' starting with Windows (it stays installed)."), action: script(disable_approved(&approved, value), is_hklm(&approved)) }
+        }
+        Kind::StartupFolder { scope, file } => {
+            let (_, approved) = startup_folder(scope);
+            Plan { summary: format!("Turns off '{file}' starting with Windows (the shortcut stays)."), action: script(disable_approved(&approved, file), is_hklm(&approved)) }
+        }
+        Kind::TaskDisabled { task } => Plan {
+            summary: format!("Disables the scheduled task '{task}' (it isn't deleted)."),
+            action: script(format!("Get-ScheduledTask -TaskName {} | Disable-ScheduledTask | Out-Null", q(task)), true),
+        },
+        Kind::Service { service, start } => Plan {
+            summary: format!("Sets the {service} service to start {start}. It doesn't start or stop it now."),
+            action: script(format!("Set-Service -Name {} -StartupType {}", q(service), start), true),
+        },
+        Kind::DeliveryOptimization { .. } => Plan {
+            summary: "Opens Settings > Windows Update > Delivery Optimization. Turn off 'Allow downloads from other devices'.".into(),
+            action: Action::Open { target: "ms-settings:delivery-optimization".into() },
+        },
+        Kind::StoreAppsAbsent { .. } => {
+            if result.items.is_empty() {
+                return None;
+            }
+            let names = result.items.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
+            Plan {
+                summary: format!("Removes {} for all accounts and from the default apps for new accounts.", result.items.join(", ")),
+                action: script(
+                    format!(
+                        "foreach ($n in @({names})) {{\n    Get-AppxPackage -AllUsers -Name $n | Remove-AppxPackage -AllUsers\n    Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n | Remove-AppxProvisionedPackage -Online -AllUsers | Out-Null\n    \"removed $n\"\n}}"
+                    ),
+                    true,
+                ),
+            }
+        }
+        Kind::ProgramsAbsent { .. } => Plan {
+            summary: format!("Opens Settings > Apps > Installed apps so you can uninstall: {}.", result.items.join(", ")),
+            action: Action::Open { target: "ms-settings:appsfeatures".into() },
+        },
+        Kind::ProcessAbsent { process } => Plan {
+            summary: format!("Closes {process}.exe (it doesn't uninstall it)."),
+            action: script(format!("Stop-Process -Name {} -Force", q(process)), false),
+        },
+        Kind::TasksAbsent { .. } | Kind::KnownFolder { .. } | Kind::JsonFlag { .. } => return None,
+    };
+    Some(p)
+}
+
+pub fn run(check: &Check, plan: &Plan) -> Result<String, String> {
+    match &plan.action {
+        Action::Open { target } => {
+            std::process::Command::new("explorer.exe").arg(target).spawn().map_err(|e| e.to_string())?;
+            state::log("FIX", format!("{}: opened {target}", check.name));
+            Ok(format!("Opened {target}"))
+        }
+        Action::Script { script, admin } => {
+            let dir = config::fixes_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let ps1 = dir.join(format!("{}-{stamp}.ps1", check.id));
+            let out = dir.join(format!("{}-{stamp}.log", check.id));
+            let body = format!(
+                "# Fix for: {name}\n# Confirmed in the watchdog app on {now}\n$ErrorActionPreference = 'Stop'\n$out = {out}\ntry {{\n    $result = & {{\n{script}\n    }} 2>&1 | Out-String\n    \"FIX OK`n$result\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FIX FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
+                name = check.name,
+                now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
+                out = q(&out.display().to_string()),
+            );
+            // UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII text correctly.
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(body.as_bytes());
+            std::fs::write(&ps1, bytes).map_err(|e| e.to_string())?;
+            let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
+            if *admin {
+                run_elevated("powershell.exe", &args)?;
+            } else {
+                std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .map_err(|e| e.to_string())?;
+            }
+            let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FIX FAILED: the fix produced no result file".into());
+            let first = text.lines().next().unwrap_or("").to_string();
+            state::log("FIX", format!("{}: {first} (script {})", check.name, ps1.display()));
+            if first.starts_with("FIX OK") { Ok(text) } else { Err(text) }
+        }
+    }
+}
+
+fn run_elevated(file: &str, params: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let verb = state::wide("runas");
+    let file = state::wide(file);
+    let params = state::wide(params);
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err("The admin prompt was declined or could not be shown. Nothing was changed.".into());
+        }
+        if !info.hProcess.is_null() {
+            WaitForSingleObject(info.hProcess, 600_000);
+            CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,592 @@
+use crate::config::{Check, Config, Expected, Kind};
+use crate::state::{self, CheckResult, Finding, Status};
+use chrono::{DateTime, Local};
+use regex::Regex;
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::os::windows::process::CommandExt;
+use winreg::enums::*;
+use winreg::RegKey;
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+
+#[derive(Debug, Clone)]
+pub enum RegVal {
+    Int(i64),
+    Text(String),
+    Bin(Vec<u8>),
+}
+
+fn split_hive(path: &str) -> Option<(RegKey, String)> {
+    let p = path.replace(":\\", "\\");
+    let (hive, rest) = p.split_once('\\').unwrap_or((p.as_str(), ""));
+    let key = match hive.to_ascii_uppercase().as_str() {
+        "HKLM" | "HKEY_LOCAL_MACHINE" => RegKey::predef(HKEY_LOCAL_MACHINE),
+        "HKCU" | "HKEY_CURRENT_USER" => RegKey::predef(HKEY_CURRENT_USER),
+        _ => return None,
+    };
+    Some((key, rest.to_string()))
+}
+
+pub fn open_key(path: &str) -> Option<RegKey> {
+    let (root, sub) = split_hive(path)?;
+    root.open_subkey_with_flags(sub, KEY_READ | KEY_WOW64_64KEY).ok()
+}
+
+pub fn reg_read(path: &str, name: &str) -> Option<RegVal> {
+    let key = open_key(path)?;
+    let raw = key.get_raw_value(name).ok()?;
+    Some(convert(&raw.bytes, raw.vtype))
+}
+
+fn convert(bytes: &[u8], vtype: RegType) -> RegVal {
+    match vtype {
+        REG_DWORD if bytes.len() >= 4 => RegVal::Int(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as i64),
+        REG_QWORD if bytes.len() >= 8 => {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&bytes[..8]);
+            RegVal::Int(u64::from_le_bytes(b) as i64)
+        }
+        REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => {
+            let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            RegVal::Text(String::from_utf16_lossy(&u).trim_end_matches('\0').to_string())
+        }
+        _ => RegVal::Bin(bytes.to_vec()),
+    }
+}
+
+impl std::fmt::Display for RegVal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RegVal::Int(i) => write!(f, "{i}"),
+            RegVal::Text(s) => write!(f, "{s}"),
+            RegVal::Bin(b) => write!(f, "{}", b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")),
+        }
+    }
+}
+
+fn matches_expected(v: &RegVal, e: &Expected) -> bool {
+    match (v, e) {
+        (RegVal::Int(a), Expected::Int(b)) => a == b,
+        (RegVal::Int(a), Expected::Bool(b)) => (*a != 0) == *b,
+        (RegVal::Text(a), Expected::Text(b)) => a.eq_ignore_ascii_case(b),
+        (RegVal::Text(a), Expected::Int(b)) => a.trim() == b.to_string(),
+        _ => false,
+    }
+}
+
+/// StartupApproved: first byte even = enabled, odd = disabled, missing = enabled.
+fn approved_enabled(approved_path: &str, name: &str) -> bool {
+    match reg_read(approved_path, name) {
+        Some(RegVal::Bin(b)) if !b.is_empty() => b[0] % 2 == 0,
+        _ => true,
+    }
+}
+
+const HKCU_APPROVED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+const HKLM_APPROVED: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+pub fn run_key(hive: &str) -> (&'static str, String) {
+    match hive.to_ascii_uppercase().as_str() {
+        "HKLM" => (r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run", format!(r"{HKLM_APPROVED}\Run")),
+        "HKLM32" => (r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", format!(r"{HKLM_APPROVED}\Run32")),
+        _ => (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", format!(r"{HKCU_APPROVED}\Run")),
+    }
+}
+
+pub fn startup_folder(scope: &str) -> (std::path::PathBuf, String) {
+    if scope.eq_ignore_ascii_case("all") {
+        let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+        (std::path::PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs\StartUp"), format!(r"{HKLM_APPROVED}\StartupFolder"))
+    } else {
+        let ad = std::env::var("APPDATA").unwrap_or_default();
+        (std::path::PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), format!(r"{HKCU_APPROVED}\StartupFolder"))
+    }
+}
+
+pub fn expand_env(s: &str) -> String {
+    let re = Regex::new(r"%([^%]+)%").unwrap();
+    re.replace_all(s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
+}
+
+fn installed_programs() -> Vec<String> {
+    let mut out = vec![];
+    for (root, path, flags) in [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", KEY_WOW64_32KEY),
+        (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", 0),
+    ] {
+        if let Ok(k) = RegKey::predef(root).open_subkey_with_flags(path, KEY_READ | flags) {
+            for sub in k.enum_keys().flatten() {
+                if let Ok(sk) = k.open_subkey_with_flags(&sub, KEY_READ | flags) {
+                    if let Ok(n) = sk.get_value::<String, _>("DisplayName") {
+                        if !n.trim().is_empty() {
+                            out.push(n);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn enabled_startup() -> Vec<String> {
+    let mut out = vec![];
+    for hive in ["HKCU", "HKLM", "HKLM32"] {
+        let (run, approved) = run_key(hive);
+        if let Some(k) = open_key(run) {
+            for (name, _) in k.enum_values().flatten() {
+                if !name.is_empty() && approved_enabled(&approved, &name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    for scope in ["user", "all"] {
+        let (dir, approved) = startup_folder(scope);
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if e.path().is_file() && !n.eq_ignore_ascii_case("desktop.ini") && approved_enabled(&approved, &n) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn service_start(name: &str) -> Option<String> {
+    let path = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
+    open_key(&path)?;
+    Some(match reg_read(&path, "Start") {
+        Some(RegVal::Int(2)) => "Automatic",
+        Some(RegVal::Int(3)) => "Manual",
+        Some(RegVal::Int(4)) => "Disabled",
+        Some(RegVal::Int(0)) => "Boot",
+        Some(RegVal::Int(1)) => "System",
+        _ => "Unknown",
+    }
+    .to_string())
+}
+
+fn glob_to_regex(glob: &str) -> Regex {
+    let esc = regex::escape(glob).replace(r"\*", ".*").replace(r"\?", ".");
+    Regex::new(&format!("(?i)^{esc}$")).unwrap()
+}
+
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Snapshot {
+    pub appx: Option<Vec<Appx>>,
+    pub appx_error: Option<String>,
+    pub tasks: Option<Vec<Task>>,
+    pub tasks_error: Option<String>,
+    pub do_mode: Option<String>,
+    pub do_error: Option<String>,
+    pub procs: Option<Vec<String>>,
+    pub procs_error: Option<String>,
+    pub events: Option<Vec<Event>>,
+    pub events_error: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Appx {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "IsFramework", default)]
+    pub is_framework: bool,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Task {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "State")]
+    pub state: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Event {
+    #[serde(rename = "Time")]
+    pub time: String,
+    #[serde(rename = "Msg")]
+    pub msg: String,
+}
+
+const SNAPSHOT_PS: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$r = @{}
+try { $r.appx = @(Get-AppxPackage | ForEach-Object { @{ Name = $_.Name; IsFramework = [bool]$_.IsFramework } }) } catch { $r.appx_error = $_.Exception.Message }
+try { $r.tasks = @(Get-ScheduledTask | ForEach-Object { @{ Name = $_.TaskName; State = "$($_.State)" } }) } catch { $r.tasks_error = $_.Exception.Message }
+try { $r.do_mode = "$((Get-DOConfig).DownloadMode)"; if (-not $r.do_mode) { throw 'no download mode returned' } } catch { $r.do_mode = $null; $r.do_error = $_.Exception.Message }
+try { $r.procs = @(Get-Process | Select-Object -ExpandProperty ProcessName -Unique) } catch { $r.procs_error = $_.Exception.Message }
+try {
+  $since = [datetime]::Parse('__SINCE__', [Globalization.CultureInfo]::InvariantCulture)
+  $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime = $since } -ErrorAction SilentlyContinue)
+  $r.events = @($evts | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n")[0]).Trim() } })
+} catch { $r.events_error = $_.Exception.Message }
+$r | ConvertTo-Json -Depth 4 -Compress
+"#;
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub fn encoded_command(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    base64(&bytes)
+}
+
+pub fn snapshot(since: DateTime<Local>) -> Result<Snapshot, String> {
+    let script = SNAPSHOT_PS.replace("__SINCE__", &since.format("%Y-%m-%dT%H:%M:%S").to_string());
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(&script)])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("could not start PowerShell: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let json = text.trim().trim_start_matches('\u{feff}');
+    serde_json::from_str(json).map_err(|e| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        format!("PowerShell snapshot unreadable ({e}); {}", err.lines().next().unwrap_or(""))
+    })
+}
+
+
+struct Eval {
+    status: Status,
+    detail: String,
+    items: Vec<String>,
+}
+
+fn ok(detail: impl Into<String>) -> Eval { Eval { status: Status::Ok, detail: detail.into(), items: vec![] } }
+fn changed(detail: impl Into<String>) -> Eval { Eval { status: Status::Changed, detail: detail.into(), items: vec![] } }
+fn cant(detail: impl Into<String>) -> Eval { Eval { status: Status::CantCheck, detail: detail.into(), items: vec![] } }
+
+struct Ctx<'a> {
+    snap: &'a Result<Snapshot, String>,
+    programs: Vec<String>,
+}
+
+impl Ctx<'_> {
+    fn snap_part<'b, T>(&'b self, get: impl Fn(&'b Snapshot) -> (&'b Option<T>, &'b Option<String>)) -> Result<&'b T, String> {
+        match self.snap {
+            Err(e) => Err(e.clone()),
+            Ok(s) => {
+                let (v, err) = get(s);
+                v.as_ref().ok_or_else(|| err.clone().unwrap_or_else(|| "not returned".into()))
+            }
+        }
+    }
+}
+
+fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
+    match &check.kind {
+        Kind::Registry { path, value, expected } => match reg_read(path, value) {
+            None => changed(format!("expected {expected}, now not set")),
+            Some(v) if matches_expected(&v, expected) => ok(format!("{v}")),
+            Some(v) => changed(format!("expected {expected}, now {v}")),
+        },
+        Kind::RegistryAbsent { path, value } => match reg_read(path, value) {
+            None => ok("not present"),
+            Some(v) => changed(format!("present again: {v}")),
+        },
+        Kind::StartupRun { hive, value } => {
+            let (run, approved) = run_key(hive);
+            if reg_read(run, value).is_none() {
+                cant("startup entry not found (renamed or uninstalled?)")
+            } else if approved_enabled(&approved, value) {
+                changed("set to start with Windows again")
+            } else {
+                ok("disabled")
+            }
+        }
+        Kind::StartupFolder { scope, file } => {
+            let (dir, approved) = startup_folder(scope);
+            if !dir.join(file).exists() {
+                cant("startup shortcut not found (renamed or uninstalled?)")
+            } else if approved_enabled(&approved, file) {
+                changed("set to start with Windows again")
+            } else {
+                ok("disabled")
+            }
+        }
+        Kind::TaskDisabled { task } => match ctx.snap_part(|s| (&s.tasks, &s.tasks_error)) {
+            Err(e) => cant(format!("could not list tasks: {e}")),
+            Ok(tasks) => {
+                let re = glob_to_regex(task);
+                let found: Vec<&Task> = tasks.iter().filter(|t| re.is_match(&t.name)).collect();
+                if found.is_empty() {
+                    cant("task not found (renamed or uninstalled?)")
+                } else if found.iter().any(|t| t.state != "Disabled") {
+                    changed("turned on again")
+                } else {
+                    ok("disabled")
+                }
+            }
+        },
+        Kind::TasksAbsent { task } => match ctx.snap_part(|s| (&s.tasks, &s.tasks_error)) {
+            Err(e) => cant(format!("could not list tasks: {e}")),
+            Ok(tasks) => {
+                let re = glob_to_regex(task);
+                let found: Vec<String> = tasks.iter().filter(|t| re.is_match(&t.name)).map(|t| t.name.clone()).collect();
+                if found.is_empty() { ok("none found") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+            }
+        },
+        Kind::Service { service, start } => match service_start(service) {
+            None => cant("service not found (renamed or uninstalled?)"),
+            Some(s) if s.eq_ignore_ascii_case(start) => ok(s),
+            Some(s) => changed(format!("expected {start}, now {s}")),
+        },
+        Kind::DeliveryOptimization { expected } => match ctx.snap_part(|s| (&s.do_mode, &s.do_error)) {
+            Err(e) => cant(format!("could not read mode: {e}")),
+            Ok(m) if m.eq_ignore_ascii_case(expected) => ok(m.clone()),
+            Ok(m) => changed(format!("expected {expected}, now {m}")),
+        },
+        Kind::KnownFolder { value, expected } => {
+            let usf = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+            match reg_read(usf, value) {
+                Some(RegVal::Text(t)) => {
+                    let now = expand_env(&t);
+                    let want = expand_env(expected);
+                    if now.trim_end_matches('\\').eq_ignore_ascii_case(want.trim_end_matches('\\')) { ok(now) } else { changed(format!("moved to {now}")) }
+                }
+                _ => cant("folder setting not found"),
+            }
+        }
+        Kind::JsonFlag { file, pointer, expected } => {
+            let path = expand_env(file);
+            let Ok(text) = std::fs::read_to_string(&path) else { return cant("settings file not found (moved or uninstalled?)") };
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return cant("settings file unreadable") };
+            match json.pointer(pointer) {
+                None => cant(format!("{pointer} no longer in the file (format changed?)")),
+                Some(v) => {
+                    let same = match (v, expected) {
+                        (serde_json::Value::Bool(a), Expected::Bool(b)) => a == b,
+                        (serde_json::Value::Number(a), Expected::Int(b)) => a.as_i64() == Some(*b),
+                        (serde_json::Value::String(a), Expected::Text(b)) => a == b,
+                        _ => false,
+                    };
+                    if same { ok(v.to_string()) } else { changed(format!("expected {expected}, now {v}")) }
+                }
+            }
+        }
+        Kind::StoreAppsAbsent { pattern } => match (ctx.snap_part(|s| (&s.appx, &s.appx_error)), Regex::new(pattern)) {
+            (_, Err(e)) => cant(format!("bad pattern: {e}")),
+            (Err(e), _) => cant(format!("could not list Store apps: {e}")),
+            (Ok(a), _) if a.len() < 10 => cant(format!("only {} Store apps listed", a.len())),
+            (Ok(a), Ok(re)) => {
+                let mut found: Vec<String> = a.iter().filter(|p| re.is_match(&p.name)).map(|p| p.name.clone()).collect();
+                found.sort();
+                found.dedup();
+                if found.is_empty() { ok("none installed") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+            }
+        },
+        Kind::ProgramsAbsent { pattern } => match Regex::new(pattern) {
+            Err(e) => cant(format!("bad pattern: {e}")),
+            Ok(_) if ctx.programs.len() < 10 => cant(format!("only {} installed programs listed", ctx.programs.len())),
+            Ok(re) => {
+                let found: Vec<String> = ctx.programs.iter().filter(|p| re.is_match(p)).cloned().collect();
+                if found.is_empty() { ok("none installed") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+            }
+        },
+        Kind::ProcessAbsent { process } => match ctx.snap_part(|s| (&s.procs, &s.procs_error)) {
+            Err(e) => cant(format!("could not list processes: {e}")),
+            Ok(p) => {
+                if p.iter().any(|n| n.eq_ignore_ascii_case(process)) { changed("running again") } else { ok("not running") }
+            }
+        },
+    }
+}
+
+
+#[derive(Default, Debug, Clone)]
+pub struct Outcome {
+    pub new_issues: Vec<String>,
+    pub new_cant: Vec<String>,
+    pub resolved: Vec<String>,
+    pub new_findings: Vec<String>,
+    pub open_issues: Vec<String>,
+    pub heartbeat: Option<(u32, usize)>,
+    pub remind: bool,
+}
+
+pub fn run(cfg: &Config) -> Result<Outcome, String> {
+    let _run_lock = state::Lock::acquire("Local\\SettingsWatchdogRun");
+    let started = Local::now();
+    let prev = state::load();
+    let since = prev.last_event_check.unwrap_or(started);
+    let snap = snapshot(since);
+    let ctx = Ctx { snap: &snap, programs: installed_programs() };
+
+    let mut results = vec![];
+    for c in &cfg.checks {
+        let e = evaluate(c, &ctx);
+        let since = match prev.result(&c.id) {
+            Some(p) if p.status == e.status => p.since,
+            _ => started,
+        };
+        results.push(CheckResult { id: c.id.clone(), status: e.status, detail: e.detail, items: e.items, since });
+    }
+
+    let startup_now = enabled_startup();
+    let apps_now: Option<Vec<String>> = snap.as_ref().ok().and_then(|s| s.appx.as_ref()).map(|a| {
+        let mut v: Vec<String> = a.iter().filter(|p| !p.is_framework).map(|p| p.name.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    });
+    let mut findings = vec![];
+    let first_time = prev.known_startup.is_empty() && prev.known_apps.is_empty();
+    if !first_time {
+        let ks: HashSet<&String> = prev.known_startup.iter().collect();
+        for s in &startup_now {
+            if !ks.contains(s) {
+                findings.push(format!("New app set to start with Windows: {s}"));
+            }
+        }
+        if let Some(apps) = &apps_now {
+            let ka: HashSet<&String> = prev.known_apps.iter().collect();
+            for a in apps {
+                if !ka.contains(a) {
+                    findings.push(format!("New Store app installed: {a}"));
+                }
+            }
+        }
+    }
+    let mut events_ok = false;
+    if let Ok(s) = &snap {
+        if let (Some(evts), Ok(re)) = (&s.events, Regex::new(&cfg.watch.removed_store_apps)) {
+            events_ok = true;
+            let op_re = Regex::new(r"Deployment (\w+) operation").unwrap();
+            let pkg_re = Regex::new(r"Package ([^ ]+)").unwrap();
+            let mut seen = HashSet::new();
+            for ev in evts {
+                let (Some(op), Some(pkg)) = (op_re.captures(&ev.msg), pkg_re.captures(&ev.msg)) else { continue };
+                let op = op[1].to_string();
+                let pkg = pkg[1].trim_end_matches(['.', ':']).to_string();
+                if op.starts_with("Remove") || op.starts_with("Deprovision") || cfg.watch.removed_store_apps.is_empty() {
+                    continue;
+                }
+                let name = pkg.split('_').next().unwrap_or(&pkg).to_string();
+                if !re.is_match(&name) {
+                    continue;
+                }
+                let what = if op.starts_with("Stage") { "downloaded" } else if op.starts_with("Provision") { "added to the default apps" } else if op.contains("Register") { "installed" } else { op.as_str() };
+                if seen.insert(format!("{name}|{what}")) {
+                    let when = DateTime::parse_from_rfc3339(&ev.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+                    findings.push(format!("Removed app {what} by Windows/Store: {name} ({when})"));
+                }
+            }
+        }
+    }
+
+    let names = |id: &str| cfg.checks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| id.to_string());
+    let outcome = state::update(|st| {
+        let mut o = Outcome::default();
+        let mut log_changed = vec![];
+        let mut log_cant = vec![];
+        let mut log_resolved = vec![];
+        for r in &results {
+            let was = st.result(&r.id).map(|p| p.status);
+            let muted = st.is_muted(&r.id);
+            let label = format!("{}: {}", names(&r.id), r.detail);
+            if was != Some(r.status) {
+                match r.status {
+                    Status::Changed => {
+                        log_changed.push(label.clone());
+                        if !muted { o.new_issues.push(label.clone()) }
+                    }
+                    Status::CantCheck => {
+                        log_cant.push(label.clone());
+                        if !muted { o.new_cant.push(label.clone()) }
+                    }
+                    Status::Ok if was.is_some() => {
+                        log_resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
+                        o.resolved.push(names(&r.id));
+                    }
+                    Status::Ok => {}
+                }
+            }
+            if r.status == Status::Changed && !muted {
+                o.open_issues.push(label);
+            }
+        }
+        st.results = results.clone();
+        for f in &findings {
+            st.findings.insert(0, Finding { time: started, text: f.clone(), dismissed: false });
+        }
+        st.findings.truncate(300);
+        o.new_findings = findings.clone();
+        st.known_startup = startup_now.clone();
+        if let Some(a) = &apps_now {
+            st.known_apps = a.clone();
+        }
+        if events_ok {
+            st.last_event_check = Some(started);
+        } else if st.last_event_check.is_none() {
+            st.last_event_check = Some(since);
+        }
+        st.last_run = Some(started);
+        st.runs_since_heartbeat += 1;
+
+        state::log_lines("CHANGED", &log_changed);
+        state::log_lines("NEW", &findings);
+        state::log_lines("CANTCHECK", &log_cant);
+        state::log_lines("RESOLVED", &log_resolved);
+        if first_time {
+            state::log("INFO", "Watchdog app: list of startup apps and Store apps created (first run)");
+        }
+
+        let today = started.date_naive();
+        if st.last_daily_log != Some(today) {
+            st.last_daily_log = Some(today);
+            let (ch, cc, nf) = st.counts();
+            let muted = st.results.iter().filter(|r| st.is_muted(&r.id)).count();
+            let total = st.results.len();
+            if ch + cc == 0 {
+                state::log("OK", format!("daily summary: all {} checks fine ({muted} muted), {nf} findings not dismissed", total - muted));
+            } else {
+                state::log("DAILY", format!("{ch} changed, {cc} can't check, {muted} muted, {nf} findings not dismissed (of {total} checks)"));
+            }
+        }
+
+        if st.last_heartbeat.map_or(true, |h| (started - h).num_days() >= 30) {
+            let (_, _, _) = st.counts();
+            let found = st.findings.iter().filter(|f| (started - f.time).num_days() < 30).count();
+            o.heartbeat = Some((st.runs_since_heartbeat, found));
+            st.last_heartbeat = Some(started);
+            st.runs_since_heartbeat = 0;
+            state::log("HEARTBEAT", "monthly still-running notice sent");
+        }
+
+        if o.new_issues.is_empty() && !o.open_issues.is_empty() && st.last_reminder.map_or(true, |t| (started - t).num_hours() >= 24) {
+            o.remind = true;
+            st.last_reminder = Some(started);
+        }
+        if !o.new_issues.is_empty() {
+            st.last_reminder = Some(started);
+        }
+        o
+    })?;
+    Ok(outcome)
+}

@@ -1,0 +1,276 @@
+# Settings watchdog checks. Written 23 Dec 2026, ported from watchdog.ps1 (set up 10 Dec 2026).
+# The app only READS these settings. Nothing is changed unless you press a Fix button
+# and confirm it (admin fixes also show the Windows admin prompt).
+#
+# Edit this file to add or change checks, then press "Reload checks" in the app.
+# Mute a check from the app instead of deleting it here.
+#
+# Each [[check]] needs: id (unique), name, group, kind, plus the fields for its kind:
+#   registry          path, value, expected (number, text or true/false)
+#   registry_absent   path, value                  value must not exist
+#   startup_run       hive (HKCU/HKLM/HKLM32), value   Run entry must exist and be disabled
+#   startup_folder    scope (user/all), file       Startup-folder shortcut must exist and be disabled
+#   task_disabled     task (* allowed)             scheduled task must exist and be disabled
+#   tasks_absent      task (* allowed)             no scheduled task with this name
+#   service           service, start (Automatic/Manual/Disabled)
+#   delivery_optimization  expected (e.g. CdnOnly)
+#   known_folder      value (User Shell Folders name), expected (path)
+#   json_flag         file, pointer (e.g. /enabled/Peek), expected
+#   store_apps_absent pattern (regex on package name)
+#   programs_absent   pattern (regex on installed program name)
+#   process_absent    process (process name without .exe)
+# Optional: note = "why this matters", fix = "none" or a PowerShell script, fix_admin = true/false.
+
+[watch]
+# Store apps removed during the cleanup. Used by the app-install log watcher.
+removed_store_apps = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|GIMP|Slack|OneDrive'
+
+# ---------- Updates and app installs ----------
+[[check]]
+id = "wu-drivers"
+name = "Driver updates block"
+group = "Updates"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+value = "ExcludeWUDriversInQualityUpdate"
+expected = 1
+note = "Stops Windows Update from installing drivers (NVIDIA, Lenovo). Set 10 Dec 2026."
+
+[[check]]
+id = "wu-notify"
+name = "Update mode: notify only"
+group = "Updates"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+value = "AUOptions"
+expected = 2
+note = "Windows asks before downloading updates. Set 10 Dec 2026."
+
+[[check]]
+id = "wu-noauto"
+name = "Automatic Updates policy"
+group = "Updates"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+value = "NoAutoUpdate"
+expected = 0
+note = "Keeps the notify-only mode active (0 = policy on)."
+
+[[check]]
+id = "silent-apps"
+name = "Suggested apps (silent installs) off"
+group = "Updates"
+kind = "registry"
+path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+value = "SilentInstalledAppsEnabled"
+expected = 0
+note = "Stops Windows installing 'suggested' apps by itself."
+
+[[check]]
+id = "store-autoupdate"
+name = "Microsoft Store auto-updates policy"
+group = "Updates"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\WindowsStore'
+value = "AutoDownload"
+expected = 2
+note = "Only the policy is checked. The Store rewrites its normal setting back to 4, but with this policy at 2 it stopped updating apps (checked 20 Dec 2026)."
+
+[[check]]
+id = "do-mode"
+name = "Peer sharing of updates off"
+group = "Updates"
+kind = "delivery_optimization"
+expected = "CdnOnly"
+note = "Downloads updates only from Microsoft, not from or to other PCs."
+
+# ---------- OneDrive ----------
+[[check]]
+id = "onedrive-policy"
+name = "OneDrive disabled policy"
+group = "OneDrive"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\OneDrive'
+value = "DisableFileSyncNGSC"
+expected = 1
+note = "Set 20 Dec 2026 when OneDrive was removed."
+
+[[check]]
+id = "onedrive-kfm"
+name = "OneDrive folder-move block policy"
+group = "OneDrive"
+kind = "registry"
+path = 'HKLM\SOFTWARE\Policies\Microsoft\OneDrive'
+value = "KFMBlockOptIn"
+expected = 1
+note = "Stops OneDrive moving Documents/Pictures again."
+
+[[check]]
+id = "onedrive-installed"
+name = "OneDrive not installed"
+group = "OneDrive"
+kind = "programs_absent"
+pattern = 'OneDrive'
+
+[[check]]
+id = "onedrive-running"
+name = "OneDrive not running"
+group = "OneDrive"
+kind = "process_absent"
+process = "OneDrive"
+
+[[check]]
+id = "onedrive-run"
+name = "OneDrive not set to start with Windows"
+group = "OneDrive"
+kind = "registry_absent"
+path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run'
+value = "OneDrive"
+
+[[check]]
+id = "onedrive-tasks"
+name = "OneDrive scheduled tasks gone"
+group = "OneDrive"
+kind = "tasks_absent"
+task = 'OneDrive*'
+
+[[check]]
+id = "folder-documents"
+name = "Documents is the local folder"
+group = "OneDrive"
+kind = "known_folder"
+value = "Personal"
+expected = '%USERPROFILE%\Documents'
+note = "Was moved under OneDrive with a Japanese name, which broke older games (Dying Light). Fixed 20 Dec 2026."
+
+[[check]]
+id = "folder-pictures"
+name = "Pictures is the local folder"
+group = "OneDrive"
+kind = "known_folder"
+value = "My Pictures"
+expected = '%USERPROFILE%\Pictures'
+
+# ---------- Startup ----------
+[[check]]
+id = "startup-steam"
+name = "Steam does not start with Windows"
+group = "Startup"
+kind = "startup_run"
+hive = "HKCU"
+value = "Steam"
+
+[[check]]
+id = "startup-fxsound"
+name = "FxSound does not start with Windows"
+group = "Startup"
+kind = "startup_folder"
+scope = "all"
+file = "FxSound.lnk"
+
+[[check]]
+id = "startup-warp"
+name = "Cloudflare WARP does not start with Windows"
+group = "Startup"
+kind = "startup_folder"
+scope = "all"
+file = "Cloudflare WARP.lnk"
+
+[[check]]
+id = "task-magician"
+name = "Samsung Magician sign-in task off"
+group = "Startup"
+kind = "task_disabled"
+task = "SamsungMagician"
+
+# ---------- Services ----------
+[[check]]
+id = "svc-magician"
+name = "Samsung Magician service: Manual"
+group = "Services"
+kind = "service"
+service = "SamsungMagicianSVC"
+start = "Manual"
+
+[[check]]
+id = "svc-cmigration"
+name = "CMigrationService: Manual"
+group = "Services"
+kind = "service"
+service = "CMigrationService"
+start = "Manual"
+
+[[check]]
+id = "svc-w32time"
+name = "Windows Time service: Automatic"
+group = "Services"
+kind = "service"
+service = "W32Time"
+start = "Automatic"
+note = "Keeps the clock synced (dual boot)."
+
+# ---------- System ----------
+[[check]]
+id = "clock-utc"
+name = "Dual-boot clock fix (RealTimeIsUniversal)"
+group = "System"
+kind = "registry"
+path = 'HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation'
+value = "RealTimeIsUniversal"
+expected = 1
+note = "Stops the clock jumping after booting Linux."
+
+[[check]]
+id = "hags"
+name = "Hardware-accelerated GPU scheduling on"
+group = "System"
+kind = "registry"
+path = 'HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+value = "HwSchMode"
+expected = 2
+
+[[check]]
+id = "gamedvr"
+name = "Game Bar background recording off"
+group = "System"
+kind = "registry"
+path = 'HKCU\System\GameConfigStore'
+value = "GameDVR_Enabled"
+expected = 0
+
+[[check]]
+id = "appcapture"
+name = "Game Bar app capture off"
+group = "System"
+kind = "registry"
+path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+value = "AppCaptureEnabled"
+expected = 0
+
+[[check]]
+id = "peek"
+name = "PowerToys Peek off"
+group = "System"
+kind = "json_flag"
+file = '%LOCALAPPDATA%\Microsoft\PowerToys\settings.json'
+pointer = "/enabled/Peek"
+expected = false
+fix = "none"
+note = "Turn it off in PowerToys > Peek (changing the file while PowerToys runs doesn't stick)."
+
+# ---------- Removed apps ----------
+[[check]]
+id = "removed-store"
+name = "Removed Store apps stay removed"
+group = "Removed apps"
+kind = "store_apps_absent"
+pattern = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|GIMP|Slack|OneDrive'
+note = "Fix removes them for all accounts and from the default apps for new accounts."
+
+[[check]]
+id = "removed-programs"
+name = "Removed programs stay removed"
+group = "Removed apps"
+kind = "programs_absent"
+# Visual Studio Build Tools was taken off this list on 23 Dec 2026 (reinstalled on purpose for Rust).
+pattern = 'VirtualBox|Ollama|Docker Desktop|PyCharm|Postman|PostgreSQL|VSCodium|MongoDB|Microsoft Office|Microsoft 365|Teams|Android Studio|Node\.js|Go Programming|Miniconda|^Copilot$'
