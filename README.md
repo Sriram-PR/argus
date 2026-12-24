@@ -61,6 +61,16 @@ Data lives in `%USERPROFILE%\Tools\watchdog`:
 - `watchdog.log`: changes, fixes and a daily summary
 - `fixes\`: the fix scripts you confirmed
 
+## Roadmap
+
+Planned work lives in [TODO.md](TODO.md):
+
+- **Planned**: things that will be built, roughly in order
+- **Ideas**: things that might be built, not committed to
+- **Done**: shipped items, with the commit that shipped them
+
+To add an item, add a `- [ ]` line under Planned or Ideas. One line per item: say what it does and why, not how. When it ships, tick it (`- [x]`), move it to Done, and add the commit hash.
+
 ## Build
 
 Requires Rust (MSVC toolchain) on Windows 10 or 11.
