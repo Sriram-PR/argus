@@ -1,0 +1,72 @@
+# settings-watchdog
+
+A small Windows tray app that notices when Windows quietly undoes your settings or reinstalls apps you removed.
+
+Windows Home gives you little control over updates, startup apps and bundled software. You turn something off, and a later update or updater turns it back on without telling you. This app checks those settings on a schedule and tells you when one changes back.
+
+Checking is read-only. The app changes nothing unless you press **Fix…** and confirm.
+
+## What it does
+
+- **Checks on a schedule.** Runs every check once an hour by default, plus on demand. It postpones the check while a full-screen game is running, so it never causes a stutter.
+- **Tray icon status.** Grey means not checked yet, light means everything is as you set it, and orange means something changed back or there's something new to look at.
+- **Notifications.** You get one when a check newly goes wrong, a daily reminder while it stays wrong, and a monthly "still running" notice.
+- **Findings.** It reports new startup apps, new Store apps, and removed Store apps that Windows downloaded, reinstalled or added to the default apps for new accounts. It reads the AppX deployment event log for these, so no admin rights are needed.
+- **Window.** Shows the checks with what each one found, the findings, a filterable log, and settings. Muted checks still run but never notify.
+- **Fix buttons.** They show the exact PowerShell that will run before you confirm. Admin fixes go through the normal Windows admin prompt. Every fix script you run is kept, with its result, in the `fixes` folder. Some fixes only open the right Settings page, such as uninstalling a program.
+
+## Check types
+
+Checks are defined in `checks.toml`, so you can add or change them without rebuilding.
+
+| kind | passes when |
+|---|---|
+| `registry` | a registry value equals the expected value |
+| `registry_absent` | a registry value doesn't exist |
+| `startup_run` | a Run-key startup entry exists and is disabled |
+| `startup_folder` | a Startup-folder shortcut exists and is disabled |
+| `task_disabled` | a scheduled task exists and is disabled |
+| `tasks_absent` | no scheduled task matches the name |
+| `service` | a service has the expected start type |
+| `delivery_optimization` | Delivery Optimization is in the expected mode |
+| `known_folder` | a user folder (Documents, Pictures…) points where expected |
+| `json_flag` | a value in a JSON settings file matches |
+| `store_apps_absent` | no installed Store app matches a regex |
+| `programs_absent` | no installed program matches a regex |
+| `process_absent` | a process isn't running |
+
+The bundled `checks.default.toml` has the checks for my own setup:
+- Windows Update in notify-only mode, with driver updates blocked
+- no silent "suggested" app installs, and Store auto-updates off
+- OneDrive gone, with Documents and Pictures kept local
+- selected startup apps and services kept off
+- the dual-boot clock fix
+- removed apps like Microsoft 365 Copilot and Teams kept removed
+
+On first run it's copied to the data folder as `checks.toml`.
+
+## Usage
+
+```
+watchdog.exe            tray icon; runs the checks on a timer
+watchdog.exe --window   open the window
+watchdog.exe --check    run all checks once and exit
+```
+
+To start it at sign-in, use the window's Settings tab (it adds an HKCU Run entry).
+
+Data lives in `%USERPROFILE%\Tools\watchdog`:
+- `checks.toml`: your checks
+- `app-state.json`: results, findings, mutes and settings
+- `watchdog.log`: changes, fixes and a daily summary
+- `fixes\`: the fix scripts you confirmed
+
+## Build
+
+Requires Rust (MSVC toolchain) on Windows 10 or 11.
+
+```
+cargo build --release
+```
+
+The binary is `target\release\watchdog.exe`. Quit the running app before replacing it.
