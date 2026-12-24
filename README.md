@@ -6,9 +6,13 @@ Windows Home gives you little control over updates, startup apps and bundled sof
 
 Checking is read-only. The app changes nothing unless you press **Fix…** and confirm.
 
+**Tested on:** Windows 11 Home 25H2. Other versions haven't been tried.
+
+> **This is set up for one specific PC.** The bundled checks reflect that machine's apps and choices: Samsung Magician, FxSound, a Linux dual boot, OneDrive removed, and so on. On another PC, many checks will show "can't check" or "changed", and the Fix buttons would apply settings you never chose. Before using it, replace the checks in `checks.toml` with your own (see [Check types](#check-types)). The app itself has nothing specific to that PC.
+
 ## What it does
 
-- **Checks on a schedule.** Runs every check once an hour by default, plus on demand. It postpones the check while a full-screen game is running, so it never causes a stutter.
+- **Checks on a schedule.** Runs every check once an hour by default, plus on demand. While a full-screen game is running, it postpones the check by 10 minutes at a time.
 - **Tray icon status.** Grey means not checked yet, light means everything is as you set it, and orange means something changed back or there's something new to look at.
 - **Notifications.** You get one when a check newly goes wrong, a daily reminder while it stays wrong, and a monthly "still running" notice.
 - **Findings.** It reports new startup apps, new Store apps, and removed Store apps that Windows downloaded, reinstalled or added to the default apps for new accounts. It reads the AppX deployment event log for these, so no admin rights are needed.
@@ -73,7 +77,7 @@ To add an item, add a `- [ ]` line under Planned or Ideas. One line per item: sa
 
 ## Build
 
-Requires Rust (MSVC toolchain) on Windows 10 or 11.
+Requires Rust (MSVC toolchain, which needs Visual Studio Build Tools with the C++ workload).
 
 ```
 cargo build --release
