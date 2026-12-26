@@ -102,8 +102,15 @@ fn parse_local(s: &Option<String>) -> Option<DateTime<Local>> {
 pub fn load() -> AppState {
     let path = config::state_file();
     if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(s) = serde_json::from_str::<AppState>(&text) {
-            return s;
+        match serde_json::from_str::<AppState>(&text) {
+            Ok(s) => return s,
+            Err(e) => {
+                // Moved aside so the next save can't overwrite it.
+                let bad = path.with_file_name(format!("app-state.bad-{}.json", Local::now().format("%Y%m%d-%H%M%S")));
+                if std::fs::rename(&path, &bad).is_ok() {
+                    log("ERROR", format!("app-state.json was unreadable ({e}), moved to {} and started fresh", bad.display()));
+                }
+            }
         }
     }
     let mut s = AppState::default();
@@ -226,7 +233,7 @@ pub fn log_lines(kind: &str, lines: &[String]) {
     let _g = Lock::acquire("Local\\SettingsWatchdogLog");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         for l in lines {
-            let _ = writeln!(f, "{stamp}  {kind:<10} {l}");
+            let _ = write!(f, "{stamp}  {kind:<10} {l}\r\n");
         }
     }
     trim_log(&path);
