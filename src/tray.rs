@@ -85,7 +85,7 @@ fn user_busy() -> bool {
         }
     }
     // 2 = busy (full-screen app), 3 = full-screen Direct3D game, 4 = presentation mode
-    matches!(st, 2 | 3 | 4)
+    matches!(st, 2..=4)
 }
 
 pub fn run() {

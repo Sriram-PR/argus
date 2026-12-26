@@ -49,7 +49,7 @@ fn convert(bytes: &[u8], vtype: RegType) -> RegVal {
             RegVal::Int(u64::from_le_bytes(b) as i64)
         }
         REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ => {
-            let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let u: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             RegVal::Text(String::from_utf16_lossy(&u).trim_end_matches('\0').to_string())
         }
         _ => RegVal::Bin(bytes.to_vec()),
@@ -570,7 +570,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
 
-        if st.last_heartbeat.map_or(true, |h| (started - h).num_days() >= 30) {
+        if st.last_heartbeat.is_none_or(|h| (started - h).num_days() >= 30) {
             let (_, _, _) = st.counts();
             let found = st.findings.iter().filter(|f| (started - f.time).num_days() < 30).count();
             o.heartbeat = Some((st.runs_since_heartbeat, found));
@@ -579,7 +579,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             state::log("HEARTBEAT", "monthly still-running notice sent");
         }
 
-        if o.new_issues.is_empty() && !o.open_issues.is_empty() && st.last_reminder.map_or(true, |t| (started - t).num_hours() >= 24) {
+        if o.new_issues.is_empty() && !o.open_issues.is_empty() && st.last_reminder.is_none_or(|t| (started - t).num_hours() >= 24) {
             o.remind = true;
             st.last_reminder = Some(started);
         }
