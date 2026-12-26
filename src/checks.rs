@@ -194,7 +194,6 @@ pub struct Snapshot {
     pub procs: Option<Vec<String>>,
     pub procs_error: Option<String>,
     pub events: Option<Vec<Event>>,
-    pub events_error: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -233,7 +232,7 @@ try {
   $since = [datetime]::Parse('__SINCE__', [Globalization.CultureInfo]::InvariantCulture)
   $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.events = @($evts | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n")[0]).Trim() } })
-} catch { $r.events_error = $_.Exception.Message }
+} catch { }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
 
@@ -423,7 +422,6 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
 pub struct Outcome {
     pub new_issues: Vec<String>,
     pub new_cant: Vec<String>,
-    pub resolved: Vec<String>,
     pub new_findings: Vec<String>,
     pub open_issues: Vec<String>,
     pub heartbeat: Option<(u32, usize)>,
@@ -522,7 +520,6 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
                     }
                     Status::Ok if was.is_some() => {
                         log_resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
-                        o.resolved.push(names(&r.id));
                     }
                     Status::Ok => {}
                 }
@@ -571,7 +568,6 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         }
 
         if st.last_heartbeat.is_none_or(|h| (started - h).num_days() >= 30) {
-            let (_, _, _) = st.counts();
             let found = st.findings.iter().filter(|f| (started - f.time).num_days() < 30).count();
             o.heartbeat = Some((st.runs_since_heartbeat, found));
             st.last_heartbeat = Some(started);
