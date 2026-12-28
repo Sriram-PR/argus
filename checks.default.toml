@@ -19,6 +19,7 @@
 #   store_apps_absent pattern (regex on package name)
 #   programs_absent   pattern (regex on installed program name)
 #   process_absent    process (process name without .exe)
+#   disk_free         drive, min_gb
 # Optional: note = "why this matters", fix = "none" or a PowerShell script, fix_admin = true/false.
 
 [watch]
@@ -256,6 +257,13 @@ path = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
 value = "HiberbootEnabled"
 expected = 0
 note = "Fast Startup leaves the Windows partition locked, which isn't safe when Linux mounts it. Hibernation itself is separate."
+[[check]]
+id = "disk-c"
+name = "Enough free space on C:"
+group = "System"
+kind = "disk_free"
+drive = "C:"
+min_gb = 50
 # ---------- Removed apps ----------
 [[check]]
 id = "removed-store"

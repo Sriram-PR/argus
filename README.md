@@ -41,6 +41,7 @@ Checks are defined in `checks.toml`, so you can add or change them without rebui
 | `store_apps_absent` | no installed Store app matches a regex |
 | `programs_absent` | no installed program matches a regex |
 | `process_absent` | a process isn't running |
+| `disk_free` | a drive has at least `min_gb` GB free |
 
 The bundled `checks.default.toml` has the checks for my own setup:
 - Windows Update in notify-only mode, with driver updates blocked
@@ -48,6 +49,7 @@ The bundled `checks.default.toml` has the checks for my own setup:
 - OneDrive gone, with Documents and Pictures kept local
 - selected startup apps and services kept off
 - the dual-boot clock fix, and Fast Startup kept off
+- at least 50 GB free on C:
 - removed apps like Microsoft 365 Copilot and Teams kept removed
 
 On first run it's copied to the data folder as `checks.toml`.

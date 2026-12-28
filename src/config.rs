@@ -80,6 +80,7 @@ pub enum Kind {
     StoreAppsAbsent { pattern: String },
     ProgramsAbsent { pattern: String },
     ProcessAbsent { process: String },
+    DiskFree { drive: String, min_gb: u64 },
 }
 
 impl Kind {
@@ -98,6 +99,7 @@ impl Kind {
             Kind::StoreAppsAbsent { pattern } => format!("No installed Store app matches: {pattern}"),
             Kind::ProgramsAbsent { pattern } => format!("No installed program matches: {pattern}"),
             Kind::ProcessAbsent { process } => format!("Process {process}.exe is not running"),
+            Kind::DiskFree { drive, min_gb } => format!("Drive {drive} has at least {min_gb} GB free"),
         }
     }
 }

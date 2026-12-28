@@ -414,7 +414,20 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                 if p.iter().any(|n| n.eq_ignore_ascii_case(process)) { changed("running again") } else { ok("not running") }
             }
         },
+        Kind::DiskFree { drive, min_gb } => match disk_free_gb(drive) {
+            None => cant(format!("can't read free space on {drive}")),
+            Some(gb) if gb < *min_gb as f64 => changed(format!("{gb:.0} GB free, below {min_gb} GB")),
+            Some(gb) => ok(format!("{gb:.0} GB free")),
+        },
     }
+}
+
+fn disk_free_gb(drive: &str) -> Option<f64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let root = format!("{}\\", drive.trim_end_matches(['\\', '/']));
+    let mut free: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(crate::state::wide(&root).as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then(|| free as f64 / 1024f64.powi(3))
 }
 
 

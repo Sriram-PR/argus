@@ -110,6 +110,10 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             summary: format!("Closes {process}.exe (it doesn't uninstall it)."),
             action: script(format!("Stop-Process -Name {} -Force", q(process)), false),
         },
+        Kind::DiskFree { drive, .. } => Plan {
+            summary: format!("Opens Settings > System > Storage to see what's using {drive}."),
+            action: Action::Open { target: "ms-settings:storagesense".into() },
+        },
         Kind::TasksAbsent { .. } | Kind::KnownFolder { .. } | Kind::JsonFlag { .. } => return None,
     };
     Some(p)
