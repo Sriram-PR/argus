@@ -48,6 +48,7 @@ enum Tab {
 
 #[derive(PartialEq, Clone, Copy)]
 enum LogFilter {
+    Important,
     All,
     Problems,
     New,
@@ -132,7 +133,7 @@ impl App {
             tab,
             search: String::new(),
             show_dismissed: false,
-            log_filter: LogFilter::All,
+            log_filter: LogFilter::Important,
             log_search: String::new(),
             log_lines: state::read_log_tail(2000),
             running: None,
@@ -972,7 +973,7 @@ impl App {
 
     fn log_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (f, label) in [(LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
+            for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
                 if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
                     self.log_filter = f;
@@ -993,10 +994,12 @@ impl App {
             // Log lines are "yyyy-MM-dd HH:mm  KIND       text", so the kind sits at a fixed column.
             let prefix_w = 230.0;
             let text_w = (ui.available_width() - prefix_w - ui.spacing().item_spacing.x).max(200.0);
+            let mut shown: Vec<(&String, usize)> = vec![];
             for l in self.log_lines.iter().rev() {
                 let kind = l.get(18..29).unwrap_or("").trim();
                 let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
                 let keep = match self.log_filter {
+                    LogFilter::Important => kind != "INFO",
                     LogFilter::All => true,
                     LogFilter::Problems => problem,
                     LogFilter::New => matches!(kind, "NEW" | "GAME" | "UPDATES"),
@@ -1005,8 +1008,17 @@ impl App {
                 if !keep || (!search.is_empty() && !l.to_lowercase().contains(&search)) {
                     continue;
                 }
+                match shown.last_mut() {
+                    Some((prev, n)) if prev.get(18..) == l.get(18..) => *n += 1,
+                    _ => shown.push((l, 1)),
+                }
+            }
+            for (l, n) in shown {
+                let kind = l.get(18..29).unwrap_or("").trim();
+                let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
                 let color = if problem { SIGNAL } else if matches!(kind, "OK" | "INFO") { DIM } else { FG };
                 let (prefix, text) = if l.len() > 29 && l.is_char_boundary(29) { l.split_at(29) } else { (l.as_str(), "") };
+                let text = if n > 1 { format!("{text}  ×{n}") } else { text.to_string() };
                 ui.horizontal_top(|ui| {
                     fixed_top(ui, prefix_w, |ui| {
                         ui.label(RichText::new(prefix.trim_end()).monospace().color(if problem { SIGNAL } else { DIM }));

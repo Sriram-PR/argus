@@ -152,7 +152,7 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> 
             }
             let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
             let first = text.lines().next().unwrap_or("").to_string();
-            state::log(kind, format!("{name}: {first} (script {})", ps1.display()));
+            state::log(kind, format!("{name}: {first} (fixes\\{})", ps1.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
             if first == "OK" { Ok(text) } else { Err(text) }
         }
     }
