@@ -22,7 +22,7 @@ const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
 const CREDITS: &[(&str, &str, &str)] = &[
     ("eframe / egui", "window and drawing", "MIT or Apache-2.0"),
     ("tray-icon", "tray icon and menu", "MIT or Apache-2.0"),
-    ("tauri-winrt-notification", "notifications", "MIT or Apache-2.0"),
+    ("windows", "notifications", "MIT or Apache-2.0"),
     ("windows-sys", "Windows API", "MIT or Apache-2.0"),
     ("winreg", "registry access", "MIT"),
     ("serde, serde_json", "saving state", "MIT or Apache-2.0"),
