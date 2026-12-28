@@ -247,17 +247,6 @@ path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR'
 value = "AppCaptureEnabled"
 expected = 0
 
-[[check]]
-id = "peek"
-name = "PowerToys Peek off"
-group = "System"
-kind = "json_flag"
-file = '%LOCALAPPDATA%\Microsoft\PowerToys\settings.json'
-pointer = "/enabled/Peek"
-expected = false
-fix = "none"
-note = "Turn it off in PowerToys > Peek (changing the file while PowerToys runs doesn't stick)."
-
 # ---------- Removed apps ----------
 [[check]]
 id = "removed-store"
