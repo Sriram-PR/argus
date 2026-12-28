@@ -1197,9 +1197,10 @@ impl App {
             });
         });
         if !self.show_credits {
-            ui.label(RichText::new("IBM Plex typeface and about 160 open-source Rust libraries.").color(DIM).size(12.5));
+            ui.label(RichText::new("argus is under the Apache License 2.0. It uses the IBM Plex typeface and about 160 open-source Rust libraries.").color(DIM).size(12.5));
             return;
         }
+        ui.label(RichText::new("argus: Apache License 2.0.").color(FG));
         ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(FG));
         ui.horizontal(|ui| {
             if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {

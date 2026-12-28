@@ -103,3 +103,7 @@ The binary is `target\release\argus.exe`. Quit the running app before replacing 
 
 - **Typeface:** [IBM Plex](https://github.com/IBM/plex) Sans and Mono, © 2017 IBM Corp., under the SIL Open Font License 1.1. The font files and licence are in `assets/fonts`, and the app shows the licence in Settings > About.
 - **Rust libraries:** eframe/egui, tray-icon, windows, windows-sys, serde, serde_json, toml, regex and chrono (MIT or Apache-2.0), and winreg (MIT). With their own dependencies, about 160 libraries are compiled in, all under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense). `cargo tree --target x86_64-pc-windows-msvc -e normal` lists them.
+
+## License
+
+Copyright 2026 Sriram-PR. Licensed under the [Apache License 2.0](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).

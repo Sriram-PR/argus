@@ -3,6 +3,7 @@ name = "argus"
 version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/Sriram-PR/argus"
+license = "Apache-2.0"
 description = "Watches Windows settings and reports when they change back, with a tray icon, dashboard and confirm-first fixes"
 
 [dependencies]
