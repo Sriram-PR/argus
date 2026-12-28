@@ -1,10 +1,10 @@
 use crate::checks::Outcome;
 use crate::{config, state, tray};
 
-const APP_ID: &str = "SettingsWatchdog";
-pub const PROTOCOL: &str = "watchdog";
+const APP_ID: &str = "argus";
+pub const PROTOCOL: &str = "argus";
 
-/// Gives notifications the app's own name and icon, and registers watchdog: links. A click opens
+/// Gives notifications the app's own name and icon, and registers argus: links. A click opens
 /// the link, so it works even after the process that sent the notification has exited.
 pub fn register_identity() {
     use winreg::enums::HKEY_CURRENT_USER;
@@ -68,17 +68,17 @@ pub fn for_outcome(o: &Outcome) {
     let alerts: Vec<String> = o.new_issues.iter().chain(o.new_findings.iter()).cloned().collect();
     if !alerts.is_empty() {
         let tab = if o.new_issues.is_empty() { "findings" } else { "checks" };
-        toast(&format!("Watchdog: {} new", alerts.len()), &summary(&alerts), tab);
+        toast(&format!("argus: {} new", alerts.len()), &summary(&alerts), tab);
     } else if !o.new_cant.is_empty() {
-        toast(&format!("Watchdog: can't check {}", o.new_cant.len()), &summary(&o.new_cant), "checks");
+        toast(&format!("argus: can't check {}", o.new_cant.len()), &summary(&o.new_cant), "checks");
     } else if o.remind {
-        toast(&format!("Watchdog: {} still changed", o.open_issues.len()), &summary(&o.open_issues), "checks");
+        toast(&format!("argus: {} still changed", o.open_issues.len()), &summary(&o.open_issues), "checks");
     }
     if let Some(text) = &o.pause_notice {
         toast("Windows Update", text, "maintenance");
     }
     if let Some((runs, found)) = o.heartbeat {
-        toast("Watchdog is still running", &format!("{runs} checks and {found} findings in the last 30 days"), "checks");
+        toast("argus is still running", &format!("{runs} checks and {found} findings in the last 30 days"), "checks");
     }
 }
 

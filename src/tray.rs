@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-pub const TRAY_MUTEX: &str = "Local\\SettingsWatchdogTray";
+pub const TRAY_MUTEX: &str = "Local\\argus-tray";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Light {
@@ -66,7 +66,7 @@ fn tooltip(s: &state::AppState) -> String {
         if nf > 0 { parts.push(format!("{nf} new finding(s)")) }
         parts.join(", ")
     };
-    format!("Settings watchdog: {what}\nLast check: {when}")
+    format!("argus: {what}\nLast check: {when}")
 }
 
 pub fn open_window() { open_window_at("checks") }
@@ -148,7 +148,7 @@ pub fn run() {
     };
 
     let menu = Menu::new();
-    let open = MenuItem::new("Open watchdog", true, None);
+    let open = MenuItem::new("Open argus", true, None);
     let check = MenuItem::new("Check now", true, None);
     let folder = MenuItem::new("Open data folder", true, None);
     let quit = MenuItem::new("Quit (stop watching)", true, None);
@@ -168,7 +168,7 @@ pub fn run() {
         .build()
         .expect("could not create the tray icon");
 
-    state::log("INFO", "Watchdog app started (tray)");
+    state::log("INFO", "argus started (tray)");
     notify::register_identity();
     let (tx, rx) = mpsc::channel::<Result<checks::Outcome, String>>();
     let mut running = false;
@@ -202,7 +202,7 @@ pub fn run() {
             } else if ev.id == folder.id() {
                 let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
             } else if ev.id == quit.id() {
-                state::log("INFO", "Watchdog app stopped from the tray menu");
+                state::log("INFO", "argus stopped from the tray menu");
                 awake::apply(awake::Want::Off);
                 return;
             } else if ev.id == copilot.id() {
@@ -261,7 +261,7 @@ pub fn run() {
                 Err(e) => {
                     state::log("ERROR", format!("Check run failed: {e}"));
                     if st.settings.notifications {
-                        notify::toast("Watchdog error", &format!("The checks could not run: {e}"), "log");
+                        notify::toast("argus error", &format!("The checks could not run: {e}"), "log");
                     }
                 }
             }

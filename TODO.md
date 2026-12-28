@@ -10,7 +10,7 @@
 ## Ideas
 
 - [ ] Install/update script: quit the running app, copy the new exe, restart it
-- [ ] GitHub Actions build that attaches `watchdog.exe` to a release
+- [ ] GitHub Actions build that attaches `argus.exe` to a release
 - [ ] Generate a full third-party licence file (e.g. with cargo-about) to ship with release builds
 - [ ] Per-check history: when it changed back, and how often
 

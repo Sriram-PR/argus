@@ -5,10 +5,33 @@ pub const DEFAULT_CHECKS: &str = include_str!("../checks.default.toml");
 
 pub fn data_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    home.join("Tools").join("watchdog")
+    home.join("Tools").join("argus")
 }
+/// argus was called Settings Watchdog until Dec 2026, with its files in Tools\watchdog.
+pub fn migrate_from_watchdog() {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
+    let new = data_dir();
+    let old = new.with_file_name("watchdog");
+    if !new.join("app-state.json").exists() && old.join("app-state.json").exists() {
+        let _ = std::fs::create_dir_all(&new);
+        for (from, to) in [("checks.toml", "checks.toml"), ("app-state.json", "app-state.json"), ("watchdog.log", "argus.log"), ("fixes", "fixes"), ("state.json", "state.json")] {
+            let _ = std::fs::rename(old.join(from), new.join(to));
+        }
+    }
+    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    let _ = hkcu.delete_subkey_all(r"Software\Classes\watchdog");
+    let _ = hkcu.delete_subkey_all(r"Software\Classes\AppUserModelId\SettingsWatchdog");
+    if let Ok(run) = hkcu.open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_ALL_ACCESS) {
+        if run.delete_value("SettingsWatchdog").is_ok() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = run.set_value("argus", &format!("\"{}\"", exe.display()));
+            }
+        }
+    }
+}
+
 pub fn checks_file() -> PathBuf { data_dir().join("checks.toml") }
-pub fn log_file() -> PathBuf { data_dir().join("watchdog.log") }
+pub fn log_file() -> PathBuf { data_dir().join("argus.log") }
 pub fn state_file() -> PathBuf { data_dir().join("app-state.json") }
 pub fn old_state_file() -> PathBuf { data_dir().join("state.json") }
 pub fn fixes_dir() -> PathBuf { data_dir().join("fixes") }

@@ -69,6 +69,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "argus"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml",
+ "tray-icon",
+ "windows",
+ "windows-sys 0.61.2",
+ "winreg",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2546,22 +2562,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "watchdog"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "eframe",
- "regex",
- "serde",
- "serde_json",
- "toml",
- "tray-icon",
- "windows",
- "windows-sys 0.61.2",
- "winreg",
 ]
 
 [[package]]

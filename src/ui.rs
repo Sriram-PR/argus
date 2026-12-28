@@ -5,8 +5,8 @@ use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layou
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-pub const WINDOW_MUTEX: &str = "Local\\SettingsWatchdogWindow";
-pub const TITLE: &str = "Settings Watchdog";
+pub const WINDOW_MUTEX: &str = "Local\\argus-window";
+pub const TITLE: &str = "argus";
 
 // Three greys for everything, plus one signal colour reserved for problems.
 const BG: Color32 = Color32::from_rgb(18, 18, 18);
@@ -277,7 +277,7 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Watchdog").font(semibold(16.0)).color(FG));
+            ui.label(RichText::new(TITLE).font(semibold(16.0)).color(FG));
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
@@ -1185,7 +1185,7 @@ fn setup_style(ctx: &egui::Context) {
 }
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_NAME: &str = "SettingsWatchdog";
+const RUN_NAME: &str = "argus";
 
 fn startup_entry_enabled() -> bool {
     checks::reg_read(&format!(r"HKCU\{RUN_KEY}"), RUN_NAME).is_some()
@@ -1197,16 +1197,16 @@ fn set_startup_entry(on: bool) -> Result<(), String> {
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         key.set_value(RUN_NAME, &format!("\"{}\"", exe.display())).map_err(|e| e.to_string())?;
-        state::log("INFO", "Watchdog app set to start with Windows");
+        state::log("INFO", "argus set to start with Windows");
     } else {
         let _ = key.delete_value(RUN_NAME);
-        state::log("INFO", "Watchdog app no longer starts with Windows");
+        state::log("INFO", "argus no longer starts with Windows");
     }
     Ok(())
 }
 
 pub fn run(tab: Option<&str>) {
-    let tab = tab.map(|t| t.trim_start_matches("watchdog:").trim_matches('/'));
+    let tab = tab.map(|t| t.trim_start_matches(&format!("{}:", crate::notify::PROTOCOL)).trim_matches('/'));
     let tab = match tab {
         Some("findings") => Tab::Findings,
         Some("maintenance") => Tab::Maintenance,

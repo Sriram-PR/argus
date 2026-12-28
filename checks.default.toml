@@ -1,4 +1,4 @@
-# Settings watchdog checks. Written 23 Dec 2026, ported from watchdog.ps1 (set up 10 Dec 2026).
+# argus checks. Written 23 Dec 2026, ported from watchdog.ps1 (set up 10 Dec 2026).
 # The app only READS these settings. Nothing is changed unless you press a Fix button
 # and confirm it (admin fixes also show the Windows admin prompt).
 #

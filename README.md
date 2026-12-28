@@ -1,6 +1,6 @@
-# settings-watchdog
+# argus
 
-A small Windows tray app that notices when Windows quietly undoes your settings or reinstalls apps you removed.
+Named after Argus, the hundred-eyed watchman of Greek myth. A small Windows tray app that notices when Windows quietly undoes your settings or reinstalls apps you removed.
 
 Windows Home gives you little control over updates, startup apps and bundled software. You turn something off, and a later update or updater turns it back on without telling you. This app checks those settings on a schedule and tells you when one changes back.
 
@@ -58,18 +58,18 @@ On first run it's copied to the data folder as `checks.toml`.
 ## Usage
 
 ```
-watchdog.exe            tray icon; runs the checks on a timer
-watchdog.exe --window   open the window
-watchdog.exe --check    run all checks once and exit
-watchdog.exe --keytest  log every key event for 20 seconds to keytest.log
+argus.exe                tray icon; runs the checks on a timer
+argus.exe --window [tab] open the window, optionally on checks, findings, maintenance, log or settings
+argus.exe --check        run all checks once and exit
+argus.exe --keytest      log every key event for 20 seconds to keytest.log
 ```
 
 To start it at sign-in, use the window's Settings tab (it adds an HKCU Run entry).
 
-Data lives in `%USERPROFILE%\Tools\watchdog`:
+Data lives in `%USERPROFILE%\Tools\argus`:
 - `checks.toml`: your checks
 - `app-state.json`: results, findings, mutes and settings
-- `watchdog.log`: changes, fixes and a daily summary
+- `argus.log`: changes, fixes and a daily summary
 - `fixes\`: the fix and maintenance scripts you confirmed, with their results
 
 ## Roadmap
@@ -90,7 +90,7 @@ Requires Rust (MSVC toolchain, which needs Visual Studio Build Tools with the C+
 cargo build --release
 ```
 
-The binary is `target\release\watchdog.exe`. Quit the running app before replacing it.
+The binary is `target\release\argus.exe`. Quit the running app before replacing it.
 
 ## Credits
 

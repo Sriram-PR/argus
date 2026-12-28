@@ -1,8 +1,8 @@
 [package]
-name = "watchdog"
+name = "argus"
 version = "0.1.0"
 edition = "2021"
-description = "Read-only settings watchdog with a tray icon, dashboard and confirm-first fix buttons"
+description = "Watches Windows settings and reports when they change back, with a tray icon, dashboard and confirm-first fixes"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow"] }

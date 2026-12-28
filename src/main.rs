@@ -1,7 +1,7 @@
-//! watchdog.exe            tray icon, runs checks on a timer
-//! watchdog.exe --window [tab]   dashboard, optionally on checks/findings/maintenance/log/settings
-//! watchdog.exe --check    one check run, then exit
-//! watchdog.exe --keytest  log key events for 20 s to keytest.log
+//! argus.exe            tray icon, runs checks on a timer
+//! argus.exe --window [tab]   dashboard, optionally on checks/findings/maintenance/log/settings
+//! argus.exe --check    one check run, then exit
+//! argus.exe --keytest  log key events for 20 s to keytest.log
 
 #![windows_subsystem = "windows"]
 
@@ -20,6 +20,7 @@ mod tray;
 mod ui;
 
 fn main() {
+    config::migrate_from_watchdog();
     let _ = std::fs::create_dir_all(config::data_dir());
     let arg = std::env::args().nth(1).unwrap_or_default();
     match arg.as_str() {

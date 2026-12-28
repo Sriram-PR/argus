@@ -159,7 +159,7 @@ pub fn save(s: &AppState) -> Result<(), String> {
 
 /// Loads, changes and saves the state while holding the lock, so the tray and the window never overwrite each other.
 pub fn update<R>(f: impl FnOnce(&mut AppState) -> R) -> Result<R, String> {
-    let _g = Lock::acquire("Local\\SettingsWatchdogState");
+    let _g = Lock::acquire("Local\\argus-state");
     let mut s = load();
     let r = f(&mut s);
     save(&s)?;
@@ -254,7 +254,7 @@ pub fn log_lines(kind: &str, lines: &[String]) {
     }
     let stamp = Local::now().format("%Y-%m-%d %H:%M");
     let path = config::log_file();
-    let _g = Lock::acquire("Local\\SettingsWatchdogLog");
+    let _g = Lock::acquire("Local\\argus-log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         for l in lines {
             let _ = write!(f, "{stamp}  {kind:<10} {l}\r\n");

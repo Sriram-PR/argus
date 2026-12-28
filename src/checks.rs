@@ -477,7 +477,7 @@ pub struct Outcome {
 }
 
 pub fn run(cfg: &Config) -> Result<Outcome, String> {
-    let _run_lock = state::Lock::acquire("Local\\SettingsWatchdogRun");
+    let _run_lock = state::Lock::acquire("Local\\argus-run");
     let started = Local::now();
     let prev = state::load();
     let since = prev.last_event_check.unwrap_or(started);
@@ -635,7 +635,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         state::log_lines("CANTCHECK", &log_cant);
         state::log_lines("RESOLVED", &log_resolved);
         if first_time {
-            state::log("INFO", "Watchdog app: list of startup apps and Store apps created (first run)");
+            state::log("INFO", "argus: list of startup apps and Store apps created (first run)");
         }
 
         let today = started.date_naive();
