@@ -626,6 +626,9 @@ impl App {
             ui.label(RichText::new("Gaming").color(DIM));
             changed |= ui.checkbox(&mut s.defer_while_gaming, "Postpone checks during full-screen games").changed();
             ui.end_row();
+            ui.label("");
+            changed |= ui.checkbox(&mut s.game_warnings, "Warn with a sound when a game starts on battery").changed();
+            ui.end_row();
             ui.label(RichText::new("Notifications").color(DIM));
             changed |= ui.checkbox(&mut s.notifications, "New problems, daily reminder, monthly heartbeat").changed();
             ui.end_row();

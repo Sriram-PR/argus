@@ -124,6 +124,8 @@ pub fn run() {
     let mut seen_mtime = state::modified_time();
     let mut seen_schedule = (st.last_run, st.settings.interval_minutes);
     let mut last_poll = std::time::Instant::now();
+    let mut game = crate::game::Watch::default();
+    let mut last_game_poll = std::time::Instant::now();
 
     let start_run = |tx: mpsc::Sender<Result<checks::Outcome, String>>| {
         std::thread::spawn(move || {
@@ -164,6 +166,11 @@ pub fn run() {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
                 open_window();
             }
+        }
+
+        if last_game_poll.elapsed().as_secs() >= 5 {
+            last_game_poll = std::time::Instant::now();
+            game.update(user_busy(), &st.settings);
         }
 
         let now = Local::now();

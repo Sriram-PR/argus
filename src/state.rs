@@ -40,6 +40,7 @@ pub struct Settings {
     pub awake_minutes: u32,
     pub awake_screen: bool,
     pub remap_copilot: bool,
+    pub game_warnings: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +55,7 @@ impl Default for Settings {
             awake_minutes: 0,
             awake_screen: false,
             remap_copilot: false,
+            game_warnings: true,
         }
     }
 }

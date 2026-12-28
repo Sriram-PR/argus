@@ -9,6 +9,7 @@ mod awake;
 mod checks;
 mod config;
 mod fix;
+mod game;
 mod keys;
 mod maint;
 mod notify;
