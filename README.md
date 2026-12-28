@@ -22,6 +22,7 @@ Checking is read-only. The app changes nothing unless you press **Fix…** and c
 - **Cleanup tab.** On request, scans for leftover folders: top-level folders in AppData, ProgramData, Program Files and your user folder's dot-folders that no installed program, driver, service, running app or PATH entry uses. Each can be opened, ignored, or moved to the Recycle Bin after a confirm. Ignored folders can be listed and unignored one by one, and folders deleted here can be restored from the Recycle Bin.
 - **Keep awake.** From the tray menu or Settings: keep the PC awake until turned off or for 30 minutes to 4 hours, optionally with the screen on. It only asks Windows not to sleep; power settings aren't changed.
 - **Game warnings.** When a full-screen game starts on battery or with a VPN connected (a connected network adapter whose name contains one of a few words you can edit, by default "vpn" or "wireguard"), it plays the system alert sound and shows a notification (Windows holds notifications back during games, the sound isn't). At most once every 30 minutes.
+- **Updates.** Once a day, and when you press Check for updates in Settings, argus looks at this repo's GitHub releases. Only releases tagged `vX.Y.Z` that carry `argus.exe` and `argus.exe.sha256` count. A newer one shows a notification; nothing installs until you press Update, which downloads the exe, checks it against the published SHA-256, swaps it in and restarts argus. Tested with local files; not yet with a real GitHub release.
 - **Copilot key as Right Ctrl.** Optional. On laptops where the Copilot key sends Win+Shift+F23, the tray app turns it into Right Ctrl while it's held.
 
 ## Check types
@@ -72,6 +73,10 @@ Data lives in `%USERPROFILE%\Tools\argus`:
 - `app-state.json`: results, findings, mutes and settings
 - `argus.log`: changes, fixes and a daily summary
 - `fixes\`: the fix and maintenance scripts you confirmed, with their results
+
+## Releases
+
+Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` makes CI build `argus.exe`, write its SHA-256 to `argus.exe.sha256`, and publish both as a GitHub release. Other pushes are only built, linted and tested.
 
 ## Roadmap
 

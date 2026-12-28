@@ -38,7 +38,7 @@ try {
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
 
-fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std::time::Duration) -> Result<T, String> {
+pub fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std::time::Duration) -> Result<T, String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut child = crate::checks::powershell()

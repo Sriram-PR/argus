@@ -18,9 +18,11 @@ mod notify;
 mod state;
 mod tray;
 mod ui;
+mod update;
 
 fn main() {
     config::migrate_from_watchdog();
+    update::clean_old();
     let _ = std::fs::create_dir_all(config::data_dir());
     let arg = std::env::args().nth(1).unwrap_or_default();
     match arg.as_str() {

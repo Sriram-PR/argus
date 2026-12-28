@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, leftovers, maint, tray};
+use crate::{awake, checks, fix, leftovers, maint, tray, update};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -110,6 +110,8 @@ pub struct App {
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
     show_ignored: bool,
+    update: Option<Result<Option<update::Release>, String>>,
+    update_job: Job<Option<update::Release>>,
     show_font_license: bool,
 
 }
@@ -142,6 +144,8 @@ impl App {
             leftovers: None,
             leftovers_job: None,
             show_ignored: false,
+            update: None,
+            update_job: None,
             show_font_license: false,
 
         }
@@ -274,6 +278,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.drivers = r.ok();
                 self.drivers_job = None;
+            }
+        }
+        if let Some(rx) = &self.update_job {
+            if let Ok(r) = rx.try_recv() {
+                self.update = Some(r);
+                self.update_job = None;
             }
         }
         if let Some(rx) = &self.leftovers_job {
@@ -986,7 +996,60 @@ impl App {
             self.st_mtime = state::modified_time();
         }
         separator(ui);
-        ui.label(RichText::new(format!("{}  ·  v{}", config::data_dir().display(), env!("CARGO_PKG_VERSION"))).color(DIM).size(12.5));
+        ui.label(RichText::new(config::data_dir().display().to_string()).color(DIM).size(12.5));
+        ui.add_space(6.0);
+        let mut want: Option<Pending> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("argus v{}", update::CURRENT)).color(FG));
+            ui.add_space(16.0);
+            if self.update_job.is_some() {
+                ui.label(RichText::new("checking…").color(DIM));
+                return;
+            }
+            match &self.update {
+                Some(Ok(Some(r))) => {
+                    ui.label(RichText::new(format!("v{} is available", r.version)).color(FG));
+                    ui.add_space(12.0);
+                    if self.is_running("update") {
+                        ui.label(RichText::new("updating…").color(DIM));
+                    } else if text_button(ui, "Update…").clicked() {
+                        if let Some(script) = update::install_script(r) {
+                            want = Some(Pending {
+                                id: "update".into(),
+                                name: format!("Update argus to v{}", r.version),
+                                kind: "MAINT",
+                                plan: fix::Plan {
+                                    summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
+                                    action: fix::Action::Script { script, admin: false },
+                                },
+                                wait_minutes: 5,
+                                after: After::RefreshMaint,
+                            });
+                        }
+                    }
+                    ui.add_space(12.0);
+                    if text_button(ui, "Release notes").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
+                    }
+                }
+                Some(Ok(None)) => {
+                    ui.label(RichText::new("up to date").color(DIM));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("couldn't check: {e}")).color(DIM));
+                }
+                None => {}
+            }
+            ui.add_space(12.0);
+            if text_button(ui, "Check for updates").clicked() {
+                let ctx = ui.ctx().clone();
+                self.update_job = Some(spawn_job(&ctx, update::check));
+            }
+        });
+        ui.label(RichText::new("Only releases tagged vX.Y.Z count, and nothing installs until you click Update.").color(DIM).size(12.5));
+        if want.is_some() {
+            self.pending = want;
+        }
 
         separator(ui);
         group_heading(ui, "About");

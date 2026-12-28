@@ -230,6 +230,23 @@ pub fn run() {
         }
 
         let now = Local::now();
+        if st.update_checked.is_none_or(|t| (now - t).num_hours() >= 24) && !user_busy() {
+            let _ = state::update(|s| s.update_checked = Some(now));
+            st = state::load();
+            std::thread::spawn(|| {
+                if let Ok(Some(r)) = crate::update::check() {
+                    let mut tell = false;
+                    let _ = state::update(|s| {
+                        tell = s.update_notified.as_deref() != Some(r.version.as_str());
+                        s.update_notified = Some(r.version.clone());
+                    });
+                    if tell {
+                        state::log("UPDATES", format!("argus {} is available", r.version));
+                        notify::toast("argus update", &format!("Version {} is available. Click to see it.", r.version), "settings");
+                    }
+                }
+            });
+        }
         if st.settings.awake && awake::wanted(&st.settings, now) == awake::Want::Off {
             let _ = state::update(|s| {
                 s.settings.awake = false;
