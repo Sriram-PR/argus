@@ -1,6 +1,7 @@
 [package]
 name = "argus"
-version = "0.1.3"
+# The real version is the newest vX.Y.Z git tag, read by build.rs.
+version = "0.0.0"
 edition = "2021"
 repository = "https://github.com/Sriram-PR/argus"
 license = "Apache-2.0"

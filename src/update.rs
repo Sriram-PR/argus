@@ -1,6 +1,7 @@
 use serde::Deserialize;
 
-pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT: &str = env!("ARGUS_VERSION");
+pub const BUILD: &str = env!("ARGUS_BUILD");
 
 #[derive(Debug, Clone)]
 pub struct Release {

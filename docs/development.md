@@ -32,6 +32,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/keys.rs` | Copilot key remap and `--keytest` |
 | `src/update.rs` | checking GitHub releases and installing an update |
 | `checks.default.toml` | the bundled checks, copied to the data folder on first start |
+| `build.rs` | the version, from the newest `vX.Y.Z` tag |
 
 Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value inherited from PowerShell 7 makes 5.1 load the wrong modules.
 
@@ -41,15 +42,16 @@ Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value i
 
 ## Releasing
 
-1. Set `version` in `Cargo.toml` to the new version and commit it.
-2. Tag that commit with a short description, and push the tag:
+Tag the commit with a short description, and push the tag:
 
-   ```
-   git tag -a v0.2.0 -m "What changed, in a line or two."
-   git push origin v0.2.0
-   ```
+```
+git tag -a v0.2.0 -m "What changed, in a line or two."
+git push origin v0.2.0
+```
 
-CI checks that the tag matches `Cargo.toml`, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release, with the tag's message as its description and a link to the changes since the previous release. Installed copies offer it as an update the next time they check.
+The version comes from the tag, not `Cargo.toml` (which stays at `0.0.0`). `build.rs` reads the newest `vX.Y.Z` tag with `git describe`. A build from a later commit keeps that number and shows as `v0.2.0 (dev <commit>)` in Settings. A build without git history, such as a source download, shows `v0.0.0 (dev)`.
+
+CI checks the tag is `vX.Y.Z` and sits on the commit being built, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release, with the tag's message as its description and a link to the changes since the previous release. Installed copies offer it as an update the next time they check.
 
 ## Repository rules
 

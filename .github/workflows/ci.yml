@@ -18,6 +18,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # build.rs reads the version from the newest tag.
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
@@ -34,15 +37,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # build.rs reads the version from the newest tag.
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      # argus only offers releases tagged vX.Y.Z, and compares that number with its own version.
-      - name: Check the tag matches Cargo.toml
+      # argus only offers releases tagged vX.Y.Z, and build.rs takes its version from that tag.
+      - name: Check the tag is vX.Y.Z
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "tag $tag is not vX.Y.Z" }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ($tag -ne "v$version") { throw "tag $tag does not match Cargo.toml version $version" }
+          $describe = git describe --tags --long --match 'v[0-9]*.[0-9]*.[0-9]*'
+          if ($describe -notlike "$tag-0-g*") { throw "build.rs would read $describe, not $tag" }
       - run: cargo build --locked --release
       - name: Publish the release
         shell: pwsh

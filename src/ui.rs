@@ -1154,7 +1154,7 @@ impl App {
             (_, Some(Err(e))) => format!("Couldn't check: {e}"),
             _ => "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.".to_string(),
         };
-        setting_row(ui, &format!("argus v{}", update::CURRENT), &update_note, |ui| {
+        setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), &update_note, |ui| {
             if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
                 let ctx = ui.ctx().clone();
                 self.update_job = Some(spawn_job(&ctx, update::check));
