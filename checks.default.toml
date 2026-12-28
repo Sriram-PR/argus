@@ -247,6 +247,15 @@ path = 'HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR'
 value = "AppCaptureEnabled"
 expected = 0
 
+[[check]]
+id = "fast-startup"
+name = "Fast Startup off"
+group = "System"
+kind = "registry"
+path = 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+value = "HiberbootEnabled"
+expected = 0
+note = "Fast Startup leaves the Windows partition locked, which isn't safe when Linux mounts it. Hibernation itself is separate."
 # ---------- Removed apps ----------
 [[check]]
 id = "removed-store"

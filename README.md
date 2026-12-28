@@ -47,7 +47,7 @@ The bundled `checks.default.toml` has the checks for my own setup:
 - no silent "suggested" app installs, and Store auto-updates off
 - OneDrive gone, with Documents and Pictures kept local
 - selected startup apps and services kept off
-- the dual-boot clock fix
+- the dual-boot clock fix, and Fast Startup kept off
 - removed apps like Microsoft 365 Copilot and Teams kept removed
 
 On first run it's copied to the data folder as `checks.toml`.
