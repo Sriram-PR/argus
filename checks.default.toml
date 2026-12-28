@@ -2,7 +2,8 @@
 # The app only READS these settings. Nothing is changed unless you press a Fix button
 # and confirm it (admin fixes also show the Windows admin prompt).
 #
-# Edit this file to add or change checks, then press "Reload checks" in the app.
+# Edit this file to add or change checks, then press Settings > Your checks > Reload in the app.
+# Full reference: docs/checks.md
 # Mute a check from the app instead of deleting it here.
 #
 # Each [[check]] needs: id (unique), name, group, kind, plus the fields for its kind:
