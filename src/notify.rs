@@ -1,19 +1,45 @@
 use crate::checks::Outcome;
 use crate::{config, state, tray};
-use tauri_winrt_notification::{Duration, Toast};
 
 const APP_ID: &str = "SettingsWatchdog";
+pub const PROTOCOL: &str = "watchdog";
 
-/// Registers the app's own notification name and icon, so notifications aren't shown as
-/// "Windows PowerShell" and clicks come back to this process.
+/// Gives notifications the app's own name and icon, and registers watchdog: links. A click opens
+/// the link, so it works even after the process that sent the notification has exited.
 pub fn register_identity() {
     use winreg::enums::HKEY_CURRENT_USER;
+    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
     let icon = config::data_dir().join("icon.png");
     let _ = std::fs::write(&icon, tray::icon_png(tray::Light::Green, 64));
-    if let Ok((k, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}")) {
+    if let Ok((k, _)) = hkcu.create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}")) {
         let _ = k.set_value("DisplayName", &crate::ui::TITLE);
         let _ = k.set_value("IconUri", &icon.display().to_string());
     }
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Ok((k, _)) = hkcu.create_subkey(format!(r"Software\Classes\{PROTOCOL}")) {
+        let _ = k.set_value("", &format!("URL:{}", crate::ui::TITLE));
+        let _ = k.set_value("URL Protocol", &"");
+        if let Ok((cmd, _)) = k.create_subkey(r"shell\open\command") {
+            let _ = cmd.set_value("", &format!("\"{}\" --window \"%1\"", exe.display()));
+        }
+    }
+}
+
+fn xml_escape(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
+
+fn show(title: &str, line: &str, tab: &str) -> windows::core::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    let xml = format!(
+        r#"<toast launch="{PROTOCOL}:{tab}" activationType="protocol" duration="long"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        xml_escape(title),
+        xml_escape(line)
+    );
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(xml))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
 }
 
 /// Text after the first ", runs " or similar detail is dropped: the window has it.
@@ -33,18 +59,7 @@ fn summary(items: &[String]) -> String {
 
 /// `tab` is the window tab a click opens.
 pub fn toast(title: &str, line: &str, tab: &str) {
-    let tab = tab.to_string();
-    let res = Toast::new(APP_ID)
-        .title(title)
-        .text1(line)
-        .duration(Duration::Long)
-        .launch(&tab)
-        .on_activated(move |arg| {
-            tray::open_window_at(arg.as_deref().unwrap_or(&tab));
-            Ok(())
-        })
-        .show();
-    if let Err(e) = res {
+    if let Err(e) = show(title, line, tab) {
         state::log("CANTCHECK", format!("Could not show a notification: {e}"));
     }
 }

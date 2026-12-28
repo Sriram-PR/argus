@@ -1053,6 +1053,7 @@ fn set_startup_entry(on: bool) -> Result<(), String> {
 }
 
 pub fn run(tab: Option<&str>) {
+    let tab = tab.map(|t| t.trim_start_matches("watchdog:").trim_matches('/'));
     let tab = match tab {
         Some("findings") => Tab::Findings,
         Some("maintenance") => Tab::Maintenance,
