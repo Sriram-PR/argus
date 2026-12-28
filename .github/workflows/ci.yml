@@ -51,4 +51,7 @@ jobs:
         run: |
           Copy-Item target/release/argus.exe argus.exe
           "$((Get-FileHash argus.exe -Algorithm SHA256).Hash.ToLower())  argus.exe" | Set-Content argus.exe.sha256 -NoNewline
-          gh release create '${{ github.ref_name }}' argus.exe argus.exe.sha256 --title '${{ github.ref_name }}' --generate-notes
+          # checkout leaves out the tag's own message, which is the release description.
+          git fetch --force origin 'refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}'
+          git tag -l --format='%(contents)' '${{ github.ref_name }}' | Set-Content notes.md
+          gh release create '${{ github.ref_name }}' argus.exe argus.exe.sha256 --title '${{ github.ref_name }}' --notes-file notes.md --generate-notes

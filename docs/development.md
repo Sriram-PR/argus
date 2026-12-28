@@ -42,9 +42,14 @@ Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value i
 ## Releasing
 
 1. Set `version` in `Cargo.toml` to the new version and commit it.
-2. Tag that commit `vX.Y.Z` (matching the version) and push the tag.
+2. Tag that commit with a short description, and push the tag:
 
-CI checks that the tag matches `Cargo.toml`, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release. Installed copies offer it as an update the next time they check.
+   ```
+   git tag -a v0.2.0 -m "What changed, in a line or two."
+   git push origin v0.2.0
+   ```
+
+CI checks that the tag matches `Cargo.toml`, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release, with the tag's message as its description and GitHub's list of changes below it. Installed copies offer it as an update the next time they check.
 
 ## Repository rules
 
