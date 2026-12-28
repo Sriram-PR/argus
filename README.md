@@ -88,3 +88,8 @@ cargo build --release
 ```
 
 The binary is `target\release\watchdog.exe`. Quit the running app before replacing it.
+
+## Credits
+
+- **Typeface:** [IBM Plex](https://github.com/IBM/plex) Sans and Mono, © 2017 IBM Corp., under the SIL Open Font License 1.1. The font files and licence are in `assets/fonts`, and the app shows the licence in Settings > About.
+- **Rust libraries:** eframe/egui, tray-icon, tauri-winrt-notification, windows-sys, serde, serde_json, toml, regex and chrono (MIT or Apache-2.0), and winreg (MIT). With their own dependencies, about 160 libraries are compiled in, all under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense). `cargo tree --target x86_64-pc-windows-msvc -e normal` lists them.

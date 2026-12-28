@@ -17,6 +17,21 @@ const SIGNAL: Color32 = Color32::from_rgb(232, 98, 72);
 
 const ROW_H: f32 = 28.0;
 
+const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
+
+/// Direct dependencies, with the licences from their Cargo metadata.
+const CREDITS: &[(&str, &str, &str)] = &[
+    ("eframe / egui", "window and drawing", "MIT or Apache-2.0"),
+    ("tray-icon", "tray icon and menu", "MIT or Apache-2.0"),
+    ("tauri-winrt-notification", "notifications", "MIT or Apache-2.0"),
+    ("windows-sys", "Windows API", "MIT or Apache-2.0"),
+    ("winreg", "registry access", "MIT"),
+    ("serde, serde_json", "saving state", "MIT or Apache-2.0"),
+    ("toml", "reading checks.toml", "MIT or Apache-2.0"),
+    ("regex", "pattern checks", "MIT or Apache-2.0"),
+    ("chrono", "dates and times", "MIT or Apache-2.0"),
+];
+
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -88,6 +103,7 @@ pub struct App {
     startup_enabled: bool,
     info: Option<Result<maint::Info, String>>,
     info_job: Job<maint::Info>,
+    show_font_license: bool,
 
 }
 
@@ -112,6 +128,7 @@ impl App {
             startup_enabled: startup_entry_enabled(),
             info: None,
             info_job: None,
+            show_font_license: false,
 
         }
     }
@@ -475,16 +492,32 @@ impl App {
         match self.info.as_ref().and_then(|i| i.as_ref().ok()) {
             Some(info) => match (&info.drivers, &info.drivers_error) {
                 (Some(list), _) => {
-                    egui::Grid::new("drivers").num_columns(5).spacing([24.0, 6.0]).striped(false).show(ui, |ui| {
-                        for d in list {
-                            ui.label(RichText::new(d.class.to_lowercase()).color(DIM));
-                            ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
-                            ui.label(RichText::new(&d.provider).color(DIM));
-                            ui.label(RichText::new(&d.version).monospace().color(FG));
-                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(DIM));
-                            ui.end_row();
+                    let w = ui.available_width();
+                    let (class_w, provider_w, version_w, date_w) = (90.0, 190.0, 130.0, 90.0);
+                    let name_w = (w - class_w - provider_w - version_w - date_w).max(160.0);
+                    for d in list {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
                         }
-                    });
+                        let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                        fixed(&mut row, class_w, |ui| {
+                            ui.label(RichText::new(d.class.to_lowercase()).color(DIM));
+                        });
+                        fixed(&mut row, name_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
+                        });
+                        fixed(&mut row, provider_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&d.provider).color(DIM)).truncate());
+                        });
+                        fixed(&mut row, version_w, |ui| {
+                            ui.label(RichText::new(&d.version).color(FG));
+                        });
+                        fixed(&mut row, date_w, |ui| {
+                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(DIM));
+                        });
+                        resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
+                    }
                 }
                 (None, e) => {
                     ui.label(RichText::new(format!("Can't read drivers: {}", e.as_deref().unwrap_or("unknown error"))).color(SIGNAL));
@@ -670,6 +703,40 @@ impl App {
         }
         separator(ui);
         ui.label(RichText::new(format!("{}  ·  v{}", config::data_dir().display(), env!("CARGO_PKG_VERSION"))).color(DIM).size(12.5));
+
+        separator(ui);
+        group_heading(ui, "About");
+        ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(FG));
+        ui.horizontal(|ui| {
+            if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {
+                self.show_font_license = !self.show_font_license;
+            }
+        });
+        if self.show_font_license {
+            egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(FONT_LICENSE).monospace().color(DIM).size(12.0)).wrap());
+                });
+            });
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Built with these Rust libraries:").color(FG));
+        egui::Grid::new("credits").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+            for (name, what, license) in CREDITS {
+                ui.label(RichText::new(*name).color(FG));
+                ui.label(RichText::new(format!("{what}  ·  {license}")).color(DIM));
+                ui.end_row();
+            }
+        });
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new("These pull in about 150 smaller libraries, all under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense). Run cargo tree in the source folder for the full list.")
+                    .color(DIM)
+                    .size(12.5),
+            )
+            .wrap(),
+        );
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
@@ -845,23 +912,21 @@ fn setup_style(ctx: &egui::Context) {
     let mut add = |name: &str, bytes: Vec<u8>| {
         fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
     };
-    let segoe = load("segoeui.ttf").map(|b| add("segoe", b)).is_some();
-    let semi = load("seguisb.ttf").map(|b| add("segoe-semi", b)).is_some();
-    let mono = load("CascadiaMono.ttf").or_else(|| load("consola.ttf")).map(|b| add("mono", b)).is_some();
+    // IBM Plex is built in (SIL Open Font License, see assets/fonts/OFL.txt); Segoe UI Symbol
+    // from Windows covers any glyph Plex lacks.
+    add("plex", include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf").to_vec());
+    add("plex-semi", include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf").to_vec());
+    add("plex-mono", include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").to_vec());
     let sym = load("seguisym.ttf").map(|b| add("symbols", b)).is_some();
 
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
-    if segoe {
-        prop.insert(0, "segoe".into());
-    }
+    prop.insert(0, "plex".into());
     if sym {
         prop.push("symbols".into());
     }
     let prop = prop.clone();
-    if mono {
-        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "mono".into());
-    }
-    let mut semi_fam = if semi { vec!["segoe-semi".to_string()] } else { vec![] };
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".into());
+    let mut semi_fam = vec!["plex-semi".to_string()];
     semi_fam.extend(prop);
     fonts.families.insert(FontFamily::Name("semi".into()), semi_fam);
     ctx.set_fonts(fonts);
