@@ -17,7 +17,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | file | what it does |
 |---|---|
 | `src/main.rs` | command-line entry: tray, `--window`, `--check`, `--keytest` |
-| `src/config.rs` | `checks.toml` format, data folder, the move from Settings Watchdog |
+| `src/config.rs` | `checks.toml` format and the data folder |
 | `src/checks.rs` | evaluating checks, the PowerShell snapshot, findings, the check run |
 | `src/state.rs` | `app-state.json`, settings, the log, cross-process locks |
 | `src/tray.rs` | tray icon and menu, the timer, game detection |

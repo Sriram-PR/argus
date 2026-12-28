@@ -106,26 +106,6 @@ impl AppState {
     }
 }
 
-/// Old watchdog.ps1 state.json, read once so the first run doesn't report every app as new.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldState {
-    #[serde(rename = "Startup")]
-    startup: Vec<String>,
-    #[serde(rename = "Apps")]
-    apps: Vec<String>,
-    #[serde(rename = "LastEventCheck")]
-    last_event_check: Option<String>,
-    #[serde(rename = "LastHeartbeat")]
-    last_heartbeat: Option<String>,
-}
-
-fn parse_local(s: &Option<String>) -> Option<DateTime<Local>> {
-    let s = s.as_deref()?;
-    let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()?;
-    naive.and_local_timezone(Local).single()
-}
-
 pub fn load() -> AppState {
     let path = config::state_file();
     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -140,16 +120,7 @@ pub fn load() -> AppState {
             }
         }
     }
-    let mut s = AppState::default();
-    if let Ok(text) = std::fs::read_to_string(config::old_state_file()) {
-        if let Ok(old) = serde_json::from_str::<OldState>(text.trim_start_matches('\u{feff}')) {
-            s.known_startup = old.startup;
-            s.known_apps = old.apps;
-            s.last_event_check = parse_local(&old.last_event_check);
-            s.last_heartbeat = parse_local(&old.last_heartbeat);
-        }
-    }
-    s
+    AppState::default()
 }
 
 pub fn save(s: &AppState) -> Result<(), String> {
@@ -250,7 +221,7 @@ impl Drop for SingleInstance {
 pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
 
 
-/// Line types, padded like the old watchdog.ps1 log so old and new lines line up.
+/// Line types are padded so the messages line up.
 pub fn log_lines(kind: &str, lines: &[String]) {
     if lines.is_empty() {
         return;

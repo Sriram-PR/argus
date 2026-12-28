@@ -62,7 +62,3 @@ reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v argus /f
 ```
 
 The first is the `argus:` link notifications open, the second gives notifications their name and icon, and the third is the startup entry (already gone if you did step 1).
-
-## Coming from Settings Watchdog
-
-argus was called Settings Watchdog until December 2026. On its first start argus moves `checks.toml`, `app-state.json`, `fixes\` and the log (renamed `argus.log`) from `%USERPROFILE%\Tools\watchdog`, removes the old startup entry, link and notification name, and adds its own startup entry if the old one was there.
