@@ -376,14 +376,15 @@ impl App {
                 let res = self.st.result(&c.id);
                 let muted = self.st.is_muted(&c.id);
                 let (status, status_col) = match (muted, res.map(|r| r.status)) {
-                    (true, _) => ("muted", DIM),
+                    (true, _) => ("muted", FG),
                     (_, None) => ("pending", DIM),
                     (_, Some(Status::Ok)) => ("ok", DIM),
                     (_, Some(Status::Changed)) => ("changed", SIGNAL),
                     (_, Some(Status::CantCheck)) => ("can't check", SIGNAL),
                 };
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
-                let hovered = resp.hovered();
+                // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
+                let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
                     ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
                 }
