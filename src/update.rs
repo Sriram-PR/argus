@@ -83,7 +83,7 @@ if ($got -ne $want) {{ Remove-Item $new; throw "download didn't match its checks
 Remove-Item $old -ErrorAction SilentlyContinue
 Rename-Item $exe ([IO.Path]::GetFileName($old))
 Rename-Item $new ([IO.Path]::GetFileName($exe))
-Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "Start-Sleep 2; Get-Process argus -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process '$exe'"
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "Start-Sleep 2; Get-Process argus -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; Start-Process '$exe'; Start-Process '$exe' '--window settings'"
 'updated to {version}, restarting'"#,
         exe = q(&exe.display().to_string()),
         exe_url = q(&r.exe_url),

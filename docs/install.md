@@ -36,7 +36,7 @@ Everything argus keeps is in `%USERPROFILE%\Tools\argus`, wherever the exe itsel
 
 Once a day the tray app looks for a newer release, and **Settings → Updates → Check for updates** looks on demand. Only releases tagged `vX.Y.Z` that carry both `argus.exe` and `argus.exe.sha256` count. When one is found you get a notification; nothing installs until you press **Update…** and confirm.
 
-The update downloads the new exe, refuses it if its SHA-256 doesn't match the published one, renames the running exe to `argus.old.exe`, puts the new one in its place and restarts argus. The old exe is deleted the next time argus starts. Your data folder isn't touched.
+The update downloads the new exe, refuses it if its SHA-256 doesn't match the published one, renames the running exe to `argus.old.exe`, puts the new one in its place, restarts argus and reopens the window on Settings. The old exe is deleted the next time argus starts. Your data folder isn't touched.
 
 ## Command line
 
