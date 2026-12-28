@@ -27,6 +27,9 @@ pub fn for_outcome(o: &Outcome) {
     } else if o.remind {
         toast(&format!("Watchdog reminder: {} issue(s) still open", o.open_issues.len()), &o.open_issues);
     }
+    if let Some(text) = &o.pause_notice {
+        toast("Windows Update", &[text.clone(), "Extend the pause in Settings > Windows Update if you're not ready to update.".into()]);
+    }
     if let Some((runs, found)) = o.heartbeat {
         toast(
             "Watchdog is still running",

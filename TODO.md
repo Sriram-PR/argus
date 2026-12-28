@@ -2,7 +2,6 @@
 
 ## Planned
 
-- [ ] Warn a few days before the Windows Update pause ends, so updates don't start downloading unnoticed
 - [ ] Register the app's own notification identity, so notifications show as "Watchdog" instead of "Windows PowerShell"
 - [ ] Clicking a notification opens the window
 - [ ] Replace the hourly PowerShell snapshot with native APIs: Task Scheduler COM, `PackageManager`, `EvtQuery`, Delivery Optimization

@@ -151,3 +151,41 @@ pub fn install_mode() -> String {
 pub fn quick_scan_script() -> String { "Start-MpScan -ScanType QuickScan\n'quick scan finished'".into() }
 pub fn full_scan_script() -> String { "Start-MpScan -ScanType FullScan\n'full scan finished'".into() }
 pub fn definitions_script() -> String { "Update-MpSignature\n\"definitions now $((Get-MpComputerStatus).AntivirusSignatureVersion)\"".into() }
+
+
+/// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.
+pub fn pause_notice(end: DateTime<Local>, now: DateTime<Local>, warned_for: Option<DateTime<Local>>) -> Option<String> {
+    let left = end - now;
+    if warned_for == Some(end) || left > chrono::Duration::days(3) || left < chrono::Duration::days(-7) {
+        return None;
+    }
+    let when = end.format("%a %d %b %H:%M");
+    Some(if left > chrono::Duration::zero() { format!("Windows Update pause ends {when}") } else { format!("Windows Update pause ended {when}") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    fn at(d: u32, h: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2027, 1, d, h, 0, 0).unwrap() }
+
+    #[test]
+    fn quiet_until_three_days_before() {
+        assert_eq!(pause_notice(at(20, 12), at(17, 11), None), None);
+        assert!(pause_notice(at(20, 12), at(17, 12), None).is_some_and(|t| t.contains("ends")));
+    }
+
+    #[test]
+    fn once_per_pause() {
+        let end = at(20, 12);
+        assert_eq!(pause_notice(end, at(19, 0), Some(end)), None);
+        assert!(pause_notice(end, at(19, 0), Some(end - Duration::days(35))).is_some());
+    }
+
+    #[test]
+    fn ended_pause_is_reported_for_a_week() {
+        assert!(pause_notice(at(10, 12), at(12, 0), None).is_some_and(|t| t.contains("ended")));
+        assert_eq!(pause_notice(at(1, 12), at(9, 0), None), None);
+    }
+}

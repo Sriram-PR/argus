@@ -73,6 +73,7 @@ pub struct AppState {
     pub next_run: Option<DateTime<Local>>,
     pub last_heartbeat: Option<DateTime<Local>>,
     pub last_reminder: Option<DateTime<Local>>,
+    pub pause_warned: Option<DateTime<Local>>,
     pub last_daily_log: Option<NaiveDate>,
     pub runs_since_heartbeat: u32,
 }

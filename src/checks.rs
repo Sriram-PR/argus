@@ -436,6 +436,7 @@ pub struct Outcome {
     pub new_issues: Vec<String>,
     pub new_cant: Vec<String>,
     pub new_findings: Vec<String>,
+    pub pause_notice: Option<String>,
     pub open_issues: Vec<String>,
     pub heartbeat: Option<(u32, usize)>,
     pub remind: bool,
@@ -602,6 +603,14 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             st.last_heartbeat = Some(started);
             st.runs_since_heartbeat = 0;
             state::log("HEARTBEAT", "monthly still-running notice sent");
+        }
+
+        if let Some(end) = crate::maint::pause().end {
+            if let Some(text) = crate::maint::pause_notice(end, started, st.pause_warned) {
+                st.pause_warned = Some(end);
+                state::log("UPDATES", &text);
+                o.pause_notice = Some(text);
+            }
         }
 
         if o.new_issues.is_empty() && !o.open_issues.is_empty() && st.last_reminder.is_none_or(|t| (started - t).num_hours() >= 24) {

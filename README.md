@@ -14,7 +14,7 @@ Checking is read-only. The app changes nothing unless you press **Fix…** and c
 
 - **Checks on a schedule.** Runs every check once an hour by default, plus on demand. The next check is always one interval after the latest one, including one you started. While a full-screen game is running, it postpones the check by 10 minutes at a time.
 - **Tray icon status.** Grey means not checked yet, light means everything is as you set it, and orange means something changed back or there's something new to look at.
-- **Notifications.** You get one when a check newly goes wrong, a daily reminder while it stays wrong, and a monthly "still running" notice.
+- **Notifications.** You get one when a check newly goes wrong, a daily reminder while it stays wrong, a warning 3 days before the Windows Update pause ends, and a monthly "still running" notice.
 - **Findings.** It reports new startup apps, new Store apps, driver updates and new drivers, and removed Store apps that Windows downloaded, reinstalled or added to the default apps for new accounts. It reads the AppX deployment event log for these, so no admin rights are needed.
 - **Window.** Shows the checks with what each one found, the findings, a filterable log, and settings. Muted checks still run but never notify.
 - **Fix buttons.** They show the exact PowerShell that will run before you confirm. Admin fixes go through the normal Windows admin prompt. Every fix script you run is kept, with its result, in the `fixes` folder. Some fixes only open the right Settings page, such as uninstalling a program.
