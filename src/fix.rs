@@ -1,7 +1,6 @@
-use crate::checks::{run_key, startup_folder, CREATE_NO_WINDOW};
+use crate::checks::{run_key, startup_folder};
 use crate::config::{self, Check, Expected, Kind};
 use crate::state::{self, CheckResult};
-use std::os::windows::process::CommandExt;
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -145,9 +144,8 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> 
             if *admin {
                 run_elevated("powershell.exe", &args, wait_minutes)?;
             } else {
-                std::process::Command::new("powershell.exe")
+                crate::checks::powershell()
                     .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()])
-                    .creation_flags(CREATE_NO_WINDOW)
                     .status()
                     .map_err(|e| e.to_string())?;
             }

@@ -1,7 +1,6 @@
-use crate::checks::{encoded_command, reg_read, RegVal, CREATE_NO_WINDOW};
+use crate::checks::{encoded_command, reg_read, RegVal};
 use chrono::{DateTime, Local};
 use serde::Deserialize;
-use std::os::windows::process::CommandExt;
 
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct Defender {
@@ -44,9 +43,8 @@ $r | ConvertTo-Json -Depth 4 -Compress
 fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std::time::Duration) -> Result<T, String> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = std::process::Command::new("powershell.exe")
+    let mut child = crate::checks::powershell()
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(script)])
-        .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

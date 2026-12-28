@@ -210,6 +210,10 @@ pub struct Task {
     pub name: String,
     #[serde(rename = "State")]
     pub state: String,
+    #[serde(rename = "Path", default)]
+    pub path: String,
+    #[serde(rename = "Run", default)]
+    pub run: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -225,7 +229,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $r = @{}
 try { $r.appx = @(Get-AppxPackage | ForEach-Object { @{ Name = $_.Name; IsFramework = [bool]$_.IsFramework } }) } catch { $r.appx_error = $_.Exception.Message }
-try { $r.tasks = @(Get-ScheduledTask | ForEach-Object { @{ Name = $_.TaskName; State = "$($_.State)" } }) } catch { $r.tasks_error = $_.Exception.Message }
+try { $r.tasks = @(Get-ScheduledTask | ForEach-Object { @{ Name = $_.TaskName; State = "$($_.State)"; Path = "$($_.TaskPath)"; Run = (@($_.Actions | Where-Object Execute | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() }) -join ' ; ') } }) } catch { $r.tasks_error = $_.Exception.Message }
 try { $r.do_mode = "$((Get-DOConfig).DownloadMode)"; if (-not $r.do_mode) { throw 'no download mode returned' } } catch { $r.do_mode = $null; $r.do_error = $_.Exception.Message }
 try { $r.procs = @(Get-Process | Select-Object -ExpandProperty ProcessName -Unique) } catch { $r.procs_error = $_.Exception.Message }
 try {
@@ -255,11 +259,18 @@ pub fn encoded_command(script: &str) -> String {
     base64(&bytes)
 }
 
+/// Windows PowerShell 5.1 with no window. PSModulePath is cleared because a value inherited from
+/// PowerShell 7 makes 5.1 load 7's modules, and cmdlets like Get-AuthenticodeSignature then fail.
+pub fn powershell() -> std::process::Command {
+    let mut c = std::process::Command::new("powershell.exe");
+    c.env_remove("PSModulePath").creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
 pub fn snapshot(since: DateTime<Local>) -> Result<Snapshot, String> {
     let script = SNAPSHOT_PS.replace("__SINCE__", &since.format("%Y-%m-%dT%H:%M:%S").to_string());
-    let out = std::process::Command::new("powershell.exe")
+    let out = crate::checks::powershell()
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(&script)])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("could not start PowerShell: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -498,6 +509,14 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
     }
+    let services_now = crate::autoruns::services();
+    if !prev.known_services.is_empty() {
+        findings.extend(crate::autoruns::new_items(&services_now, &prev.known_services));
+    }
+    let tasks_now = snap.as_ref().ok().and_then(|s| s.tasks.as_ref()).map(|t| crate::autoruns::tasks(t));
+    if let (Some(t), false) = (&tasks_now, prev.known_tasks.is_empty()) {
+        findings.extend(crate::autoruns::new_items(t, &prev.known_tasks));
+    }
     let mut events_ok = false;
     if let Ok(s) = &snap {
         if let (Some(evts), Ok(re)) = (&s.events, Regex::new(&cfg.watch.removed_store_apps)) {
@@ -564,6 +583,12 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         st.known_startup = startup_now.clone();
         if !drivers_now.is_empty() {
             st.known_drivers = drivers_now.clone();
+        }
+        if !services_now.is_empty() {
+            st.known_services = services_now.iter().map(|i| i.key.clone()).collect();
+        }
+        if let Some(t) = &tasks_now {
+            st.known_tasks = t.iter().map(|i| i.key.clone()).collect();
         }
         if let Some(a) = &apps_now {
             st.known_apps = a.clone();
