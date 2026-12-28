@@ -119,7 +119,6 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
     Some(p)
 }
 
-/// `kind` is the log tag: FIX for check fixes, MAINT for actions from the Maintenance tab.
 pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> Result<String, String> {
     match &plan.action {
         Action::Open { target } => {

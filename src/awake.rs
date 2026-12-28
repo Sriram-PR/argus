@@ -18,8 +18,7 @@ pub fn wanted(s: &Settings, now: DateTime<Local>) -> Want {
     }
 }
 
-/// The request belongs to the calling thread and lasts until changed or the thread ends,
-/// so this is only called from the tray's main thread.
+/// The request belongs to the calling thread, so only the tray's main thread calls this.
 pub fn apply(w: Want) {
     let flags = match w {
         Want::Off => ES_CONTINUOUS,

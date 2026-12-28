@@ -29,7 +29,6 @@ unsafe extern "system" fn test_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT 
     CallNextHookEx(std::ptr::null_mut(), code, w, l)
 }
 
-/// Logs every key event for `secs` seconds to keytest.log, to see what a special key (like Copilot) sends.
 pub fn keytest(secs: u64) {
     let path = config::data_dir().join("keytest.log");
     *TEST_LOG.lock().unwrap() = std::fs::File::create(&path).ok();
@@ -139,8 +138,7 @@ unsafe extern "system" fn remap_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     CallNextHookEx(std::ptr::null_mut(), code, w, l)
 }
 
-/// Starts the hook on its own thread. A low-level hook is skipped by Windows if its thread is slow
-/// to answer, so it can't share the tray thread, which waits on check runs and file reads.
+/// Own thread: Windows skips a low-level hook that answers slowly, and the tray thread can block.
 pub fn start_remap_thread() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) {

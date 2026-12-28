@@ -221,8 +221,7 @@ pub fn run() {
                 }
                 let _ = tray.set_tooltip(Some(tooltip(&st)));
                 sync_extras(&st, &aw, &copilot, &mut applied);
-                // The next check is one interval after the latest one, including a "Check now" from
-                // the window. Only on a new run or interval change, so a gaming deferral isn't undone.
+                // Only on a new run or interval change, so a gaming deferral isn't undone.
                 let schedule = (st.last_run, st.settings.interval_minutes);
                 if schedule != seen_schedule {
                     seen_schedule = schedule;
@@ -293,8 +292,6 @@ impl AwakeMenu {
     }
 }
 
-/// Makes the tray menu ticks, the keep-awake request and the key remap match the saved settings,
-/// which the window can also change.
 fn sync_extras(st: &state::AppState, aw: &AwakeMenu, copilot: &CheckMenuItem, applied: &mut awake::Want) {
     let s = &st.settings;
     let want = awake::wanted(s, Local::now());
