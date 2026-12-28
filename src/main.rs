@@ -12,6 +12,7 @@ mod config;
 mod fix;
 mod game;
 mod keys;
+mod leftovers;
 mod maint;
 mod notify;
 mod state;

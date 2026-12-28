@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, maint, tray};
+use crate::{awake, checks, fix, leftovers, maint, tray};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -106,6 +106,8 @@ pub struct App {
     drivers_job: Job<Vec<maint::Driver>>,
     hardware: Option<Result<usize, String>>,
     hardware_job: Job<usize>,
+    leftovers: Option<Vec<leftovers::Leftover>>,
+    leftovers_job: Job<Vec<leftovers::Leftover>>,
     show_font_license: bool,
 
 }
@@ -135,6 +137,8 @@ impl App {
             drivers_job: None,
             hardware: None,
             hardware_job: None,
+            leftovers: None,
+            leftovers_job: None,
             show_font_license: false,
 
         }
@@ -152,6 +156,13 @@ impl App {
         }
     }
 
+
+    fn scan_leftovers(&mut self, ctx: &egui::Context) {
+        if self.leftovers_job.is_none() {
+            let ignored = self.st.ignored_leftovers.clone();
+            self.leftovers_job = Some(spawn_job(ctx, move || Ok(leftovers::scan(&ignored))));
+        }
+    }
 
     fn is_running(&self, id: &str) -> bool { self.actions.iter().any(|a| a.id == id) }
 
@@ -203,13 +214,13 @@ impl App {
         let mut finished = vec![];
         self.actions.retain(|a| match a.rx.try_recv() {
             Ok(r) => {
-                finished.push((a.name.clone(), a.after, r));
+                finished.push((a.id.clone(), a.name.clone(), a.after, r));
                 false
             }
             Err(mpsc::TryRecvError::Empty) => true,
             Err(mpsc::TryRecvError::Disconnected) => false,
         });
-        for (name, after, r) in finished {
+        for (id, name, after, r) in finished {
             match after {
                 After::Recheck => {
                     self.message = Some(match r {
@@ -219,6 +230,9 @@ impl App {
                     self.start_check(ctx);
                 }
                 After::RefreshMaint => {
+                    if id.starts_with("leftover-") {
+                        self.scan_leftovers(ctx);
+                    }
                     self.message = Some(match r {
                         Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
@@ -237,6 +251,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.drivers = r.ok();
                 self.drivers_job = None;
+            }
+        }
+        if let Some(rx) = &self.leftovers_job {
+            if let Ok(r) = rx.try_recv() {
+                self.leftovers = r.ok();
+                self.leftovers_job = None;
             }
         }
         if let Some(rx) = &self.hardware_job {
@@ -537,6 +557,89 @@ impl App {
             }
         });
         ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
+
+        separator(ui);
+        let mut ignore: Option<std::path::PathBuf> = None;
+        ui.horizontal(|ui| {
+            group_heading(ui, "Leftovers");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.leftovers_job.is_some() {
+                    ui.label(RichText::new("scanning…").color(DIM));
+                } else if text_button(ui, if self.leftovers.is_some() { "Scan again" } else { "Scan" }).clicked() {
+                    self.scan_leftovers(&ctx);
+                }
+                if !self.st.ignored_leftovers.is_empty() {
+                    ui.add_space(16.0);
+                    if text_button(ui, &format!("Unignore {}", self.st.ignored_leftovers.len())).clicked() {
+                        let _ = state::update(|s| s.ignored_leftovers.clear());
+                        self.reload_state();
+                    }
+                }
+            });
+        });
+        match &self.leftovers {
+            None => {
+                ui.label(RichText::new("Folders in AppData, ProgramData and Program Files that no installed program, service or running app uses. Scanning adds up their sizes, so it can take a minute.").color(DIM).size(12.5));
+            }
+            Some(list) if list.is_empty() => {
+                ui.label(RichText::new("Nothing left behind.").color(DIM));
+            }
+            Some(list) => {
+                let total: u64 = list.iter().map(|l| l.bytes).sum();
+                ui.label(RichText::new(format!("{} folders, {} in total. Check each before deleting: some are settings or caches of apps that are still installed.", list.len(), leftovers::human_size(total))).color(DIM).size(12.5));
+                ui.add_space(4.0);
+                let w = ui.available_width();
+                let (size_w, date_w, actions_w) = (90.0, 100.0, 210.0);
+                let path_w = (w - size_w - date_w - actions_w - 3.0 * ui.spacing().item_spacing.x).max(200.0);
+                for l in list {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                    if ui.rect_contains_pointer(rect) {
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    }
+                    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                    let shown = l.path.display().to_string();
+                    fixed(&mut row, path_w, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
+                    });
+                    fixed(&mut row, size_w, |ui| {
+                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(FG));
+                    });
+                    fixed(&mut row, date_w, |ui| {
+                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(DIM));
+                    });
+                    let id = format!("leftover-{shown}");
+                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.is_running(&id) {
+                            ui.label(RichText::new("deleting…").color(DIM));
+                            return;
+                        }
+                        if text_button(ui, "Delete…").clicked() {
+                            let admin = leftovers::needs_admin(&l.path);
+                            let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
+                            p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
+                            want = Some(p);
+                        }
+                        ui.add_space(12.0);
+                        if text_button(ui, "Ignore").clicked() {
+                            ignore = Some(l.path.clone());
+                        }
+                        ui.add_space(12.0);
+                        if text_button(ui, "Open").clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
+                        }
+                    });
+                    resp.on_hover_text(&shown);
+                }
+            }
+        }
+        if let Some(path) = ignore {
+            let p = path.display().to_string();
+            let _ = state::update(|s| s.ignored_leftovers.push(p.clone()));
+            if let Some(list) = &mut self.leftovers {
+                list.retain(|l| l.path != path);
+            }
+            self.reload_state();
+        }
 
         separator(ui);
         group_heading(ui, "Drivers (not from Microsoft)");

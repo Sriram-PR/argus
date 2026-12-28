@@ -74,6 +74,7 @@ pub struct AppState {
     pub known_drivers: std::collections::BTreeMap<String, String>,
     pub known_services: Vec<String>,
     pub known_tasks: Vec<String>,
+    pub ignored_leftovers: Vec<String>,
     pub last_event_check: Option<DateTime<Local>>,
     pub last_run: Option<DateTime<Local>>,
     pub next_run: Option<DateTime<Local>>,
