@@ -19,7 +19,6 @@ const ROW_H: f32 = 28.0;
 
 const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
 
-/// Direct dependencies, with the licences from their Cargo metadata.
 const CREDITS: &[(&str, &str, &str)] = &[
     ("eframe / egui", "window and drawing", "MIT or Apache-2.0"),
     ("tray-icon", "tray icon and menu", "MIT or Apache-2.0"),
@@ -56,7 +55,6 @@ enum After {
     RefreshMaint,
 }
 
-/// Something shown in the confirm dialog: a check's fix, or a scan from Maintenance.
 struct Pending {
     id: String,
     name: String,
@@ -241,7 +239,7 @@ impl App {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
             }
-            // Loaded on first visit only: reading drivers takes several seconds.
+            // Loaded on first visit only: the Defender query takes a few seconds.
             if self.tab == Tab::Maintenance && before != Tab::Maintenance && self.info.is_none() {
                 let ctx = ui.ctx().clone();
                 self.refresh_info(&ctx);
@@ -489,11 +487,14 @@ impl App {
         });
         separator(ui);
         group_heading(ui, "Drivers (not from Microsoft)");
-        match self.info.as_ref().and_then(|i| i.as_ref().ok()) {
-            Some(info) => match (&info.drivers, &info.drivers_error) {
-                (Some(list), _) => {
+        match self.info.as_ref().and_then(|i| i.as_ref().ok()).map(|i| &i.drivers) {
+            Some(list) if list.is_empty() => {
+                ui.label(RichText::new("Can't read the driver list.").color(SIGNAL));
+            }
+            Some(list) => {
+                {
                     let w = ui.available_width();
-                    let (class_w, provider_w, version_w, date_w) = (90.0, 190.0, 130.0, 90.0);
+                    let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 90.0);
                     let name_w = (w - class_w - provider_w - version_w - date_w).max(160.0);
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
@@ -502,7 +503,7 @@ impl App {
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                         fixed(&mut row, class_w, |ui| {
-                            ui.label(RichText::new(d.class.to_lowercase()).color(DIM));
+                            ui.add(egui::Label::new(RichText::new(d.class.to_lowercase()).color(DIM)).truncate());
                         });
                         fixed(&mut row, name_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
@@ -519,10 +520,7 @@ impl App {
                         resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
                     }
                 }
-                (None, e) => {
-                    ui.label(RichText::new(format!("Can't read drivers: {}", e.as_deref().unwrap_or("unknown error"))).color(SIGNAL));
-                }
-            },
+            }
             None => {
                 ui.label(RichText::new("reading…").color(DIM));
             }
@@ -535,7 +533,7 @@ impl App {
 
     fn findings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("New startup apps, new Store apps, and removed apps Windows brought back.").color(DIM));
+            ui.label(RichText::new("New startup apps, new Store apps, driver updates, and removed apps Windows brought back.").color(DIM));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Dismiss all").clicked() {
                     let _ = state::update(|s| s.findings.iter_mut().for_each(|f| f.dismissed = true));
@@ -912,8 +910,7 @@ fn setup_style(ctx: &egui::Context) {
     let mut add = |name: &str, bytes: Vec<u8>| {
         fonts.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
     };
-    // IBM Plex is built in (SIL Open Font License, see assets/fonts/OFL.txt); Segoe UI Symbol
-    // from Windows covers any glyph Plex lacks.
+    // Segoe UI Symbol covers glyphs Plex lacks.
     add("plex", include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf").to_vec());
     add("plex-semi", include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf").to_vec());
     add("plex-mono", include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").to_vec());

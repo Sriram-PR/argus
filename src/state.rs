@@ -37,7 +37,6 @@ pub struct Settings {
     pub defer_while_gaming: bool,
     pub awake: bool,
     pub awake_until: Option<DateTime<Local>>,
-    /// The timer length picked, so the menu can tick it.
     pub awake_minutes: u32,
     pub awake_screen: bool,
     pub remap_copilot: bool,
@@ -68,6 +67,7 @@ pub struct AppState {
     pub findings: Vec<Finding>,
     pub known_startup: Vec<String>,
     pub known_apps: Vec<String>,
+    pub known_drivers: std::collections::BTreeMap<String, String>,
     pub last_event_check: Option<DateTime<Local>>,
     pub last_run: Option<DateTime<Local>>,
     pub next_run: Option<DateTime<Local>>,

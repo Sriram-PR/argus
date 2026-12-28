@@ -13,7 +13,7 @@ pub struct Defender {
     pub detections: usize,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct Driver {
     pub class: String,
     pub name: String,
@@ -26,8 +26,8 @@ pub struct Driver {
 pub struct Info {
     pub defender: Option<Defender>,
     pub defender_error: Option<String>,
-    pub drivers: Option<Vec<Driver>>,
-    pub drivers_error: Option<String>,
+    #[serde(skip)]
+    pub drivers: Vec<Driver>,
 }
 
 const INFO_PS: &str = r#"
@@ -38,14 +38,6 @@ try {
   $s = Get-MpComputerStatus
   $r.defender = @{ rtp = [bool]$s.RealTimeProtectionEnabled; sig_version = "$($s.AntivirusSignatureVersion)"; sig_updated = (d $s.AntivirusSignatureLastUpdated); quick = (d $s.QuickScanEndTime); full = (d $s.FullScanEndTime); detections = @(Get-MpThreatDetection).Count }
 } catch { $r.defender_error = $_.Exception.Message }
-try {
-  $r.drivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object {
-      $_.DeviceName -and $_.DriverProviderName -and $_.DriverProviderName -notmatch '^Microsoft' -and
-      ($_.DeviceClass -in 'DISPLAY','NET','BLUETOOTH','MEDIA','SCSIADAPTER','HDC' -or ($_.DeviceClass -eq 'SYSTEM' -and $_.DriverDate -and $_.DriverDate.Year -gt 2000))
-    } | Sort-Object DeviceClass, DeviceName -Unique | ForEach-Object {
-      @{ class = "$($_.DeviceClass)"; name = "$($_.DeviceName)"; provider = "$($_.DriverProviderName)"; version = "$($_.DriverVersion)"; date = $(if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }) }
-    })
-} catch { $r.drivers_error = $_.Exception.Message }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
 
@@ -89,7 +81,39 @@ fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std::tim
         .map_err(|e| format!("unreadable result ({e}); {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("")))
 }
 
-pub fn info() -> Result<Info, String> { powershell_json(INFO_PS, std::time::Duration::from_secs(120)) }
+pub fn info() -> Result<Info, String> {
+    let mut i = powershell_json::<Info>(INFO_PS, std::time::Duration::from_secs(120)).unwrap_or_else(|e| Info { defender_error: Some(e), ..Default::default() });
+    i.drivers = drivers();
+    Ok(i)
+}
+
+/// From the device class keys: no admin needed, and far quicker than WMI. Unplugged devices keep their entry.
+pub fn drivers() -> Vec<Driver> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let Ok(classes) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Control\Class", KEY_READ) else { return vec![] };
+    let mut out: Vec<Driver> = vec![];
+    for guid in classes.enum_keys().flatten() {
+        let Ok(ck) = classes.open_subkey_with_flags(&guid, KEY_READ) else { continue };
+        let class: String = ck.get_value("Class").unwrap_or_default();
+        for sub in ck.enum_keys().flatten().filter(|s| s.len() == 4 && s.chars().all(|c| c.is_ascii_digit())) {
+            let Ok(k) = ck.open_subkey_with_flags(&sub, KEY_READ) else { continue };
+            let (Ok(version), Ok(provider)) = (k.get_value::<String, _>("DriverVersion"), k.get_value::<String, _>("ProviderName")) else { continue };
+            if provider.to_ascii_lowercase().starts_with("microsoft") {
+                continue;
+            }
+            let name: String = k.get_value("DriverDesc").unwrap_or_default();
+            // Stored as M-D-YYYY.
+            let date = k.get_value::<String, _>("DriverDate").ok().and_then(|d| {
+                let p: Vec<&str> = d.split('-').collect();
+                (p.len() == 3).then(|| format!("{}-{:0>2}-{:0>2}", p[2], p[0], p[1]))
+            });
+            out.push(Driver { class: class.clone(), name, provider, version, date });
+        }
+    }
+    out.sort_by(|a, b| (a.class.to_lowercase(), &a.name, &a.version).cmp(&(b.class.to_lowercase(), &b.name, &b.version)));
+    out.dedup_by(|a, b| a.class == b.class && a.name == b.name && a.version == b.version);
+    out
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Pause {
@@ -110,7 +134,6 @@ fn reg_time(name: &str) -> Option<DateTime<Local>> {
 
 pub fn pause() -> Pause { Pause { start: reg_time("PauseUpdatesStartTime"), end: reg_time("PauseUpdatesExpiryTime") } }
 
-/// How Windows Update installs, from the group policy values the Settings app doesn't show.
 pub fn install_mode() -> String {
     let au = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
     if matches!(reg_read(au, "NoAutoUpdate"), Some(RegVal::Int(1))) {

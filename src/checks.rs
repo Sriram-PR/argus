@@ -484,6 +484,19 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
     }
+    let mut drivers_now = std::collections::BTreeMap::new();
+    for d in crate::maint::drivers() {
+        drivers_now.insert(d.name, d.version);
+    }
+    if !prev.known_drivers.is_empty() {
+        for (name, ver) in &drivers_now {
+            match prev.known_drivers.get(name) {
+                Some(old) if old != ver => findings.push(format!("Driver updated: {name} {old} → {ver}")),
+                None => findings.push(format!("New driver installed: {name} {ver}")),
+                _ => {}
+            }
+        }
+    }
     let mut events_ok = false;
     if let Ok(s) = &snap {
         if let (Some(evts), Ok(re)) = (&s.events, Regex::new(&cfg.watch.removed_store_apps)) {
@@ -548,6 +561,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         st.findings.truncate(300);
         o.new_findings = findings.clone();
         st.known_startup = startup_now.clone();
+        if !drivers_now.is_empty() {
+            st.known_drivers = drivers_now.clone();
+        }
         if let Some(a) = &apps_now {
             st.known_apps = a.clone();
         }
