@@ -110,7 +110,11 @@ pub fn load() -> Result<Config, String> {
         std::fs::write(&path, DEFAULT_CHECKS).map_err(|e| format!("could not create {}: {e}", path.display()))?;
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-    let cfg: Config = toml::from_str(&text).map_err(|e| format!("checks.toml has an error: {e}"))?;
+    parse(&text)
+}
+
+fn parse(text: &str) -> Result<Config, String> {
+    let cfg: Config = toml::from_str(text).map_err(|e| format!("checks.toml has an error: {e}"))?;
     let mut seen = std::collections::HashSet::new();
     for c in &cfg.checks {
         if !seen.insert(c.id.clone()) {
@@ -118,4 +122,35 @@ pub fn load() -> Result<Config, String> {
         }
     }
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_checks_load_with_valid_patterns() {
+        let cfg = parse(DEFAULT_CHECKS).unwrap();
+        assert!(!cfg.checks.is_empty());
+        for c in &cfg.checks {
+            if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {
+                regex::Regex::new(pattern).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+            }
+        }
+        regex::Regex::new(&cfg.watch.removed_store_apps).unwrap();
+    }
+
+    #[test]
+    fn duplicate_ids_rejected() {
+        let one = "[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"process_absent\"\nprocess = \"x\"\n";
+        assert!(parse(&one.repeat(2)).unwrap_err().contains("'a'"));
+    }
+
+    #[test]
+    fn expected_keeps_its_type() {
+        let check = |e: &str| format!("[[check]]\nid = \"{e}\"\nname = \"A\"\nkind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"v\"\nexpected = {e}\n");
+        let cfg = parse(&[check("0"), check("true"), check("'0'")].concat()).unwrap();
+        let got: Vec<Expected> = cfg.checks.into_iter().map(|c| match c.kind { Kind::Registry { expected, .. } => expected, _ => unreachable!() }).collect();
+        assert_eq!(got, [Expected::Int(0), Expected::Bool(true), Expected::Text("0".into())]);
+    }
 }
