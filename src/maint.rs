@@ -25,9 +25,6 @@ pub struct Driver {
 pub struct Info {
     pub defender: Option<Defender>,
     pub defender_error: Option<String>,
-    pub hardware_errors: Option<usize>,
-    #[serde(skip)]
-    pub drivers: Vec<Driver>,
 }
 
 const INFO_PS: &str = r#"
@@ -38,7 +35,6 @@ try {
   $s = Get-MpComputerStatus
   $r.defender = @{ rtp = [bool]$s.RealTimeProtectionEnabled; sig_version = "$($s.AntivirusSignatureVersion)"; sig_updated = (d $s.AntivirusSignatureLastUpdated); quick = (d $s.QuickScanEndTime); full = (d $s.FullScanEndTime); detections = @(Get-MpThreatDetection).Count }
 } catch { $r.defender_error = $_.Exception.Message }
-$r.hardware_errors = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
 
@@ -81,10 +77,13 @@ fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std::tim
         .map_err(|e| format!("unreadable result ({e}); {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("")))
 }
 
-pub fn info() -> Result<Info, String> {
-    let mut i = powershell_json::<Info>(INFO_PS, std::time::Duration::from_secs(120)).unwrap_or_else(|e| Info { defender_error: Some(e), ..Default::default() });
-    i.drivers = drivers();
-    Ok(i)
+pub fn info() -> Result<Info, String> { powershell_json(INFO_PS, std::time::Duration::from_secs(120)) }
+
+pub fn hardware_errors() -> Result<usize, String> {
+    powershell_json(
+        "ConvertTo-Json @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count",
+        std::time::Duration::from_secs(60),
+    )
 }
 
 /// From the device class keys: no admin needed, and far quicker than WMI. Unplugged devices keep their entry.

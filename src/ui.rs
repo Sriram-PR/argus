@@ -102,6 +102,10 @@ pub struct App {
     startup_enabled: bool,
     info: Option<Result<maint::Info, String>>,
     info_job: Job<maint::Info>,
+    drivers: Option<Vec<maint::Driver>>,
+    drivers_job: Job<Vec<maint::Driver>>,
+    hardware: Option<Result<usize, String>>,
+    hardware_job: Job<usize>,
     show_font_license: bool,
 
 }
@@ -127,6 +131,10 @@ impl App {
             startup_enabled: startup_entry_enabled(),
             info: None,
             info_job: None,
+            drivers: None,
+            drivers_job: None,
+            hardware: None,
+            hardware_job: None,
             show_font_license: false,
 
         }
@@ -135,6 +143,12 @@ impl App {
     fn refresh_info(&mut self, ctx: &egui::Context) {
         if self.info_job.is_none() {
             self.info_job = Some(spawn_job(ctx, maint::info));
+        }
+        if self.drivers_job.is_none() {
+            self.drivers_job = Some(spawn_job(ctx, || Ok(maint::drivers())));
+        }
+        if self.hardware_job.is_none() {
+            self.hardware_job = Some(spawn_job(ctx, maint::hardware_errors));
         }
     }
 
@@ -219,6 +233,18 @@ impl App {
                 self.info_job = None;
             }
         }
+        if let Some(rx) = &self.drivers_job {
+            if let Ok(r) = rx.try_recv() {
+                self.drivers = r.ok();
+                self.drivers_job = None;
+            }
+        }
+        if let Some(rx) = &self.hardware_job {
+            if let Ok(r) = rx.try_recv() {
+                self.hardware = Some(r);
+                self.hardware_job = None;
+            }
+        }
 
         if self.last_reload.elapsed() > Duration::from_secs(2) {
             self.last_reload = Instant::now();
@@ -235,16 +261,11 @@ impl App {
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            let before = self.tab;
             for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
             }
-            // Loaded on first visit only: the Defender query takes a few seconds.
-            if self.tab == Tab::Maintenance && before != Tab::Maintenance && self.info.is_none() {
-                let ctx = ui.ctx().clone();
-                self.refresh_info(&ctx);
-            }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.running.is_some() {
                     ui.label(RichText::new("checking…").color(DIM));
@@ -402,6 +423,9 @@ impl App {
 
     fn maintenance_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.info.is_none() || self.drivers.is_none() || self.hardware.is_none() {
+            self.refresh_info(&ctx);
+        }
         let now = chrono::Local::now();
         let mut want: Option<Pending> = None;
         let script = |id: &str, name: &str, script: String, admin: bool, wait: u32| Pending {
@@ -439,7 +463,7 @@ impl App {
                         kv(ui, "Virus definitions", &format!("{}  ·  updated {}", d.sig_version, age(&d.sig_updated)), sig_old);
                         kv(ui, "Last quick scan", &age(&d.quick), false);
                         kv(ui, "Last full scan", &age(&d.full), false);
-                        kv(ui, "Detections in history", &d.detections.to_string(), d.detections > 0);
+                        kv(ui, "Detections in history", &d.detections.to_string(), false);
                     });
                 }
                 (None, e) => {
@@ -486,7 +510,7 @@ impl App {
             kv(ui, "Updates", &paused.0, paused.1);
             kv(ui, "Installing", &maint::install_mode(), false);
         });
-        if let Some(n) = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.hardware_errors) {
+        if let Some(Ok(n)) = &self.hardware {
             separator(ui);
             group_heading(ui, "Hardware");
             egui::Grid::new("hardware").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
@@ -515,7 +539,7 @@ impl App {
 
         separator(ui);
         group_heading(ui, "Drivers (not from Microsoft)");
-        match self.info.as_ref().and_then(|i| i.as_ref().ok()).map(|i| &i.drivers) {
+        match &self.drivers {
             Some(list) if list.is_empty() => {
                 ui.label(RichText::new("Can't read the driver list.").color(SIGNAL));
             }
@@ -523,7 +547,7 @@ impl App {
                 {
                     let w = ui.available_width();
                     let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 90.0);
-                    let name_w = (w - class_w - provider_w - version_w - date_w).max(160.0);
+                    let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                         if resp.hovered() {
