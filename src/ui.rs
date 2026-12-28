@@ -1036,151 +1036,154 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let mut s = self.st.settings.clone();
         let mut changed = false;
-        egui::Grid::new("settings").num_columns(2).spacing([32.0, 14.0]).show(ui, |ui| {
-            ui.label(RichText::new("Check every").color(DIM));
-            changed |= ui.add(egui::Slider::new(&mut s.interval_minutes, 15..=1440).suffix(" min").logarithmic(true)).changed();
-            ui.end_row();
-            ui.label(RichText::new("First check after sign-in").color(DIM));
-            changed |= ui.add(egui::Slider::new(&mut s.first_check_delay_seconds, 0..=900).suffix(" s")).changed();
-            ui.end_row();
-            ui.label(RichText::new("Gaming").color(DIM));
-            changed |= ui.checkbox(&mut s.defer_while_gaming, "Postpone checks during full-screen games").changed();
-            ui.end_row();
-            ui.label("");
-            changed |= ui.checkbox(&mut s.game_warnings, "Warn with a sound when a game starts on battery or with a VPN on").changed();
-            ui.end_row();
-            ui.label(RichText::new("VPN adapters").color(DIM));
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(220.0)).changed();
-                ui.label(RichText::new("words to look for in network adapter names, comma-separated").color(DIM));
+        let now = chrono::Local::now();
+
+        settings_section(ui, "Checks");
+        setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
+            if let Some(v) = segmented(ui, &[("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("6 h", 360)], Some(s.interval_minutes)) {
+                s.interval_minutes = v;
+                changed = true;
+            }
+        });
+        setting_row(ui, "First check after sign-in", "A short wait so signing in isn't slowed down.", |ui| {
+            if let Some(v) = segmented(ui, &[("now", 0), ("30 s", 30), ("2 min", 120), ("5 min", 300)], Some(s.first_check_delay_seconds)) {
+                s.first_check_delay_seconds = v;
+                changed = true;
+            }
+        });
+        let data = config::data_dir().display().to_string();
+        let mut reload = false;
+        setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
+            if text_button(ui, "Open folder").clicked() {
+                let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
+            }
+            ui.add_space(14.0);
+            if text_button(ui, "Reload").clicked() {
+                reload = true;
+            }
+            ui.add_space(14.0);
+            if text_button(ui, "Edit").clicked() {
+                let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
+            }
+        });
+        if reload {
+            self.cfg = config::load();
+            self.message = Some(match &self.cfg {
+                Ok(c) => format!("Loaded {} checks.", c.checks.len()),
+                Err(e) => e.clone(),
             });
-            ui.end_row();
-            ui.label(RichText::new("Notifications").color(DIM));
-            changed |= ui.checkbox(&mut s.notifications, "New problems, daily reminder, monthly heartbeat").changed();
-            ui.end_row();
-            ui.label(RichText::new("Keep awake").color(DIM));
-            ui.horizontal(|ui| {
-                let now = chrono::Local::now();
-                let on = awake::wanted(&s, now) != awake::Want::Off;
-                for (label, mins) in [("off", None), ("on", Some(0u32)), ("30 min", Some(30)), ("1 h", Some(60)), ("2 h", Some(120)), ("4 h", Some(240))] {
-                    let sel = match mins {
-                        None => !on,
-                        Some(0) => on && s.awake_until.is_none(),
-                        Some(m) => on && s.awake_until.is_some() && s.awake_minutes == m,
-                    };
-                    if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
-                        s.awake = mins.is_some();
-                        s.awake_until = mins.filter(|m| *m > 0).map(|m| now + chrono::Duration::minutes(m as i64));
-                        s.awake_minutes = mins.unwrap_or(0);
-                        changed = true;
-                    }
-                    ui.add_space(6.0);
-                }
-                ui.add_space(10.0);
-                changed |= ui.checkbox(&mut s.awake_screen, "screen too").changed();
-                ui.add_space(10.0);
-                ui.label(RichText::new(awake::describe(&s, now)).color(DIM));
-            });
-            ui.end_row();
-            ui.label(RichText::new("Copilot key").color(DIM));
-            changed |= ui.checkbox(&mut s.remap_copilot, "Use it as Right Ctrl").changed();
-            ui.end_row();
-            ui.label(RichText::new("Startup").color(DIM));
-            if ui.checkbox(&mut self.startup_enabled, "Start the tray app at sign-in").changed() {
-                if let Err(e) = set_startup_entry(self.startup_enabled) {
+        }
+
+        settings_section(ui, "Gaming");
+        setting_row(ui, "Postpone checks during games", "Waits while a full-screen game runs, so nothing can cause a hitch.", |ui| {
+            changed |= toggle(ui, &mut s.defer_while_gaming);
+        });
+        setting_row(ui, "Game warnings", "A sound and a notification when a game starts on battery or with a VPN connected.", |ui| {
+            changed |= toggle(ui, &mut s.game_warnings);
+        });
+        setting_row(ui, "VPN adapter words", "Looked for in network adapter names, comma-separated.", |ui| {
+            changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(200.0)).changed();
+        });
+
+        settings_section(ui, "Keep awake");
+        let on = awake::wanted(&s, now) != awake::Want::Off;
+        let current = if !on {
+            Some(-1)
+        } else if s.awake_until.is_none() {
+            Some(0)
+        } else {
+            Some(s.awake_minutes as i64)
+        };
+        let status = if on { awake::describe(&s, now) } else { "Off: the PC sleeps as usual.".into() };
+        let status = format!("{}{}", status[..1].to_uppercase(), &status[1..]);
+        setting_row(ui, "Keep the PC awake", &status, |ui| {
+            if let Some(v) = segmented(ui, &[("Off", -1i64), ("On", 0), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("4 h", 240)], current) {
+                s.awake = v >= 0;
+                s.awake_until = (v > 0).then(|| now + chrono::Duration::minutes(v));
+                s.awake_minutes = v.max(0) as u32;
+                changed = true;
+            }
+        });
+        setting_row(ui, "Keep the screen on too", "Only while the PC is kept awake.", |ui| {
+            changed |= toggle(ui, &mut s.awake_screen);
+        });
+
+        settings_section(ui, "Notifications");
+        setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
+            changed |= toggle(ui, &mut s.notifications);
+        });
+
+        settings_section(ui, "Keyboard");
+        setting_row(ui, "Copilot key as Right Ctrl", "Holds Right Ctrl while the Copilot key is down.", |ui| {
+            changed |= toggle(ui, &mut s.remap_copilot);
+        });
+
+        settings_section(ui, "Startup");
+        let mut startup = self.startup_enabled;
+        setting_row(ui, "Start with Windows", "Runs the tray app when you sign in, so checks happen on their own.", |ui| {
+            if toggle(ui, &mut startup) {
+                if let Err(e) = set_startup_entry(startup) {
                     self.message = Some(e);
                 }
                 self.startup_enabled = startup_entry_enabled();
             }
-            ui.end_row();
-            ui.label(RichText::new("Checks").color(DIM));
-            ui.horizontal(|ui| {
-                if text_button(ui, "Edit checks.toml").clicked() {
-                    let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
-                }
-                ui.add_space(12.0);
-                if text_button(ui, "Reload").clicked() {
-                    self.cfg = config::load();
-                    self.message = Some(match &self.cfg {
-                        Ok(c) => format!("Loaded {} checks.", c.checks.len()),
-                        Err(e) => e.clone(),
-                    });
-                }
-                ui.add_space(12.0);
-                if text_button(ui, "Open data folder").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
-                }
-            });
-            ui.end_row();
-            if !state::SingleInstance::is_running(tray::TRAY_MUTEX) {
-                ui.label(RichText::new("Tray app").color(DIM));
-                if text_button(ui, "Start it").clicked() {
+        });
+        if !state::SingleInstance::is_running(tray::TRAY_MUTEX) {
+            setting_row(ui, "The tray app isn't running", "Automatic checks are off until it starts.", |ui| {
+                if ui.add(flat_button("Start it", false)).clicked() {
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
                     }
                 }
-                ui.end_row();
-            }
-        });
+            });
+        }
+
         if changed {
             let s2 = s.clone();
             let _ = state::update(|st| st.settings = s2);
             self.st.settings = s;
             self.st_mtime = state::modified_time();
         }
-        separator(ui);
-        ui.label(RichText::new(config::data_dir().display().to_string()).color(DIM).size(12.5));
-        ui.add_space(6.0);
+
+        settings_section(ui, "Updates");
         let mut want: Option<Pending> = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("argus v{}", update::CURRENT)).color(FG));
-            ui.add_space(16.0);
-            if self.update_job.is_some() {
-                ui.label(RichText::new("checking…").color(DIM));
-                return;
-            }
-            match &self.update {
-                Some(Ok(Some(r))) => {
-                    ui.label(RichText::new(format!("v{} is available", r.version)).color(FG));
-                    ui.add_space(12.0);
-                    if self.is_running("update") {
-                        ui.label(RichText::new("updating…").color(DIM));
-                    } else if text_button(ui, "Update…").clicked() {
-                        if let Some(script) = update::install_script(r) {
-                            want = Some(Pending {
-                                id: "update".into(),
-                                name: format!("Update argus to v{}", r.version),
-                                kind: "MAINT",
-                                plan: fix::Plan {
-                                    summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
-                                    action: fix::Action::Script { script, admin: false },
-                                },
-                                wait_minutes: 5,
-                                after: After::RefreshMaint,
-                            });
-                        }
-                    }
-                    ui.add_space(12.0);
-                    if text_button(ui, "Release notes").clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
-                    }
-                }
-                Some(Ok(None)) => {
-                    ui.label(RichText::new("up to date").color(DIM));
-                }
-                Some(Err(e)) => {
-                    ui.label(RichText::new(format!("couldn't check: {e}")).color(DIM));
-                }
-                None => {}
-            }
-            ui.add_space(12.0);
-            if ui.add(flat_button("Check for updates", false)).clicked() {
+        let update_note = match (&self.update_job, &self.update) {
+            (Some(_), _) => "Checking…".to_string(),
+            (_, Some(Ok(Some(r)))) => format!("Version {} is available.", r.version),
+            (_, Some(Ok(None))) => "Up to date.".to_string(),
+            (_, Some(Err(e))) => format!("Couldn't check: {e}"),
+            _ => "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.".to_string(),
+        };
+        setting_row(ui, &format!("argus v{}", update::CURRENT), &update_note, |ui| {
+            if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
                 let ctx = ui.ctx().clone();
                 self.update_job = Some(spawn_job(&ctx, update::check));
             }
-        });
-        ui.label(RichText::new("Only releases tagged vX.Y.Z count, and nothing installs until you click Update.").color(DIM).size(12.5));
-        if want.is_some() {
+            if let Some(Ok(Some(r))) = &self.update {
+                ui.add_space(10.0);
+                if self.is_running("update") {
+                    ui.label(RichText::new("updating…").color(DIM));
+                } else if ui.add(flat_button("Update…", true)).clicked() {
+                    if let Some(script) = update::install_script(r) {
+                        want = Some(Pending {
+                            id: "update".into(),
+                            name: format!("Update argus to v{}", r.version),
+                            kind: "MAINT",
+                            plan: fix::Plan {
+                                summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
+                                action: fix::Action::Script { script, admin: false },
+                            },
+                            wait_minutes: 5,
+                            after: After::RefreshMaint,
+                        });
+                    }
+                }
+                ui.add_space(10.0);
+                if text_button(ui, "Release notes").clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
+                }
+            }
+        });        if want.is_some() {
             self.pending = want;
         }
 
@@ -1400,6 +1403,86 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
     }
 }
 
+
+fn settings_section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(22.0);
+    group_heading(ui, title);
+    ui.add_space(2.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
+}
+
+/// A setting: title and explanation on the left, its control on the right, a line underneath.
+fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
+    let w = ui.available_width();
+    let control_w = 440.0;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new((w - control_w).max(240.0), 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width((w - control_w).max(240.0));
+            ui.label(RichText::new(title).color(FG));
+            ui.add(egui::Label::new(RichText::new(desc).color(DIM).size(12.5)).wrap());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+    ui.add_space(10.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(30, 30, 30));
+}
+
+/// An on/off switch. Returns true when flipped.
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let p = ui.painter();
+    let radius = CornerRadius::same(11);
+    let knob_x = if *on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    if *on {
+        p.rect_filled(rect, radius, FG);
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, BG);
+    } else {
+        p.rect_stroke(rect, radius, Stroke::new(1.0, if resp.hovered() { FG } else { DIM }), egui::StrokeKind::Inside);
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), 6.0, if resp.hovered() { FG } else { DIM });
+    }
+    resp.clicked()
+}
+
+/// A row of choices with the selected one highlighted. Returns the newly picked value.
+fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], selected: Option<T>) -> Option<T> {
+    let mut picked = None;
+    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(2)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal(|ui| {
+            // Inside a right-to-left row the cells are placed from the right, so feed them reversed.
+            let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+            let order: Vec<&(&str, T)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
+            for (label, value) in order {
+                let sel = selected == Some(*value);
+                let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), FG);
+                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(22.0, 10.0), Sense::click());
+                if sel {
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(54, 54, 54));
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(30, 30, 30));
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let color = if sel || resp.hovered() { FG } else { DIM };
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, FontId::proportional(13.5), color);
+                if resp.clicked() && !sel {
+                    picked = Some(*value);
+                }
+            }
+        });
+    });
+    picked
+}
 
 fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
     let d = now - t;
