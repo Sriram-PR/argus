@@ -485,6 +485,15 @@ impl App {
             kv(ui, "Updates", &paused.0, paused.1);
             kv(ui, "Installing", &maint::install_mode(), false);
         });
+        if let Some(n) = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.hardware_errors) {
+            separator(ui);
+            group_heading(ui, "Hardware");
+            egui::Grid::new("hardware").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+                kv(ui, "Hardware errors, last 30 days", &n.to_string(), false);
+            });
+            ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(DIM).size(12.5));
+        }
+
         separator(ui);
         group_heading(ui, "Gaming");
         egui::Grid::new("gaming").num_columns(3).spacing([32.0, 8.0]).show(ui, |ui| {

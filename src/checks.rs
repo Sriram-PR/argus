@@ -194,6 +194,25 @@ pub struct Snapshot {
     pub procs: Option<Vec<String>>,
     pub procs_error: Option<String>,
     pub events: Option<Vec<Event>>,
+    pub whea: Option<Vec<Event>>,
+}
+
+pub fn whea_line(msg: &str) -> String {
+    let field = |key: &str| msg.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
+    let first = msg.lines().next().unwrap_or("").to_lowercase();
+    let kind = if first.contains("corrected") { "corrected" } else if first.contains("fatal") { "fatal" } else { "logged" };
+    let mut parts = vec![];
+    if let Some(c) = field("Reported by component:") {
+        parts.push(c);
+    }
+    if let Some(t) = field("Error Type:") {
+        parts.push(t.to_lowercase());
+    }
+    let mut line = format!("Hardware error, {kind}: {}", if parts.is_empty() { first.clone() } else { parts.join(", ") });
+    if let Some(cpu) = field("Processor APIC ID:") {
+        line.push_str(&format!(" (CPU {cpu})"));
+    }
+    line
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -236,6 +255,10 @@ try {
   $since = [datetime]::Parse('__SINCE__', [Globalization.CultureInfo]::InvariantCulture)
   $evts = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.events = @($evts | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n")[0]).Trim() } })
+} catch { }
+try {
+  $whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -ErrorAction SilentlyContinue)
+  $r.whea = @($whea | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join "`n") } })
 } catch { }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -509,6 +532,12 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
     }
+    if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
+        for e in whea {
+            let when = DateTime::parse_from_rfc3339(&e.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+            findings.push(format!("{} ({when})", whea_line(&e.msg)));
+        }
+    }
     let services_now = crate::autoruns::services();
     if !prev.known_services.is_empty() {
         findings.extend(crate::autoruns::new_items(&services_now, &prev.known_services));
@@ -648,4 +677,16 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         o
     })?;
     Ok(outcome)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::whea_line;
+
+    #[test]
+    fn whea_message_to_one_line() {
+        let msg = "A corrected hardware error has occurred.\nReported by component: Processor Core\nError Source: Corrected Machine Check\nError Type: Internal parity error\nProcessor APIC ID: 41\nThe details view of this entry contains further information.";
+        assert_eq!(whea_line(msg), "Hardware error, corrected: Processor Core, internal parity error (CPU 41)");
+    }
 }

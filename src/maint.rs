@@ -25,6 +25,7 @@ pub struct Driver {
 pub struct Info {
     pub defender: Option<Defender>,
     pub defender_error: Option<String>,
+    pub hardware_errors: Option<usize>,
     #[serde(skip)]
     pub drivers: Vec<Driver>,
 }
@@ -37,6 +38,7 @@ try {
   $s = Get-MpComputerStatus
   $r.defender = @{ rtp = [bool]$s.RealTimeProtectionEnabled; sig_version = "$($s.AntivirusSignatureVersion)"; sig_updated = (d $s.AntivirusSignatureLastUpdated); quick = (d $s.QuickScanEndTime); full = (d $s.FullScanEndTime); detections = @(Get-MpThreatDetection).Count }
 } catch { $r.defender_error = $_.Exception.Message }
+$r.hardware_errors = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
 
