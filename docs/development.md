@@ -49,7 +49,7 @@ Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value i
    git push origin v0.2.0
    ```
 
-CI checks that the tag matches `Cargo.toml`, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release, with the tag's message as its description and GitHub's list of changes below it. Installed copies offer it as an update the next time they check.
+CI checks that the tag matches `Cargo.toml`, builds `argus.exe`, writes its SHA-256 to `argus.exe.sha256`, and publishes both as a GitHub release, with the tag's message as its description and a link to the changes since the previous release. Installed copies offer it as an update the next time they check.
 
 ## Repository rules
 
