@@ -1,5 +1,5 @@
 //! watchdog.exe            tray icon, runs checks on a timer
-//! watchdog.exe --window   dashboard
+//! watchdog.exe --window [tab]   dashboard, optionally on checks/findings/maintenance/log/settings
 //! watchdog.exe --check    one check run, then exit
 //! watchdog.exe --keytest  log key events for 20 s to keytest.log
 
@@ -22,7 +22,7 @@ fn main() {
     let _ = std::fs::create_dir_all(config::data_dir());
     let arg = std::env::args().nth(1).unwrap_or_default();
     match arg.as_str() {
-        "--window" => ui::run(),
+        "--window" => ui::run(std::env::args().nth(2).as_deref()),
         "--check" => {
             let code = match config::load().and_then(|c| checks::run(&c)) {
                 Ok(o) => {

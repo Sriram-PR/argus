@@ -69,10 +69,63 @@ fn tooltip(s: &state::AppState) -> String {
     format!("Settings watchdog: {what}\nLast check: {when}")
 }
 
-pub fn open_window() {
+pub fn open_window() { open_window_at("checks") }
+
+pub fn open_window_at(tab: &str) {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg("--window").spawn();
+        let _ = std::process::Command::new(exe).args(["--window", tab]).spawn();
     }
+}
+
+/// A minimal PNG (stored, uncompressed deflate blocks) of the tray icon, for the notification icon.
+pub fn icon_png(light: Light, size: u32) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+    let rgba = icon_rgba(light, size);
+    let mut raw = Vec::with_capacity(rgba.len() + size as usize);
+    for row in rgba.chunks(size as usize * 4) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push((i + 1 == blocks.len()) as u8);
+        z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + x as u32) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = vec![];
+    ihdr.extend_from_slice(&size.to_be_bytes());
+    ihdr.extend_from_slice(&size.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &z);
+    chunk(&mut png, b"IEND", &[]);
+    png
 }
 
 /// Checks are postponed in these states so a PowerShell spawn never causes a hitch mid-game.
@@ -116,6 +169,7 @@ pub fn run() {
         .expect("could not create the tray icon");
 
     state::log("INFO", "Watchdog app started (tray)");
+    notify::register_identity();
     let (tx, rx) = mpsc::channel::<Result<checks::Outcome, String>>();
     let mut running = false;
     let first_delay = chrono::Duration::seconds(st.settings.first_check_delay_seconds as i64);
@@ -205,7 +259,7 @@ pub fn run() {
                 Err(e) => {
                     state::log("ERROR", format!("Check run failed: {e}"));
                     if st.settings.notifications {
-                        notify::toast("Watchdog error", &["The checks could not run.".into(), e]);
+                        notify::toast("Watchdog error", &format!("The checks could not run: {e}"), "log");
                     }
                 }
             }

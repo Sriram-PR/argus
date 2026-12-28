@@ -106,14 +106,14 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, tab: Tab) -> Self {
         setup_style(ctx);
         App {
             cfg: config::load(),
             st: state::load(),
             st_mtime: state::modified_time(),
             last_reload: Instant::now(),
-            tab: Tab::Checks,
+            tab,
             search: String::new(),
             show_dismissed: false,
             log_filter: LogFilter::All,
@@ -1017,7 +1017,14 @@ fn set_startup_entry(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run() {
+pub fn run(tab: Option<&str>) {
+    let tab = match tab {
+        Some("findings") => Tab::Findings,
+        Some("maintenance") => Tab::Maintenance,
+        Some("log") => Tab::Log,
+        Some("settings") => Tab::Settings,
+        _ => Tab::Checks,
+    };
     let Some(_instance) = state::SingleInstance::try_new(WINDOW_MUTEX) else {
         focus_existing();
         return;
@@ -1030,7 +1037,7 @@ pub fn run() {
             .with_icon(egui::IconData { rgba: tray::icon_rgba(tray::light_for(&state::load()), 64), width: 64, height: 64 }),
         ..Default::default()
     };
-    let _ = eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))));
+    let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tab)))));
 }
 
 fn focus_existing() {

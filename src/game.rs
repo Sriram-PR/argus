@@ -48,7 +48,7 @@ fn alert(title: &str, text: &str) {
     use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
     unsafe { MessageBeep(MB_ICONEXCLAMATION) };
-    notify::toast(title, &[text.to_string()]);
+    notify::toast(title, text, "settings");
     state::log("GAME", format!("{title}: {text}"));
 }
 

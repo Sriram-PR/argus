@@ -2,8 +2,6 @@
 
 ## Planned
 
-- [ ] Register the app's own notification identity, so notifications show as "Watchdog" instead of "Windows PowerShell"
-- [ ] Clicking a notification opens the window
 - [ ] Replace the hourly PowerShell snapshot with native APIs: Task Scheduler COM, `PackageManager`, `EvtQuery`, Delivery Optimization
 - [ ] Reload `checks.toml` automatically when it's saved
 - [ ] Fixes for `known_folder`, `json_flag` and `tasks_absent` checks
