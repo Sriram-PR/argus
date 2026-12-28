@@ -715,12 +715,8 @@ impl App {
             ui.end_row();
             ui.label(RichText::new("VPN adapters").color(DIM));
             ui.horizontal(|ui| {
-                changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_pattern).desired_width(220.0).font(egui::TextStyle::Monospace)).changed();
-                let note = match regex::Regex::new(&s.vpn_pattern) {
-                    Err(_) => RichText::new("not a valid pattern").color(SIGNAL),
-                    Ok(_) => RichText::new("matched against network adapter names").color(DIM),
-                };
-                ui.label(note);
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(220.0)).changed();
+                ui.label(RichText::new("words to look for in network adapter names, comma-separated").color(DIM));
             });
             ui.end_row();
             ui.label(RichText::new("Notifications").color(DIM));

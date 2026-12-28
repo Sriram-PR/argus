@@ -7,11 +7,14 @@ pub fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 }
 }
 
-pub fn vpn_adapter(pattern: &str) -> Option<String> {
+pub fn vpn_adapter(words: &str) -> Option<String> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
-    let re = regex::Regex::new(pattern).ok()?;
+    let words: Vec<String> = words.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return None;
+    }
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut len: u32 = 32 * 1024;
     let mut buf: Vec<u64> = vec![0; len as usize / 8];
@@ -34,7 +37,8 @@ pub fn vpn_adapter(pattern: &str) -> Option<String> {
     while !a.is_null() {
         let ad = unsafe { &*a };
         let (name, desc) = (text(ad.FriendlyName), text(ad.Description));
-        if ad.OperStatus == IfOperStatusUp && (re.is_match(&name) || re.is_match(&desc)) {
+        let hay = format!("{name} {desc}").to_lowercase();
+        if ad.OperStatus == IfOperStatusUp && words.iter().any(|w| hay.contains(w.as_str())) {
             return Some(name);
         }
         a = ad.Next;
@@ -75,11 +79,10 @@ impl Watch {
             alert("Game started on battery", "Plug in the charger for full performance.");
         }
         if due(self.vpn_warned) {
-            if let Some(name) = vpn_adapter(&settings.vpn_pattern) {
+            if let Some(name) = vpn_adapter(&settings.vpn_words) {
                 self.vpn_warned = Some(Instant::now());
                 alert("Game started with a VPN on", &format!("{name} is connected. Disconnect it if online play stutters."));
             }
         }
     }
 }
-

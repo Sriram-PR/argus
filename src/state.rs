@@ -41,7 +41,7 @@ pub struct Settings {
     pub awake_screen: bool,
     pub remap_copilot: bool,
     pub game_warnings: bool,
-    pub vpn_pattern: String,
+    pub vpn_words: String,
 }
 
 impl Default for Settings {
@@ -57,7 +57,7 @@ impl Default for Settings {
             awake_screen: false,
             remap_copilot: false,
             game_warnings: true,
-            vpn_pattern: "(?i)vpn|wireguard".into(),
+            vpn_words: "vpn, wireguard".into(),
         }
     }
 }
