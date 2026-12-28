@@ -16,6 +16,8 @@ const LINE: Color32 = Color32::from_rgb(44, 44, 44);
 const SIGNAL: Color32 = Color32::from_rgb(232, 98, 72);
 
 const ROW_H: f32 = 28.0;
+/// Shared width for the label column on Maintenance, so values line up across sections.
+const LABEL_W: f32 = 260.0;
 
 const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
 
@@ -112,6 +114,7 @@ pub struct App {
     leftovers_job: Job<Vec<leftovers::Leftover>>,
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
+    show_all_drivers: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
@@ -147,6 +150,7 @@ impl App {
             leftovers_job: None,
             show_ignored: false,
             open_groups: Default::default(),
+            show_all_drivers: false,
             update: None,
             update_job: None,
             show_font_license: false,
@@ -614,7 +618,7 @@ impl App {
                 (Some(d), _) => {
                     let age = |t: &Option<chrono::DateTime<chrono::Local>>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
                     let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
-                    egui::Grid::new("defender").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+                    ui.vertical(|ui| {
                         kv(ui, "Real-time protection", if d.rtp { "on" } else { "off" }, !d.rtp);
                         kv(ui, "Virus definitions", &format!("{}  ·  updated {}", d.sig_version, age(&d.sig_updated)), sig_old);
                         kv(ui, "Last quick scan", &age(&d.quick), false);
@@ -654,7 +658,7 @@ impl App {
             });
         });
         let p = maint::pause();
-        egui::Grid::new("wu").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+        ui.vertical(|ui| {
             let paused = match (p.active(), p.end) {
                 (true, Some(end)) => {
                     let left = (end - now).num_days();
@@ -669,7 +673,7 @@ impl App {
         if let Some(Ok(n)) = &self.hardware {
             separator(ui);
             group_heading(ui, "Hardware");
-            egui::Grid::new("hardware").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+            ui.vertical(|ui| {
                 kv(ui, "Hardware errors, last 30 days", &n.to_string(), false);
             });
             ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(DIM).size(12.5));
@@ -677,32 +681,45 @@ impl App {
 
         separator(ui);
         group_heading(ui, "Gaming");
-        egui::Grid::new("gaming").num_columns(3).spacing([32.0, 8.0]).show(ui, |ui| {
-            for g in maint::gaming() {
-                ui.label(RichText::new(g.name).color(DIM));
-                ui.label(RichText::new(match g.on {
-                    Some(true) => "on",
-                    Some(false) => "off",
-                    None => "not set",
-                }));
+        for g in maint::gaming() {
+            ui.horizontal(|ui| {
+                fixed(ui, LABEL_W, |ui| {
+                    ui.label(RichText::new(g.name).color(DIM));
+                });
+                fixed(ui, 60.0, |ui| {
+                    ui.label(RichText::new(match g.on {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "not set",
+                    }));
+                });
                 if text_button(ui, "Open settings").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
                 }
-                ui.end_row();
-            }
-        });
+            });
+        }
         ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
 
         separator(ui);
-        group_heading(ui, "Drivers (not from Microsoft)");
+        let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);
+        ui.horizontal(|ui| {
+            group_heading(ui, "Drivers (not from Microsoft)");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if driver_count > 0 && text_button(ui, &if self.show_all_drivers { "show main hardware only".to_string() } else { format!("show all {driver_count}") }).clicked() {
+                    self.show_all_drivers = !self.show_all_drivers;
+                }
+            });
+        });
         match &self.drivers {
             Some(list) if list.is_empty() => {
                 ui.label(RichText::new("Can't read the driver list.").color(SIGNAL));
             }
             Some(list) => {
                 {
+                    let mut list: Vec<&maint::Driver> = list.iter().filter(|d| self.show_all_drivers || driver_kind(&d.class).1).collect();
+                    list.sort_by_key(|d| (driver_kind(&d.class).0, d.name.clone()));
                     let w = ui.available_width();
-                    let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 90.0);
+                    let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 110.0);
                     let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
@@ -711,7 +728,7 @@ impl App {
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                         fixed(&mut row, class_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(d.class.to_lowercase()).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(DIM)).truncate());
                         });
                         fixed(&mut row, name_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
@@ -1300,9 +1317,12 @@ fn separator(ui: &mut egui::Ui) {
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
-    ui.label(RichText::new(key).color(DIM));
-    ui.label(RichText::new(value).color(if bad { SIGNAL } else { FG }));
-    ui.end_row();
+    ui.horizontal(|ui| {
+        fixed(ui, LABEL_W, |ui| {
+            ui.label(RichText::new(key).color(DIM));
+        });
+        ui.label(RichText::new(value).color(if bad { SIGNAL } else { FG }));
+    });
 }
 
 fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
@@ -1335,6 +1355,26 @@ fn overview_row(ui: &mut egui::Ui, title: &str, bad: bool, detail: &str, tab: Ta
         *go = Some(tab);
     }
 }
+
+/// A readable name for a driver's device class, and whether it's main hardware shown by default.
+fn driver_kind(class: &str) -> (&'static str, bool) {
+    match class.to_ascii_lowercase().as_str() {
+        "display" => ("Display", true),
+        "net" => ("Network", true),
+        "media" => ("Audio", true),
+        "bluetooth" => ("Bluetooth", true),
+        "camera" | "image" => ("Camera", true),
+        "biometric" => ("Fingerprint", true),
+        "firmware" => ("Firmware", true),
+        "scsiadapter" | "hdc" | "diskdrive" => ("Storage", true),
+        "audioprocessingobject" => ("Audio effects", false),
+        "softwarecomponent" | "softwaredevice" => ("Software", false),
+        "system" => ("System", false),
+        "usb" => ("USB", false),
+        _ => ("Other", false),
+    }
+}
+
 
 fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
     let d = now - t;
