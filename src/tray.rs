@@ -1,5 +1,5 @@
 use crate::{awake, checks, config, keys, notify, state};
-use chrono::Local;
+use chrono::{DateTime, Local};
 use std::sync::mpsc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -174,8 +174,7 @@ pub fn run() {
     let mut running = false;
     let first_delay = chrono::Duration::seconds(st.settings.first_check_delay_seconds as i64);
     let soonest = Local::now() + first_delay;
-    let interval = chrono::Duration::minutes(st.settings.interval_minutes.max(5) as i64);
-    let mut next_run = st.last_run.map(|l| l + interval).filter(|n| *n > soonest).unwrap_or(soonest);
+    let mut next_run = first_run(st.last_run, st.settings.interval_minutes, soonest);
     let _ = state::update(|s| s.next_run = Some(next_run));
     let mut seen_mtime = state::modified_time();
     let mut seen_schedule = (st.last_run, st.settings.interval_minutes);
@@ -414,5 +413,26 @@ pub fn wait_for_messages(ms: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
     unsafe {
         MsgWaitForMultipleObjects(0, std::ptr::null(), 0, ms, QS_ALLINPUT);
+    }
+}
+
+/// One interval after the last check, so restarting doesn't check early, but never before `soonest`.
+fn first_run(last_run: Option<DateTime<Local>>, interval_minutes: u32, soonest: DateTime<Local>) -> DateTime<Local> {
+    let interval = chrono::Duration::minutes(interval_minutes.max(5) as i64);
+    last_run.map(|l| l + interval).filter(|n| *n > soonest).unwrap_or(soonest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    #[test]
+    fn first_run_follows_the_last_check() {
+        let at = |m| Local.with_ymd_and_hms(2027, 1, 1, 12, m, 0).unwrap();
+        assert_eq!(first_run(Some(at(0)), 60, at(20)), at(0) + Duration::hours(1));
+        assert_eq!(first_run(Some(at(0)), 15, at(20)), at(20));
+        assert_eq!(first_run(None, 60, at(20)), at(20));
+        assert_eq!(first_run(Some(at(0)), 1, at(2)), at(5));
     }
 }
