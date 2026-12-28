@@ -38,6 +38,7 @@ enum Tab {
     Checks,
     Findings,
     Maintenance,
+    Cleanup,
     Log,
     Settings,
 }
@@ -108,6 +109,7 @@ pub struct App {
     hardware_job: Job<usize>,
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
+    show_ignored: bool,
     show_font_license: bool,
 
 }
@@ -139,6 +141,7 @@ impl App {
             hardware_job: None,
             leftovers: None,
             leftovers_job: None,
+            show_ignored: false,
             show_font_license: false,
 
         }
@@ -230,8 +233,28 @@ impl App {
                     self.start_check(ctx);
                 }
                 After::RefreshMaint => {
-                    if id.starts_with("leftover-") {
+                    let ok = r.is_ok();
+                    let gone = r.as_ref().err().is_some_and(|e| e.contains("not in the Recycle Bin"));
+                    if let Some(p) = id.strip_prefix("leftover-") {
+                        if ok {
+                            let p = p.to_string();
+                            let _ = state::update(|s| {
+                                s.deleted_leftovers.retain(|d| *d != p);
+                                s.deleted_leftovers.insert(0, p.clone());
+                                s.deleted_leftovers.truncate(30);
+                            });
+                        }
                         self.scan_leftovers(ctx);
+                    }
+                    if let Some(p) = id.strip_prefix("restore-") {
+                        if ok || gone {
+                            let p = p.to_string();
+                            let _ = state::update(|s| s.deleted_leftovers.retain(|d| *d != p));
+                        }
+                        self.reload_state();
+                        if self.leftovers.is_some() {
+                            self.scan_leftovers(ctx);
+                        }
                     }
                     self.message = Some(match r {
                         Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
@@ -281,7 +304,7 @@ impl App {
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
+            for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
             }
@@ -559,89 +582,6 @@ impl App {
         ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
 
         separator(ui);
-        let mut ignore: Option<std::path::PathBuf> = None;
-        ui.horizontal(|ui| {
-            group_heading(ui, "Leftovers");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.leftovers_job.is_some() {
-                    ui.label(RichText::new("scanning…").color(DIM));
-                } else if text_button(ui, if self.leftovers.is_some() { "Scan again" } else { "Scan" }).clicked() {
-                    self.scan_leftovers(&ctx);
-                }
-                if !self.st.ignored_leftovers.is_empty() {
-                    ui.add_space(16.0);
-                    if text_button(ui, &format!("Unignore {}", self.st.ignored_leftovers.len())).clicked() {
-                        let _ = state::update(|s| s.ignored_leftovers.clear());
-                        self.reload_state();
-                    }
-                }
-            });
-        });
-        match &self.leftovers {
-            None => {
-                ui.label(RichText::new("Folders in AppData, ProgramData and Program Files that no installed program, service or running app uses. Scanning adds up their sizes, so it can take a minute.").color(DIM).size(12.5));
-            }
-            Some(list) if list.is_empty() => {
-                ui.label(RichText::new("Nothing left behind.").color(DIM));
-            }
-            Some(list) => {
-                let total: u64 = list.iter().map(|l| l.bytes).sum();
-                ui.label(RichText::new(format!("{} folders, {} in total. Check each before deleting: some are settings or caches of apps that are still installed.", list.len(), leftovers::human_size(total))).color(DIM).size(12.5));
-                ui.add_space(4.0);
-                let w = ui.available_width();
-                let (size_w, date_w, actions_w) = (90.0, 100.0, 210.0);
-                let path_w = (w - size_w - date_w - actions_w - 3.0 * ui.spacing().item_spacing.x).max(200.0);
-                for l in list {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
-                    if ui.rect_contains_pointer(rect) {
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
-                    }
-                    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                    let shown = l.path.display().to_string();
-                    fixed(&mut row, path_w, |ui| {
-                        ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
-                    });
-                    fixed(&mut row, size_w, |ui| {
-                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(FG));
-                    });
-                    fixed(&mut row, date_w, |ui| {
-                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(DIM));
-                    });
-                    let id = format!("leftover-{shown}");
-                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.is_running(&id) {
-                            ui.label(RichText::new("deleting…").color(DIM));
-                            return;
-                        }
-                        if text_button(ui, "Delete…").clicked() {
-                            let admin = leftovers::needs_admin(&l.path);
-                            let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
-                            p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
-                            want = Some(p);
-                        }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Ignore").clicked() {
-                            ignore = Some(l.path.clone());
-                        }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Open").clicked() {
-                            let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
-                        }
-                    });
-                    resp.on_hover_text(&shown);
-                }
-            }
-        }
-        if let Some(path) = ignore {
-            let p = path.display().to_string();
-            let _ = state::update(|s| s.ignored_leftovers.push(p.clone()));
-            if let Some(list) = &mut self.leftovers {
-                list.retain(|l| l.path != path);
-            }
-            self.reload_state();
-        }
-
-        separator(ui);
         group_heading(ui, "Drivers (not from Microsoft)");
         match &self.drivers {
             Some(list) if list.is_empty() => {
@@ -680,6 +620,156 @@ impl App {
             None => {
                 ui.label(RichText::new("reading…").color(DIM));
             }
+        }
+
+        if want.is_some() {
+            self.pending = want;
+        }
+    }
+
+    fn cleanup_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.leftovers.is_none() {
+            self.scan_leftovers(&ctx);
+        }
+        let mut want: Option<Pending> = None;
+        let script = |id: &str, name: &str, script: String, admin: bool, wait: u32| Pending {
+            id: id.into(),
+            name: name.into(),
+            kind: "MAINT",
+            plan: fix::Plan { summary: String::new(), action: fix::Action::Script { script, admin } },
+            wait_minutes: wait,
+            after: After::RefreshMaint,
+        };
+        let mut ignore: Option<std::path::PathBuf> = None;
+        ui.horizontal(|ui| {
+            let summary = match &self.leftovers {
+                None => "Folders left behind by removed apps: ones that no installed program, driver, service or running app uses.".to_string(),
+                Some(list) if list.is_empty() => "Nothing left behind.".to_string(),
+                Some(list) => format!(
+                    "{} folders, {} in total. Check each before deleting: some belong to apps that are still installed.",
+                    list.len(),
+                    leftovers::human_size(list.iter().map(|l| l.bytes).sum())
+                ),
+            };
+            fixed(ui, (ui.available_width() - 140.0).max(100.0), |ui| {
+                ui.add(egui::Label::new(RichText::new(summary).color(DIM)).truncate());
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.leftovers_job.is_some() {
+                    ui.label(RichText::new("scanning…").color(DIM));
+                } else if text_button(ui, if self.leftovers.is_some() { "Scan again" } else { "Scan" }).clicked() {
+                    self.scan_leftovers(&ctx);
+                }
+            });
+        });
+        separator(ui);
+        match &self.leftovers {
+            Some(list) if !list.is_empty() => {
+                let w = ui.available_width();
+                let (size_w, date_w, actions_w) = (90.0, 100.0, 210.0);
+                let path_w = (w - size_w - date_w - actions_w - 3.0 * ui.spacing().item_spacing.x).max(200.0);
+                for l in list {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                    if ui.rect_contains_pointer(rect) {
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    }
+                    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                    let shown = l.path.display().to_string();
+                    fixed(&mut row, path_w, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
+                    });
+                    fixed(&mut row, size_w, |ui| {
+                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(FG));
+                    });
+                    fixed(&mut row, date_w, |ui| {
+                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(DIM));
+                    });
+                    let id = format!("leftover-{shown}");
+                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.is_running(&id) {
+                            ui.label(RichText::new("deleting…").color(DIM));
+                            return;
+                        }
+                        if text_button(ui, "Delete…").clicked() {
+                            let admin = leftovers::needs_admin(&l.path);
+                            let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
+                            p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
+                            want = Some(p);
+                        }
+                        ui.add_space(12.0);
+                        if text_button(ui, "Ignore").clicked() {
+                            ignore = Some(l.path.clone());
+                        }
+                        ui.add_space(12.0);
+                        if text_button(ui, "Open").clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+        if !self.st.deleted_leftovers.is_empty() {
+            separator(ui);
+            group_heading(ui, "Recently deleted");
+            ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(DIM).size(12.5));
+            ui.add_space(4.0);
+            for p in self.st.deleted_leftovers.clone() {
+                let id = format!("restore-{p}");
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&p).color(FG)).truncate());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.is_running(&id) {
+                            ui.label(RichText::new("restoring…").color(DIM));
+                        } else if text_button(ui, "Restore").clicked() {
+                            let path = std::path::PathBuf::from(&p);
+                            let mut a = script(&id, &format!("Restore {p}"), leftovers::restore_script(&path), leftovers::needs_admin(&path), 10);
+                            a.plan.summary = "Puts the folder back where it was, from the Recycle Bin.".into();
+                            want = Some(a);
+                        }
+                    });
+                });
+            }
+        }
+        if !self.st.ignored_leftovers.is_empty() {
+            separator(ui);
+            ui.horizontal(|ui| {
+                group_heading(ui, &format!("Ignored ({})", self.st.ignored_leftovers.len()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if text_button(ui, if self.show_ignored { "Hide" } else { "Show" }).clicked() {
+                        self.show_ignored = !self.show_ignored;
+                    }
+                });
+            });
+        }
+        if self.show_ignored && !self.st.ignored_leftovers.is_empty() {
+            let mut unignore: Option<String> = None;
+            for p in &self.st.ignored_leftovers {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(p).color(FG)).truncate());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if text_button(ui, "Unignore").clicked() {
+                            unignore = Some(p.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(p) = unignore {
+                let _ = state::update(|s| s.ignored_leftovers.retain(|i| *i != p));
+                self.reload_state();
+                if self.leftovers.is_some() {
+                    self.scan_leftovers(&ctx);
+                }
+            }
+        }
+        if let Some(path) = ignore {
+            let p = path.display().to_string();
+            let _ = state::update(|s| s.ignored_leftovers.push(p.clone()));
+            if let Some(list) = &mut self.leftovers {
+                list.retain(|l| l.path != path);
+            }
+            self.reload_state();
         }
 
         if want.is_some() {
@@ -1017,6 +1107,7 @@ impl eframe::App for App {
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
                             Tab::Maintenance => self.maintenance_page(ui),
+                            Tab::Cleanup => self.cleanup_page(ui),
                             _ => self.settings_page(ui),
                         }
                     });
@@ -1210,6 +1301,7 @@ pub fn run(tab: Option<&str>) {
     let tab = match tab {
         Some("findings") => Tab::Findings,
         Some("maintenance") => Tab::Maintenance,
+        Some("cleanup") => Tab::Cleanup,
         Some("log") => Tab::Log,
         Some("settings") => Tab::Settings,
         _ => Tab::Checks,

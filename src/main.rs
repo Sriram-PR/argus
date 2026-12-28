@@ -1,5 +1,5 @@
 //! argus.exe            tray icon, runs checks on a timer
-//! argus.exe --window [tab]   dashboard, optionally on checks/findings/maintenance/log/settings
+//! argus.exe --window [tab]   dashboard, optionally on checks/findings/maintenance/cleanup/log/settings
 //! argus.exe --check    one check run, then exit
 //! argus.exe --keytest  log key events for 20 s to keytest.log
 

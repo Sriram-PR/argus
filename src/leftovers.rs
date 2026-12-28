@@ -179,6 +179,13 @@ pub fn delete_script(path: &Path) -> String {
     )
 }
 
+pub fn restore_script(path: &Path) -> String {
+    format!(
+        "$target = '{}'\n$rb = (New-Object -ComObject Shell.Application).Namespace(10)\n$item = @($rb.Items() | Where-Object {{ (Join-Path $_.ExtendedProperty('System.Recycle.DeletedFrom') $_.Name) -eq $target }}) | Select-Object -Last 1\nif (-not $item) {{ throw 'not in the Recycle Bin any more' }}\n$item.InvokeVerb('undelete')\nStart-Sleep -Milliseconds 500\nif (-not (Test-Path -LiteralPath $target)) {{ throw 'Windows did not restore it' }}\n'restored'",
+        path.display().to_string().replace('\'', "''")
+    )
+}
+
 pub fn needs_admin(path: &Path) -> bool {
     let home = std::env::var("USERPROFILE").unwrap_or_default().to_lowercase();
     !path.display().to_string().to_lowercase().starts_with(&home)
