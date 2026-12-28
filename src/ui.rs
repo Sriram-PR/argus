@@ -995,6 +995,8 @@ fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let r = ui.add(egui::Label::new(RichText::new(label).color(FG)).sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let y = r.rect.bottom() + 1.0;
+        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, DIM));
     }
     r
 }
