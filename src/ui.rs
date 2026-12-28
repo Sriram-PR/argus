@@ -627,7 +627,17 @@ impl App {
             changed |= ui.checkbox(&mut s.defer_while_gaming, "Postpone checks during full-screen games").changed();
             ui.end_row();
             ui.label("");
-            changed |= ui.checkbox(&mut s.game_warnings, "Warn with a sound when a game starts on battery").changed();
+            changed |= ui.checkbox(&mut s.game_warnings, "Warn with a sound when a game starts on battery or with a VPN on").changed();
+            ui.end_row();
+            ui.label(RichText::new("VPN adapters").color(DIM));
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_pattern).desired_width(220.0).font(egui::TextStyle::Monospace)).changed();
+                let note = match regex::Regex::new(&s.vpn_pattern) {
+                    Err(_) => RichText::new("not a valid pattern").color(SIGNAL),
+                    Ok(_) => RichText::new("matched against network adapter names").color(DIM),
+                };
+                ui.label(note);
+            });
             ui.end_row();
             ui.label(RichText::new("Notifications").color(DIM));
             changed |= ui.checkbox(&mut s.notifications, "New problems, daily reminder, monthly heartbeat").changed();
