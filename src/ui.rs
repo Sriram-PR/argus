@@ -551,7 +551,9 @@ impl App {
 
     fn findings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("New startup apps, new Store apps, driver updates, and removed apps Windows brought back.").color(DIM));
+            fixed(ui, (ui.available_width() - 300.0).max(100.0), |ui| {
+                ui.add(egui::Label::new(RichText::new("New apps, drivers, services, scheduled tasks and hardware errors, and removed apps Windows brought back.").color(DIM)).truncate());
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Dismiss all").clicked() {
                     let _ = state::update(|s| s.findings.iter_mut().for_each(|f| f.dismissed = true));
@@ -564,21 +566,38 @@ impl App {
         separator(ui);
         let mut dismiss: Option<usize> = None;
         let mut any = false;
+        let (time_w, action_w) = (110.0, 80.0);
+        let text_w = (ui.available_width() - time_w - action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
         for (i, f) in self.st.findings.iter().enumerate() {
             if f.dismissed && !self.show_dismissed {
                 continue;
             }
             any = true;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(DIM).monospace());
-                ui.add_space(8.0);
-                ui.add(egui::Label::new(RichText::new(&f.text).color(if f.dismissed { DIM } else { FG })).wrap());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !f.dismissed && text_button(ui, "Dismiss").clicked() {
-                        dismiss = Some(i);
-                    }
+            let (head, detail) = match f.text.split_once(", runs ") {
+                Some((h, d)) => (h.to_string(), d.replacen(", signed by ", "  ·  signed by ", 1).replacen(", unsigned", "  ·  unsigned", 1)),
+                None => (f.text.clone(), String::new()),
+            };
+            ui.horizontal_top(|ui| {
+                fixed_top(ui, time_w, |ui| {
+                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(DIM));
+                });
+                fixed_top(ui, text_w, |ui| {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&head).color(if f.dismissed { DIM } else { FG })).wrap());
+                        if !detail.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(&detail).color(DIM).size(12.5)).wrap());
+                        }
+                    });
+                });
+                fixed_top(ui, action_w, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if !f.dismissed && text_button(ui, "Dismiss").clicked() {
+                            dismiss = Some(i);
+                        }
+                    });
                 });
             });
+            ui.add_space(10.0);
         }
         if !any {
             ui.label(RichText::new("Nothing new.").color(DIM));
@@ -901,6 +920,13 @@ fn group_heading(ui: &mut egui::Ui, text: &str) {
 
 fn fixed(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(w);
+        add(ui);
+    });
+}
+
+fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(w);
         add(ui);
     });
