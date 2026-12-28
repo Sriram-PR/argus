@@ -349,7 +349,7 @@ impl App {
             ui.add_space(8.0);
         }
 
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter").desired_width(240.0).frame(egui::Frame::NONE));
+        filter_box(ui, &mut self.search, "Filter checks…");
         separator(ui);
 
         let q = self.search.to_lowercase();
@@ -658,7 +658,7 @@ impl App {
                 ui.add_space(10.0);
             }
             ui.add_space(10.0);
-            ui.add(egui::TextEdit::singleline(&mut self.log_search).hint_text("Filter").desired_width(200.0).frame(egui::Frame::NONE));
+            filter_box(ui, &mut self.log_search, "Filter log…");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Open file").clicked() {
                     let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
@@ -969,6 +969,20 @@ fn fixed(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
         ui.set_width(w);
         add(ui);
+    });
+}
+
+fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(text).hint_text(RichText::new(hint).color(DIM)).desired_width(220.0).frame(egui::Frame::NONE));
+        let y = r.rect.bottom() + 2.0;
+        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, if r.has_focus() { DIM } else { LINE }));
+        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+            r.request_focus();
+        }
+        if !text.is_empty() && text_button(ui, "×").on_hover_text("Clear").clicked() {
+            text.clear();
+        }
     });
 }
 
