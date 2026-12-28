@@ -115,6 +115,38 @@ pub fn drivers() -> Vec<Driver> {
     out
 }
 
+pub struct GamingSetting {
+    pub name: &'static str,
+    pub on: Option<bool>,
+    pub page: &'static str,
+}
+
+fn dword(path: &str, name: &str) -> Option<i64> {
+    match reg_read(path, name)? {
+        RegVal::Int(i) => Some(i),
+        _ => None,
+    }
+}
+
+pub fn gaming() -> Vec<GamingSetting> {
+    let dvr = dword(r"HKCU\System\GameConfigStore", "GameDVR_Enabled");
+    let capture = dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
+    vec![
+        // Windows treats a missing value as on.
+        GamingSetting { name: "Game Mode", on: Some(dword(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") != Some(0)), page: "ms-settings:gaming-gamemode" },
+        GamingSetting {
+            name: "Game Bar recording",
+            on: (dvr.is_some() || capture.is_some()).then(|| dvr == Some(1) || capture == Some(1)),
+            page: "ms-settings:gaming-gamedvr",
+        },
+        GamingSetting {
+            name: "Hardware-accelerated GPU scheduling",
+            on: dword(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode").map(|v| v == 2),
+            page: "ms-settings:display-advancedgraphics",
+        },
+    ]
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Pause {
     pub start: Option<DateTime<Local>>,

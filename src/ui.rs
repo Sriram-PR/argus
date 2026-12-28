@@ -486,6 +486,24 @@ impl App {
             kv(ui, "Installing", &maint::install_mode(), false);
         });
         separator(ui);
+        group_heading(ui, "Gaming");
+        egui::Grid::new("gaming").num_columns(3).spacing([32.0, 8.0]).show(ui, |ui| {
+            for g in maint::gaming() {
+                ui.label(RichText::new(g.name).color(DIM));
+                ui.label(RichText::new(match g.on {
+                    Some(true) => "on",
+                    Some(false) => "off",
+                    None => "not set",
+                }));
+                if text_button(ui, "Open settings").clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
+                }
+                ui.end_row();
+            }
+        });
+        ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
+
+        separator(ui);
         group_heading(ui, "Drivers (not from Microsoft)");
         match self.info.as_ref().and_then(|i| i.as_ref().ok()).map(|i| &i.drivers) {
             Some(list) if list.is_empty() => {
