@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{checks, fix, tray};
+use crate::{awake, checks, fix, maint, tray};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".int
 enum Tab {
     Checks,
     Findings,
+    Maintenance,
     Log,
     Settings,
 }
@@ -31,12 +32,42 @@ enum Tab {
 enum LogFilter {
     All,
     Problems,
-    Fixes,
+    Actions,
 }
 
-struct PendingFix {
-    check: Check,
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    Recheck,
+    RefreshMaint,
+}
+
+/// Something shown in the confirm dialog: a check's fix, or a scan from Maintenance.
+struct Pending {
+    id: String,
+    name: String,
+    kind: &'static str,
     plan: fix::Plan,
+    wait_minutes: u32,
+    after: After,
+}
+
+struct Running {
+    id: String,
+    name: String,
+    after: After,
+    rx: Receiver<Result<String, String>>,
+}
+
+type Job<T> = Option<Receiver<Result<T, String>>>;
+
+fn spawn_job<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+        ctx.request_repaint();
+    });
+    rx
 }
 
 pub struct App {
@@ -51,10 +82,13 @@ pub struct App {
     log_search: String,
     log_lines: Vec<String>,
     running: Option<Receiver<Result<checks::Outcome, String>>>,
-    pending_fix: Option<PendingFix>,
-    fixing: Option<(String, Receiver<Result<String, String>>)>,
+    pending: Option<Pending>,
+    actions: Vec<Running>,
     message: Option<String>,
     startup_enabled: bool,
+    info: Option<Result<maint::Info, String>>,
+    info_job: Job<maint::Info>,
+
 }
 
 impl App {
@@ -72,12 +106,24 @@ impl App {
             log_search: String::new(),
             log_lines: state::read_log_tail(2000),
             running: None,
-            pending_fix: None,
-            fixing: None,
+            pending: None,
+            actions: vec![],
             message: None,
             startup_enabled: startup_entry_enabled(),
+            info: None,
+            info_job: None,
+
         }
     }
+
+    fn refresh_info(&mut self, ctx: &egui::Context) {
+        if self.info_job.is_none() {
+            self.info_job = Some(spawn_job(ctx, maint::info));
+        }
+    }
+
+
+    fn is_running(&self, id: &str) -> bool { self.actions.iter().any(|a| a.id == id) }
 
     fn reload_state(&mut self) {
         self.st = state::load();
@@ -124,17 +170,40 @@ impl App {
                 self.reload_state();
             }
         }
-        if let Some((name, rx)) = &self.fixing {
-            if let Ok(r) = rx.try_recv() {
-                let name = name.clone();
-                self.fixing = None;
-                self.message = Some(match r {
-                    Ok(_) => format!("Fixed: {name}. Re-checking."),
-                    Err(e) => format!("Fix failed for {name}: {e}"),
-                });
-                self.start_check(ctx);
+        let mut finished = vec![];
+        self.actions.retain(|a| match a.rx.try_recv() {
+            Ok(r) => {
+                finished.push((a.name.clone(), a.after, r));
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        });
+        for (name, after, r) in finished {
+            match after {
+                After::Recheck => {
+                    self.message = Some(match r {
+                        Ok(_) => format!("Fixed: {name}. Re-checking."),
+                        Err(e) => format!("Fix failed for {name}: {e}"),
+                    });
+                    self.start_check(ctx);
+                }
+                After::RefreshMaint => {
+                    self.message = Some(match r {
+                        Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
+                        Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                    });
+                    self.refresh_info(ctx);
+                }
             }
         }
+        if let Some(rx) = &self.info_job {
+            if let Ok(r) = rx.try_recv() {
+                self.info = Some(r);
+                self.info_job = None;
+            }
+        }
+
         if self.last_reload.elapsed() > Duration::from_secs(2) {
             self.last_reload = Instant::now();
             if state::modified_time() != self.st_mtime {
@@ -150,9 +219,15 @@ impl App {
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
+            let before = self.tab;
+            for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
+            }
+            // Loaded on first visit only: reading drivers takes several seconds.
+            if self.tab == Tab::Maintenance && before != Tab::Maintenance && self.info.is_none() {
+                let ctx = ui.ctx().clone();
+                self.refresh_info(&ctx);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.running.is_some() {
@@ -189,9 +264,9 @@ impl App {
             ui.label("Fix checks.toml in Settings, then reload.");
             return;
         };
-        let busy = self.fixing.is_some() || self.running.is_some();
+        let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
         let mut mute_toggle: Option<(String, bool, String)> = None;
-        let mut want_fix: Option<PendingFix> = None;
+        let mut want_fix: Option<Pending> = None;
 
         let problems: Vec<&Check> = cfg
             .checks
@@ -219,7 +294,14 @@ impl App {
                         if r.status == Status::Changed {
                             if let Some(plan) = fix::plan(c, r) {
                                 if ui.add_enabled(!busy, flat_button("Fix…", true)).on_hover_text(&plan.summary).clicked() {
-                                    want_fix = Some(PendingFix { check: c.clone(), plan });
+                                    want_fix = Some(Pending {
+                                        id: c.id.clone(),
+                                        name: c.name.clone(),
+                                        kind: "FIX",
+                                        plan,
+                                                                    wait_minutes: 10,
+                                        after: After::Recheck,
+                                    });
                                 }
                             }
                         }
@@ -298,7 +380,123 @@ impl App {
             self.set_muted(&id, m, &name);
         }
         if want_fix.is_some() {
-            self.pending_fix = want_fix;
+            self.pending = want_fix;
+        }
+    }
+
+    fn maintenance_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let now = chrono::Local::now();
+        let mut want: Option<Pending> = None;
+        let script = |id: &str, name: &str, script: String, admin: bool, wait: u32| Pending {
+            id: id.into(),
+            name: name.into(),
+            kind: "MAINT",
+            plan: fix::Plan { summary: String::new(), action: fix::Action::Script { script, admin } },
+            wait_minutes: wait,
+            after: After::RefreshMaint,
+        };
+
+        ui.horizontal(|ui| {
+            group_heading(ui, "Defender");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.info_job.is_some() {
+                    ui.label(RichText::new("reading…").color(DIM));
+                } else if text_button(ui, "Refresh").clicked() {
+                    self.refresh_info(&ctx);
+                }
+            });
+        });
+        match &self.info {
+            None => {
+                ui.label(RichText::new("reading…").color(DIM));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(SIGNAL));
+            }
+            Some(Ok(info)) => match (&info.defender, &info.defender_error) {
+                (Some(d), _) => {
+                    let age = |t: &Option<chrono::DateTime<chrono::Local>>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
+                    let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
+                    egui::Grid::new("defender").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+                        kv(ui, "Real-time protection", if d.rtp { "on" } else { "off" }, !d.rtp);
+                        kv(ui, "Virus definitions", &format!("{}  ·  updated {}", d.sig_version, age(&d.sig_updated)), sig_old);
+                        kv(ui, "Last quick scan", &age(&d.quick), false);
+                        kv(ui, "Last full scan", &age(&d.full), false);
+                        kv(ui, "Detections in history", &d.detections.to_string(), d.detections > 0);
+                    });
+                }
+                (None, e) => {
+                    ui.label(RichText::new(format!("Can't read Defender: {}", e.as_deref().unwrap_or("unknown error"))).color(SIGNAL));
+                }
+            },
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for (id, label, s, wait) in [
+                ("scan-quick", "Quick scan", maint::quick_scan_script(), 60),
+                ("scan-full", "Full scan", maint::full_scan_script(), 600),
+                ("defs", "Update definitions", maint::definitions_script(), 30),
+            ] {
+                if self.is_running(id) {
+                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(DIM));
+                } else if ui.add(flat_button(label, false)).clicked() {
+                    want = Some(script(id, label, s, false, wait));
+                }
+                ui.add_space(4.0);
+            }
+        });
+        ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(DIM).size(12.5));
+
+        separator(ui);
+        ui.horizontal(|ui| {
+            group_heading(ui, "Windows Update");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_button(ui, "Open Windows Update").clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
+                }
+            });
+        });
+        let p = maint::pause();
+        egui::Grid::new("wu").num_columns(2).spacing([32.0, 8.0]).show(ui, |ui| {
+            let paused = match (p.active(), p.end) {
+                (true, Some(end)) => {
+                    let left = (end - now).num_days();
+                    let started = p.start.map(|s| format!(", paused since {}", s.format("%d %b"))).unwrap_or_default();
+                    (format!("paused until {} ({left} days left{started})", end.format("%d %b %Y")), left <= 3)
+                }
+                _ => ("not paused".to_string(), false),
+            };
+            kv(ui, "Updates", &paused.0, paused.1);
+            kv(ui, "Installing", &maint::install_mode(), false);
+        });
+        separator(ui);
+        group_heading(ui, "Drivers (not from Microsoft)");
+        match self.info.as_ref().and_then(|i| i.as_ref().ok()) {
+            Some(info) => match (&info.drivers, &info.drivers_error) {
+                (Some(list), _) => {
+                    egui::Grid::new("drivers").num_columns(5).spacing([24.0, 6.0]).striped(false).show(ui, |ui| {
+                        for d in list {
+                            ui.label(RichText::new(d.class.to_lowercase()).color(DIM));
+                            ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
+                            ui.label(RichText::new(&d.provider).color(DIM));
+                            ui.label(RichText::new(&d.version).monospace().color(FG));
+                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(DIM));
+                            ui.end_row();
+                        }
+                    });
+                }
+                (None, e) => {
+                    ui.label(RichText::new(format!("Can't read drivers: {}", e.as_deref().unwrap_or("unknown error"))).color(SIGNAL));
+                }
+            },
+            None => {
+                ui.label(RichText::new("reading…").color(DIM));
+            }
+        }
+
+        if want.is_some() {
+            self.pending = want;
         }
     }
 
@@ -349,7 +547,7 @@ impl App {
 
     fn log_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (f, label) in [(LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::Fixes, "fixes")] {
+            for (f, label) in [(LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
                 if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
                     self.log_filter = f;
@@ -374,7 +572,7 @@ impl App {
                 let keep = match self.log_filter {
                     LogFilter::All => true,
                     LogFilter::Problems => problem,
-                    LogFilter::Fixes => matches!(kind, "FIX" | "RESOLVED"),
+                    LogFilter::Actions => matches!(kind, "FIX" | "RESOLVED" | "MAINT"),
                 };
                 if !keep || (!search.is_empty() && !l.to_lowercase().contains(&search)) {
                     continue;
@@ -399,6 +597,33 @@ impl App {
             ui.end_row();
             ui.label(RichText::new("Notifications").color(DIM));
             changed |= ui.checkbox(&mut s.notifications, "New problems, daily reminder, monthly heartbeat").changed();
+            ui.end_row();
+            ui.label(RichText::new("Keep awake").color(DIM));
+            ui.horizontal(|ui| {
+                let now = chrono::Local::now();
+                let on = awake::wanted(&s, now) != awake::Want::Off;
+                for (label, mins) in [("off", None), ("on", Some(0u32)), ("30 min", Some(30)), ("1 h", Some(60)), ("2 h", Some(120)), ("4 h", Some(240))] {
+                    let sel = match mins {
+                        None => !on,
+                        Some(0) => on && s.awake_until.is_none(),
+                        Some(m) => on && s.awake_until.is_some() && s.awake_minutes == m,
+                    };
+                    if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
+                        s.awake = mins.is_some();
+                        s.awake_until = mins.filter(|m| *m > 0).map(|m| now + chrono::Duration::minutes(m as i64));
+                        s.awake_minutes = mins.unwrap_or(0);
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                }
+                ui.add_space(10.0);
+                changed |= ui.checkbox(&mut s.awake_screen, "screen too").changed();
+                ui.add_space(10.0);
+                ui.label(RichText::new(awake::describe(&s, now)).color(DIM));
+            });
+            ui.end_row();
+            ui.label(RichText::new("Copilot key").color(DIM));
+            changed |= ui.checkbox(&mut s.remap_copilot, "Use it as Right Ctrl").changed();
             ui.end_row();
             ui.label(RichText::new("Startup").color(DIM));
             if ui.checkbox(&mut self.startup_enabled, "Start the tray app at sign-in").changed() {
@@ -447,16 +672,19 @@ impl App {
         ui.label(RichText::new(format!("{}  ·  v{}", config::data_dir().display(), env!("CARGO_PKG_VERSION"))).color(DIM).size(12.5));
     }
 
-    fn fix_dialog(&mut self, ctx: &egui::Context) {
-        let Some(p) = &self.pending_fix else { return };
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.pending else { return };
         let mut close = false;
         let mut run = false;
         let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("fix-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(620.0);
-            ui.label(RichText::new(&p.check.name).font(semibold(16.0)).color(FG));
+            ui.label(RichText::new(&p.name).font(semibold(16.0)).color(FG));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(&p.plan.summary).color(DIM)).wrap());
+            if !p.plan.summary.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&p.plan.summary).color(DIM)).wrap());
+            }
+
             ui.add_space(14.0);
             match &p.plan.action {
                 fix::Action::Open { target } => {
@@ -486,18 +714,13 @@ impl App {
             });
         });
         if run {
-            let p = self.pending_fix.take().unwrap();
-            let (tx, rx) = mpsc::channel();
-            let ctx2 = ctx.clone();
-            let name = p.check.name.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(fix::run(&p.check, &p.plan));
-                ctx2.request_repaint();
-            });
-            self.fixing = Some((name, rx));
-            self.message = Some("Running fix…".into());
+            let p = self.pending.take().unwrap();
+            let (id, name, after) = (p.id.clone(), p.name.clone(), p.after);
+            let rx = spawn_job(ctx, move || fix::run(&p.id, &p.name, p.kind, &p.plan, p.wait_minutes));
+            self.message = Some(format!("Running: {name}…"));
+            self.actions.push(Running { id, name, after, rx });
         } else if close {
-            self.pending_fix = None;
+            self.pending = None;
         }
     }
 }
@@ -532,13 +755,14 @@ impl eframe::App for App {
                         match tab {
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
+                            Tab::Maintenance => self.maintenance_page(ui),
                             _ => self.settings_page(ui),
                         }
                     });
                 }
             }
         });
-        self.fix_dialog(&ctx);
+        self.confirm_dialog(&ctx);
     }
 }
 
@@ -555,6 +779,23 @@ fn separator(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
     ui.add_space(8.0);
+}
+
+fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
+    ui.label(RichText::new(key).color(DIM));
+    ui.label(RichText::new(value).color(if bad { SIGNAL } else { FG }));
+    ui.end_row();
+}
+
+fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
+    let d = now - t;
+    let when = t.format("%d %b %H:%M");
+    match (d.num_days(), d.num_hours(), d.num_minutes()) {
+        (days, _, _) if days >= 2 => format!("{when} ({days} days ago)"),
+        (1, _, _) => format!("{when} (yesterday)"),
+        (_, h, _) if h >= 1 => format!("{when} ({h} h ago)"),
+        (_, _, m) => format!("{when} ({} min ago)", m.max(0)),
+    }
 }
 
 fn group_heading(ui: &mut egui::Ui, text: &str) {

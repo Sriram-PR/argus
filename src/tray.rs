@@ -1,7 +1,7 @@
-use crate::{checks, config, notify, state};
+use crate::{awake, checks, config, keys, notify, state};
 use chrono::Local;
 use std::sync::mpsc;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 pub const TRAY_MUTEX: &str = "Local\\SettingsWatchdogTray";
@@ -99,9 +99,13 @@ pub fn run() {
     let check = MenuItem::new("Check now", true, None);
     let folder = MenuItem::new("Open data folder", true, None);
     let quit = MenuItem::new("Quit (stop watching)", true, None);
-    let _ = menu.append_items(&[&open, &check, &folder, &PredefinedMenuItem::separator(), &quit]);
+    let aw = AwakeMenu::new();
+    let copilot = CheckMenuItem::new("Copilot key as Right Ctrl", true, false, None);
+    let _ = menu.append_items(&[&open, &check, &folder, &PredefinedMenuItem::separator(), &aw.menu, &copilot, &PredefinedMenuItem::separator(), &quit]);
 
     let mut st = state::load();
+    let mut applied = awake::Want::Off;
+    sync_extras(&st, &aw, &copilot, &mut applied);
     let mut light = light_for(&st);
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -118,6 +122,7 @@ pub fn run() {
     let mut next_run = Local::now() + first_delay;
     let _ = state::update(|s| s.next_run = Some(next_run));
     let mut seen_mtime = state::modified_time();
+    let mut seen_schedule = (st.last_run, st.settings.interval_minutes);
     let mut last_poll = std::time::Instant::now();
 
     let start_run = |tx: mpsc::Sender<Result<checks::Outcome, String>>| {
@@ -140,7 +145,19 @@ pub fn run() {
                 let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
             } else if ev.id == quit.id() {
                 state::log("INFO", "Watchdog app stopped from the tray menu");
+                awake::apply(awake::Want::Off);
                 return;
+            } else if ev.id == copilot.id() {
+                let on = copilot.is_checked();
+                let _ = state::update(|s| s.settings.remap_copilot = on);
+                state::log("INFO", if on { "Copilot key remap to Right Ctrl turned on" } else { "Copilot key remap turned off" });
+                st = state::load();
+                sync_extras(&st, &aw, &copilot, &mut applied);
+            } else if let Some(change) = aw.change_for(ev.id()) {
+                let _ = state::update(|s| change(&mut s.settings));
+                st = state::load();
+                state::log("INFO", format!("Keep awake: {}", awake::describe(&st.settings, Local::now())));
+                sync_extras(&st, &aw, &copilot, &mut applied);
             }
         }
         while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
@@ -150,6 +167,15 @@ pub fn run() {
         }
 
         let now = Local::now();
+        if st.settings.awake && awake::wanted(&st.settings, now) == awake::Want::Off {
+            let _ = state::update(|s| {
+                s.settings.awake = false;
+                s.settings.awake_until = None;
+            });
+            state::log("INFO", "Keep awake: timer ended, off");
+            st = state::load();
+            sync_extras(&st, &aw, &copilot, &mut applied);
+        }
         if !running && now >= next_run {
             if st.settings.defer_while_gaming && user_busy() {
                 next_run = now + chrono::Duration::minutes(10);
@@ -194,9 +220,15 @@ pub fn run() {
                     let _ = tray.set_icon(Some(tray_icon(light)));
                 }
                 let _ = tray.set_tooltip(Some(tooltip(&st)));
-                if let Some(n) = st.next_run {
-                    if !running && n < next_run {
-                        next_run = n;
+                sync_extras(&st, &aw, &copilot, &mut applied);
+                // The next check is one interval after the latest one, including a "Check now" from
+                // the window. Only on a new run or interval change, so a gaming deferral isn't undone.
+                let schedule = (st.last_run, st.settings.interval_minutes);
+                if schedule != seen_schedule {
+                    seen_schedule = schedule;
+                    if let (false, Some(last)) = (running, st.last_run) {
+                        next_run = last + chrono::Duration::minutes(st.settings.interval_minutes.max(5) as i64);
+                        let _ = state::update(|s| s.next_run = Some(next_run));
                     }
                 }
             }
@@ -206,7 +238,91 @@ pub fn run() {
     }
 }
 
-fn pump_messages() {
+struct AwakeMenu {
+    menu: Submenu,
+    off: CheckMenuItem,
+    forever: CheckMenuItem,
+    timed: Vec<(u32, CheckMenuItem)>,
+    screen: CheckMenuItem,
+}
+
+type SettingsChange = Box<dyn Fn(&mut state::Settings)>;
+
+impl AwakeMenu {
+    fn new() -> Self {
+        let off = CheckMenuItem::new("Off", true, true, None);
+        let forever = CheckMenuItem::new("Until turned off", true, false, None);
+        let timed: Vec<(u32, CheckMenuItem)> = [(30, "For 30 minutes"), (60, "For 1 hour"), (120, "For 2 hours"), (240, "For 4 hours")]
+            .into_iter()
+            .map(|(m, label)| (m, CheckMenuItem::new(label, true, false, None)))
+            .collect();
+        let screen = CheckMenuItem::new("Keep screen on too", true, false, None);
+        let menu = Submenu::new("Keep awake", true);
+        let _ = menu.append_items(&[&off, &forever]);
+        for (_, item) in &timed {
+            let _ = menu.append(item);
+        }
+        let _ = menu.append_items(&[&PredefinedMenuItem::separator(), &screen]);
+        AwakeMenu { menu, off, forever, timed, screen }
+    }
+
+    fn change_for(&self, id: &tray_icon::menu::MenuId) -> Option<SettingsChange> {
+        if id == self.off.id() {
+            return Some(Box::new(|s| {
+                s.awake = false;
+                s.awake_until = None;
+            }));
+        }
+        if id == self.forever.id() {
+            return Some(Box::new(|s| {
+                s.awake = true;
+                s.awake_until = None;
+                s.awake_minutes = 0;
+            }));
+        }
+        if id == self.screen.id() {
+            return Some(Box::new(|s| s.awake_screen = !s.awake_screen));
+        }
+        let (mins, _) = self.timed.iter().find(|(_, item)| item.id() == id)?;
+        let mins = *mins;
+        Some(Box::new(move |s| {
+            s.awake = true;
+            s.awake_until = Some(Local::now() + chrono::Duration::minutes(mins as i64));
+            s.awake_minutes = mins;
+        }))
+    }
+}
+
+/// Makes the tray menu ticks, the keep-awake request and the key remap match the saved settings,
+/// which the window can also change.
+fn sync_extras(st: &state::AppState, aw: &AwakeMenu, copilot: &CheckMenuItem, applied: &mut awake::Want) {
+    let s = &st.settings;
+    let want = awake::wanted(s, Local::now());
+    if want != *applied {
+        awake::apply(want);
+        *applied = want;
+    }
+    let on = want != awake::Want::Off;
+    aw.off.set_checked(!on);
+    aw.forever.set_checked(on && s.awake_until.is_none());
+    for (mins, item) in &aw.timed {
+        item.set_checked(on && s.awake_until.is_some() && s.awake_minutes == *mins);
+    }
+    aw.screen.set_checked(s.awake_screen);
+    aw.menu.set_text(match &s.awake_until {
+        Some(u) if on => format!("Keep awake (until {})", u.format("%H:%M")),
+        _ if on => "Keep awake (on)".to_string(),
+        _ => "Keep awake".to_string(),
+    });
+
+    copilot.set_checked(s.remap_copilot);
+    keys::REMAP_ON.store(s.remap_copilot, std::sync::atomic::Ordering::Relaxed);
+    if s.remap_copilot {
+        keys::start_remap_thread();
+    }
+}
+
+pub fn pump_messages() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
@@ -217,7 +333,7 @@ fn pump_messages() {
     }
 }
 
-fn wait_for_messages(ms: u32) {
+pub fn wait_for_messages(ms: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
     unsafe {
         MsgWaitForMultipleObjects(0, std::ptr::null(), 0, ms, QS_ALLINPUT);

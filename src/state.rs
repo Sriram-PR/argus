@@ -35,11 +35,27 @@ pub struct Settings {
     pub first_check_delay_seconds: u32,
     pub notifications: bool,
     pub defer_while_gaming: bool,
+    pub awake: bool,
+    pub awake_until: Option<DateTime<Local>>,
+    /// The timer length picked, so the menu can tick it.
+    pub awake_minutes: u32,
+    pub awake_screen: bool,
+    pub remap_copilot: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { interval_minutes: 60, first_check_delay_seconds: 120, notifications: true, defer_while_gaming: true }
+        Settings {
+            interval_minutes: 60,
+            first_check_delay_seconds: 120,
+            notifications: true,
+            defer_while_gaming: true,
+            awake: false,
+            awake_until: None,
+            awake_minutes: 0,
+            awake_screen: false,
+            remap_copilot: false,
+        }
     }
 }
 

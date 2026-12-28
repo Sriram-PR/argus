@@ -12,12 +12,15 @@ Checking is read-only. The app changes nothing unless you press **Fix…** and c
 
 ## What it does
 
-- **Checks on a schedule.** Runs every check once an hour by default, plus on demand. While a full-screen game is running, it postpones the check by 10 minutes at a time.
+- **Checks on a schedule.** Runs every check once an hour by default, plus on demand. The next check is always one interval after the latest one, including one you started. While a full-screen game is running, it postpones the check by 10 minutes at a time.
 - **Tray icon status.** Grey means not checked yet, light means everything is as you set it, and orange means something changed back or there's something new to look at.
 - **Notifications.** You get one when a check newly goes wrong, a daily reminder while it stays wrong, and a monthly "still running" notice.
 - **Findings.** It reports new startup apps, new Store apps, and removed Store apps that Windows downloaded, reinstalled or added to the default apps for new accounts. It reads the AppX deployment event log for these, so no admin rights are needed.
 - **Window.** Shows the checks with what each one found, the findings, a filterable log, and settings. Muted checks still run but never notify.
 - **Fix buttons.** They show the exact PowerShell that will run before you confirm. Admin fixes go through the normal Windows admin prompt. Every fix script you run is kept, with its result, in the `fixes` folder. Some fixes only open the right Settings page, such as uninstalling a program.
+- **Maintenance tab.** Shows Defender's status (real-time protection, definition age, last quick and full scan, detections) with buttons for a quick scan, a full scan and a definitions update; these run as you, no admin prompt. Shows the Windows Update pause and install mode (read-only), with a link to Windows Update settings. Also lists the installed drivers that don't come from Microsoft.
+- **Keep awake.** From the tray menu or Settings: keep the PC awake until turned off or for 30 minutes to 4 hours, optionally with the screen on. It only asks Windows not to sleep; power settings aren't changed.
+- **Copilot key as Right Ctrl.** Optional. On laptops where the Copilot key sends Win+Shift+F23, the tray app turns it into Right Ctrl while it's held.
 
 ## Check types
 
@@ -55,6 +58,7 @@ On first run it's copied to the data folder as `checks.toml`.
 watchdog.exe            tray icon; runs the checks on a timer
 watchdog.exe --window   open the window
 watchdog.exe --check    run all checks once and exit
+watchdog.exe --keytest  log every key event for 20 seconds to keytest.log
 ```
 
 To start it at sign-in, use the window's Settings tab (it adds an HKCU Run entry).
@@ -63,7 +67,7 @@ Data lives in `%USERPROFILE%\Tools\watchdog`:
 - `checks.toml`: your checks
 - `app-state.json`: results, findings, mutes and settings
 - `watchdog.log`: changes, fixes and a daily summary
-- `fixes\`: the fix scripts you confirmed
+- `fixes\`: the fix and maintenance scripts you confirmed, with their results
 
 ## Roadmap
 

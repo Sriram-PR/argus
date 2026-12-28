@@ -115,22 +115,22 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
     Some(p)
 }
 
-pub fn run(check: &Check, plan: &Plan) -> Result<String, String> {
+/// `kind` is the log tag: FIX for check fixes, MAINT for actions from the Maintenance tab.
+pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> Result<String, String> {
     match &plan.action {
         Action::Open { target } => {
             std::process::Command::new("explorer.exe").arg(target).spawn().map_err(|e| e.to_string())?;
-            state::log("FIX", format!("{}: opened {target}", check.name));
+            state::log(kind, format!("{name}: opened {target}"));
             Ok(format!("Opened {target}"))
         }
         Action::Script { script, admin } => {
             let dir = config::fixes_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let ps1 = dir.join(format!("{}-{stamp}.ps1", check.id));
-            let out = dir.join(format!("{}-{stamp}.log", check.id));
+            let ps1 = dir.join(format!("{id}-{stamp}.ps1"));
+            let out = dir.join(format!("{id}-{stamp}.log"));
             let body = format!(
-                "# Fix for: {name}\n# Confirmed in the watchdog app on {now}\n$ErrorActionPreference = 'Stop'\n$out = {out}\ntry {{\n    $result = & {{\n{script}\n    }} 2>&1 | Out-String\n    \"FIX OK`n$result\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FIX FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
-                name = check.name,
+                "# {kind}: {name}\n# Confirmed in the watchdog app on {now}\n$ErrorActionPreference = 'Stop'\n$out = {out}\ntry {{\n    $result = & {{\n{script}\n    }} 2>&1 | Out-String\n    \"OK`n$result\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
                 now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
                 out = q(&out.display().to_string()),
             );
@@ -140,7 +140,7 @@ pub fn run(check: &Check, plan: &Plan) -> Result<String, String> {
             std::fs::write(&ps1, bytes).map_err(|e| e.to_string())?;
             let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
             if *admin {
-                run_elevated("powershell.exe", &args)?;
+                run_elevated("powershell.exe", &args, wait_minutes)?;
             } else {
                 std::process::Command::new("powershell.exe")
                     .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()])
@@ -148,15 +148,15 @@ pub fn run(check: &Check, plan: &Plan) -> Result<String, String> {
                     .status()
                     .map_err(|e| e.to_string())?;
             }
-            let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FIX FAILED: the fix produced no result file".into());
+            let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
             let first = text.lines().next().unwrap_or("").to_string();
-            state::log("FIX", format!("{}: {first} (script {})", check.name, ps1.display()));
-            if first.starts_with("FIX OK") { Ok(text) } else { Err(text) }
+            state::log(kind, format!("{name}: {first} (script {})", ps1.display()));
+            if first == "OK" { Ok(text) } else { Err(text) }
         }
     }
 }
 
-fn run_elevated(file: &str, params: &str) -> Result<(), String> {
+fn run_elevated(file: &str, params: &str, wait_minutes: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
@@ -176,7 +176,7 @@ fn run_elevated(file: &str, params: &str) -> Result<(), String> {
             return Err("The admin prompt was declined or could not be shown. Nothing was changed.".into());
         }
         if !info.hProcess.is_null() {
-            WaitForSingleObject(info.hProcess, 600_000);
+            WaitForSingleObject(info.hProcess, wait_minutes * 60_000);
             CloseHandle(info.hProcess);
         }
     }

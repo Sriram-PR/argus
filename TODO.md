@@ -15,7 +15,6 @@
 - [ ] Install/update script: quit the running app, copy the new exe, restart it
 - [ ] GitHub Actions build that attaches `watchdog.exe` to a release
 - [ ] Per-check history: when it changed back, and how often
-- [ ] Show the Windows Update pause date and pending updates in the window
 
 ## Done
 

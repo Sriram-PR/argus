@@ -9,7 +9,7 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 tray-icon = "0.29"
 winreg = "0.56"
 tauri-winrt-notification = "0.9"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Security", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse"] }
 toml = "1"
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }

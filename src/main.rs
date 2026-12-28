@@ -1,12 +1,16 @@
 //! watchdog.exe            tray icon, runs checks on a timer
 //! watchdog.exe --window   dashboard
 //! watchdog.exe --check    one check run, then exit
+//! watchdog.exe --keytest  log key events for 20 s to keytest.log
 
 #![windows_subsystem = "windows"]
 
+mod awake;
 mod checks;
 mod config;
 mod fix;
+mod keys;
+mod maint;
 mod notify;
 mod state;
 mod tray;
@@ -32,6 +36,7 @@ fn main() {
             };
             std::process::exit(code);
         }
+        "--keytest" => keys::keytest(20),
         _ => tray::run(),
     }
 }
