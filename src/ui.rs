@@ -35,6 +35,7 @@ fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".int
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Overview,
     Checks,
     Findings,
     Maintenance,
@@ -314,7 +315,7 @@ impl App {
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
+            for (t, label) in [(Tab::Overview, "Overview".to_string()), (Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
             }
@@ -346,6 +347,77 @@ impl App {
             RichText::new(format!("{problems} problem{}  ·  checked {last}{next}", if problems == 1 { "" } else { "s" })).color(SIGNAL)
         } else {
             RichText::new(format!("checked {last}{next}")).color(DIM)
+        }
+    }
+
+    fn overview_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.info.is_none() || self.hardware.is_none() {
+            self.refresh_info(&ctx);
+        }
+        let now = chrono::Local::now();
+        let mut go: Option<Tab> = None;
+
+        let (ch, cc, nf) = self.st.counts();
+        let total = self.cfg.as_ref().map(|c| c.checks.len()).unwrap_or(0);
+        let last = self.st.last_run.map(|t| format!("checked {}", t.format("%H:%M"))).unwrap_or_else(|| "not checked yet".into());
+        let checks = match (ch, cc) {
+            (0, 0) => (format!("All {total} checks fine"), false),
+            (c, 0) => (format!("{c} setting{} changed back", if c == 1 { "" } else { "s" }), true),
+            (0, n) => (format!("{n} check{} couldn't run", if n == 1 { "" } else { "s" }), true),
+            (c, n) => (format!("{c} changed back, {n} couldn't run"), true),
+        };
+        overview_row(ui, &checks.0, checks.1, &last, Tab::Checks, &mut go);
+
+        let latest = self.st.findings.iter().find(|f| !f.dismissed).map(|f| f.text.split(", runs ").next().unwrap_or(&f.text).to_string());
+        let findings = if nf == 0 { "No new findings".to_string() } else { format!("{nf} new finding{}", if nf == 1 { "" } else { "s" }) };
+        overview_row(ui, &findings, false, latest.as_deref().unwrap_or("new apps, drivers, services, tasks and hardware errors show up here"), Tab::Findings, &mut go);
+
+        let p = maint::pause();
+        let (wu, wu_bad) = match (p.active(), p.end) {
+            (true, Some(end)) => (format!("Updates paused until {}", end.format("%d %b")), (end - now).num_days() <= 3),
+            _ => ("Updates not paused".to_string(), false),
+        };
+        let left = p.end.filter(|_| p.active()).map(|e| format!("{} days left  ·  ", (e - now).num_days())).unwrap_or_default();
+        overview_row(ui, &wu, wu_bad, &format!("{left}{}", maint::install_mode()), Tab::Maintenance, &mut go);
+
+        let (def, def_bad, def_sub) = match self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone()) {
+            Some(d) if !d.rtp => ("Defender real-time protection is off".to_string(), true, String::new()),
+            Some(d) => {
+                let full = d.full.map(|t| format!("full scan {}", short_ago(now, t))).unwrap_or_else(|| "no full scan yet".into());
+                let defs = d.sig_updated.map(|t| format!("definitions {}", short_ago(now, t))).unwrap_or_default();
+                ("Defender is on".to_string(), false, format!("{full}  ·  {defs}"))
+            }
+            None => ("Defender".to_string(), false, "reading…".to_string()),
+        };
+        overview_row(ui, &def, def_bad, &def_sub, Tab::Maintenance, &mut go);
+
+        let hw = match &self.hardware {
+            Some(Ok(0)) => "No hardware errors this month".to_string(),
+            Some(Ok(n)) => format!("{n} hardware error{} this month", if *n == 1 { "" } else { "s" }),
+            _ => "Hardware errors".to_string(),
+        };
+        overview_row(ui, &hw, false, "corrected errors Windows logged in the last 30 days", Tab::Maintenance, &mut go);
+
+        let s = &self.st.settings;
+        let (aw_title, aw_sub) = match awake::wanted(s, now) {
+            awake::Want::Off => ("Keep awake is off".to_string(), "the PC sleeps as usual".to_string()),
+            w => (
+                if w == awake::Want::SystemAndDisplay { "Keeping the PC and screen awake" } else { "Keeping the PC awake" }.to_string(),
+                s.awake_until.map(|u| format!("until {}", u.format("%H:%M"))).unwrap_or_else(|| "until you turn it off".into()),
+            ),
+        };
+        overview_row(ui, &aw_title, false, &aw_sub, Tab::Settings, &mut go);
+
+        let cleanup = match &self.leftovers {
+            Some(l) if l.is_empty() => "No leftover folders".to_string(),
+            Some(l) => format!("{} leftover folders, {}", l.len(), leftovers::human_size(l.iter().map(|x| x.bytes).sum())),
+            None => "Leftover folders".to_string(),
+        };
+        overview_row(ui, &cleanup, false, if self.leftovers.is_some() { "from apps you've removed" } else { "open Cleanup to scan" }, Tab::Cleanup, &mut go);
+
+        if let Some(t) = go {
+            self.tab = t;
         }
     }
 
@@ -1167,6 +1239,7 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.set_width(ui.available_width() - 14.0);
                         match tab {
+                            Tab::Overview => self.overview_page(ui),
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
                             Tab::Maintenance => self.maintenance_page(ui),
@@ -1210,6 +1283,35 @@ fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>)
         (1, _, _) => format!("{when} (yesterday)"),
         (_, h, _) if h >= 1 => format!("{when} ({h} h ago)"),
         (_, _, m) => format!("{when} ({} min ago)", m.max(0)),
+    }
+}
+
+/// One Overview line: a large statement, a small detail under it, the whole row clicks through.
+fn overview_row(ui: &mut egui::Ui, title: &str, bad: bool, detail: &str, tab: Tab, go: &mut Option<Tab>) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 68.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(24, 24, 24));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(12.0, 10.0))).layout(Layout::top_down(Align::Min)));
+    child.label(RichText::new(title).font(semibold(19.0)).color(if bad { SIGNAL } else { FG }));
+    child.add(egui::Label::new(RichText::new(detail).color(DIM).size(13.0)).truncate());
+    ui.painter().text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, "›", FontId::proportional(22.0), if hovered { FG } else { LINE });
+    let y = rect.bottom();
+    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, LINE));
+    if resp.clicked() {
+        *go = Some(tab);
+    }
+}
+
+fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
+    let d = now - t;
+    match (d.num_days(), d.num_hours()) {
+        (days, _) if days >= 1 => format!("{days} day{} ago", if days == 1 { "" } else { "s" }),
+        (_, h) if h >= 1 => format!("{h} h ago"),
+        _ => "just now".into(),
     }
 }
 
@@ -1367,7 +1469,8 @@ pub fn run(tab: Option<&str>) {
         Some("cleanup") => Tab::Cleanup,
         Some("log") => Tab::Log,
         Some("settings") => Tab::Settings,
-        _ => Tab::Checks,
+        Some("checks") => Tab::Checks,
+        _ => Tab::Overview,
     };
     let Some(_instance) = state::SingleInstance::try_new(WINDOW_MUTEX) else {
         focus_existing();

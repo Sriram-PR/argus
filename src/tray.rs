@@ -69,7 +69,7 @@ fn tooltip(s: &state::AppState) -> String {
     format!("argus: {what}\nLast check: {when}")
 }
 
-pub fn open_window() { open_window_at("checks") }
+pub fn open_window() { open_window_at("overview") }
 
 pub fn open_window_at(tab: &str) {
     if let Ok(exe) = std::env::current_exe() {
