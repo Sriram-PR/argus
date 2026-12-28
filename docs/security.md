@@ -1,0 +1,44 @@
+# What argus reads, changes and sends
+
+## Reading
+
+Checking is read-only. On each run argus reads:
+
+- registry values named in your checks, startup entries and their on/off state, installed programs, services and driver versions, all from the registry;
+- scheduled tasks, installed Store apps, running processes, the Delivery Optimization mode, and new entries in two Windows event logs (Store app installs, and hardware errors from WHEA-Logger), through one hidden PowerShell call;
+- the signature of any new service's or scheduled task's program (only when there's something new).
+
+The Maintenance tab also reads Defender's status and detection count, and the Cleanup tab lists folders and adds up their sizes. None of this needs admin rights.
+
+## Changing
+
+argus only changes something when you ask it to:
+
+| action | how | admin |
+|---|---|---|
+| **Fix…** on a check | runs the PowerShell shown in the confirm dialog | when the setting needs it (for example under `HKLM`) |
+| Quick scan, full scan, update definitions | Defender's own commands | no |
+| **Delete…** in Cleanup | moves the folder to the Recycle Bin | for folders outside your user folder |
+| **Restore** in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
+| **Update…** | downloads, verifies and swaps the exe | no |
+
+Admin steps go through the normal Windows admin prompt; argus never stores or asks for a password. Every script you confirm is saved with its result in the `fixes` folder, and each run is written to the log.
+
+On its own account, argus also writes a few keys under `HKCU` (its startup entry, its notification name and icon, and the `argus:` link notifications open; see [Installing](install.md#removing-argus)), and the files in its data folder.
+
+## Network
+
+argus has no telemetry or analytics. The only network use is:
+
+- **checking for updates:** once a day, and when you press Check for updates, it asks GitHub's public API for this repository's releases;
+- **updating:** when you press Update, it downloads `argus.exe` and `argus.exe.sha256` from that release.
+
+## Updates
+
+A release only counts if it's tagged `vX.Y.Z` and has both files. The downloaded exe must match the published SHA-256, or nothing is changed. Releases are built by this repository's CI from a tag, and only the repository owner can create `v*` tags.
+
+The checksum protects against a broken or altered download, not against a compromised GitHub account. The exe isn't code-signed, so Windows SmartScreen may warn the first time you run a new copy.
+
+## Keyboard
+
+With **Copilot key as Right Ctrl** on, the tray app installs a low-level keyboard hook. It acts only on F23, and on the Win and Shift the Copilot key sends, and passes every other key through untouched. Nothing is recorded. The only thing that writes keys anywhere is `argus.exe --keytest`, which you run yourself, and it stops after 20 seconds.
