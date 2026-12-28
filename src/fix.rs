@@ -24,6 +24,9 @@ fn ps_path(reg: &str) -> String {
 
 fn is_hklm(path: &str) -> bool { path.to_ascii_uppercase().starts_with("HKLM") }
 
+/// Check ids can hold a full path (leftover-C:\\Users\\...), which isn't a valid file name.
+fn file_id(id: &str) -> String { id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect() }
+
 fn disable_approved(approved: &str, name: &str) -> String {
     format!(
         "$path = {p}\nif (-not (Test-Path $path)) {{ New-Item -Path $path -Force | Out-Null }}\n# 03 = disabled (same as switching it off in Task Manager > Startup apps)\nNew-ItemProperty -Path $path -Name {n} -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null",
@@ -129,7 +132,7 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> 
             let dir = config::fixes_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let file_id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect();
+            let file_id = file_id(id);
             let ps1 = dir.join(format!("{file_id}-{stamp}.ps1"));
             let out = dir.join(format!("{file_id}-{stamp}.log"));
             let body = format!(
@@ -183,4 +186,51 @@ fn run_elevated(file: &str, params: &str, wait_minutes: u32) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Status;
+
+    fn check(toml: &str) -> Check {
+        let c: config::Config = toml::from_str(&format!("[[check]]\nid = \"t\"\nname = \"T\"\n{toml}")).unwrap();
+        c.checks.into_iter().next().unwrap()
+    }
+
+    fn result() -> CheckResult {
+        CheckResult { id: "t".into(), status: Status::Changed, detail: String::new(), items: vec![], since: chrono::Local::now() }
+    }
+
+    fn script(c: &Check) -> (String, bool) {
+        match plan(c, &result()).unwrap().action {
+            Action::Script { script, admin } => (script, admin),
+            Action::Open { .. } => panic!("expected a script"),
+        }
+    }
+
+    #[test]
+    fn registry_fix_quotes_and_picks_admin_by_hive() {
+        let (s, admin) = script(&check(r#"kind = "registry"
+path = "HKLM\\SOFTWARE\\It's"
+value = "V"
+expected = 2"#));
+        assert!(admin);
+        assert!(s.contains("'HKLM:\\SOFTWARE\\It''s'") && s.contains("-Value 2 -PropertyType DWord"), "{s}");
+        let (s, admin) = script(&check("kind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"V\"\nexpected = \"a'b\""));
+        assert!(!admin);
+        assert!(s.contains("-Value 'a''b' -PropertyType String"), "{s}");
+    }
+
+    #[test]
+    fn custom_fix_runs_as_admin_unless_told_not_to() {
+        assert!(plan(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"none\""), &result()).is_none());
+        assert!(script(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"Get-Date\"")).1);
+        assert!(!script(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"Get-Date\"\nfix_admin = false")).1);
+    }
+
+    #[test]
+    fn script_names_are_valid_file_names() {
+        assert_eq!(file_id(r"leftover-C:\Users\me\.kube"), "leftover-C__Users_me__kube");
+    }
 }
