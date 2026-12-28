@@ -173,7 +173,9 @@ pub fn run() {
     let (tx, rx) = mpsc::channel::<Result<checks::Outcome, String>>();
     let mut running = false;
     let first_delay = chrono::Duration::seconds(st.settings.first_check_delay_seconds as i64);
-    let mut next_run = Local::now() + first_delay;
+    let soonest = Local::now() + first_delay;
+    let interval = chrono::Duration::minutes(st.settings.interval_minutes.max(5) as i64);
+    let mut next_run = st.last_run.map(|l| l + interval).filter(|n| *n > soonest).unwrap_or(soonest);
     let _ = state::update(|s| s.next_run = Some(next_run));
     let mut seen_mtime = state::modified_time();
     let mut seen_schedule = (st.last_run, st.settings.interval_minutes);
