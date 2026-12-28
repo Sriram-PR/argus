@@ -46,6 +46,7 @@ enum Tab {
 enum LogFilter {
     All,
     Problems,
+    New,
     Actions,
 }
 
@@ -624,7 +625,7 @@ impl App {
 
     fn log_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (f, label) in [(LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::Actions, "fixes & maintenance")] {
+            for (f, label) in [(LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
                 if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
                     self.log_filter = f;
@@ -643,18 +644,30 @@ impl App {
         let search = self.log_search.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Log lines are "yyyy-MM-dd HH:mm  KIND       text", so the kind sits at a fixed column.
+            let prefix_w = 230.0;
+            let text_w = (ui.available_width() - prefix_w - ui.spacing().item_spacing.x).max(200.0);
             for l in self.log_lines.iter().rev() {
                 let kind = l.get(18..29).unwrap_or("").trim();
-                let problem = matches!(kind, "CHANGED" | "NEW" | "CANTCHECK" | "ERROR");
+                let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
                 let keep = match self.log_filter {
                     LogFilter::All => true,
                     LogFilter::Problems => problem,
+                    LogFilter::New => matches!(kind, "NEW" | "GAME" | "UPDATES"),
                     LogFilter::Actions => matches!(kind, "FIX" | "RESOLVED" | "MAINT"),
                 };
                 if !keep || (!search.is_empty() && !l.to_lowercase().contains(&search)) {
                     continue;
                 }
-                ui.label(RichText::new(l).monospace().color(if problem { SIGNAL } else if kind == "OK" || kind == "INFO" { DIM } else { FG }));
+                let color = if problem { SIGNAL } else if matches!(kind, "OK" | "INFO") { DIM } else { FG };
+                let (prefix, text) = if l.len() > 29 && l.is_char_boundary(29) { l.split_at(29) } else { (l.as_str(), "") };
+                ui.horizontal_top(|ui| {
+                    fixed_top(ui, prefix_w, |ui| {
+                        ui.label(RichText::new(prefix.trim_end()).monospace().color(if problem { SIGNAL } else { DIM }));
+                    });
+                    fixed_top(ui, text_w, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).monospace().color(color)).wrap());
+                    });
+                });
             }
         });
     }
