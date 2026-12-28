@@ -336,7 +336,7 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
     match &check.kind {
         Kind::Registry { path, value, expected } => match reg_read(path, value) {
             None => changed(format!("expected {expected}, now not set")),
-            Some(v) if matches_expected(&v, expected) => ok(format!("{v}")),
+            Some(v) if matches_expected(&v, expected) => ok("as expected"),
             Some(v) => changed(format!("expected {expected}, now {v}")),
         },
         Kind::RegistryAbsent { path, value } => match reg_read(path, value) {
