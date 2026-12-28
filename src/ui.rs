@@ -116,6 +116,7 @@ pub struct App {
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
+    show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
@@ -152,6 +153,7 @@ impl App {
             show_ignored: false,
             open_groups: Default::default(),
             show_all_drivers: false,
+            show_credits: false,
             update: None,
             update_job: None,
             show_font_license: false,
@@ -330,7 +332,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.running.is_some() {
                     ui.label(RichText::new("checking…").color(DIM));
-                } else if text_button(ui, "Check now").clicked() {
+                } else if ui.add(flat_button("Check now", false)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_check(&ctx);
                 }
@@ -788,7 +790,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.leftovers_job.is_some() {
                     ui.label(RichText::new("scanning…").color(DIM));
-                } else if text_button(ui, if self.leftovers.is_some() { "Scan again" } else { "Scan" }).clicked() {
+                } else if ui.add(flat_button(if self.leftovers.is_some() { "Scan again" } else { "Scan" }, false)).clicked() {
                     self.scan_leftovers(&ctx);
                 }
             });
@@ -1172,7 +1174,7 @@ impl App {
                 None => {}
             }
             ui.add_space(12.0);
-            if text_button(ui, "Check for updates").clicked() {
+            if ui.add(flat_button("Check for updates", false)).clicked() {
                 let ctx = ui.ctx().clone();
                 self.update_job = Some(spawn_job(&ctx, update::check));
             }
@@ -1183,7 +1185,18 @@ impl App {
         }
 
         separator(ui);
-        group_heading(ui, "About");
+        ui.horizontal(|ui| {
+            group_heading(ui, "Credits & licences");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_button(ui, if self.show_credits { "hide" } else { "show" }).clicked() {
+                    self.show_credits = !self.show_credits;
+                }
+            });
+        });
+        if !self.show_credits {
+            ui.label(RichText::new("IBM Plex typeface and about 160 open-source Rust libraries.").color(DIM).size(12.5));
+            return;
+        }
         ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(FG));
         ui.horizontal(|ui| {
             if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {
@@ -1322,10 +1335,10 @@ impl UnderlineIf for RichText {
 }
 
 fn separator(ui: &mut egui::Ui) {
-    ui.add_space(8.0);
+    ui.add_space(12.0);
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
@@ -1398,7 +1411,7 @@ fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::L
 }
 
 fn group_heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(11.5).color(DIM).extra_letter_spacing(1.2));
+    ui.label(RichText::new(text.to_uppercase()).size(12.5).color(DIM).extra_letter_spacing(1.2));
     ui.add_space(2.0);
 }
 
