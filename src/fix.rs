@@ -129,8 +129,9 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> 
             let dir = config::fixes_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let ps1 = dir.join(format!("{id}-{stamp}.ps1"));
-            let out = dir.join(format!("{id}-{stamp}.log"));
+            let file_id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect();
+            let ps1 = dir.join(format!("{file_id}-{stamp}.ps1"));
+            let out = dir.join(format!("{file_id}-{stamp}.log"));
             let body = format!(
                 "# {kind}: {name}\n# Confirmed in the watchdog app on {now}\n$ErrorActionPreference = 'Stop'\n$out = {out}\ntry {{\n    $result = & {{\n{script}\n    }} 2>&1 | Out-String\n    \"OK`n$result\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
                 now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
