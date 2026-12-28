@@ -111,6 +111,7 @@ pub struct App {
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
     show_ignored: bool,
+    open_groups: std::collections::HashSet<String>,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
@@ -145,6 +146,7 @@ impl App {
             leftovers: None,
             leftovers_job: None,
             show_ignored: false,
+            open_groups: Default::default(),
             update: None,
             update_job: None,
             show_font_license: false,
@@ -495,8 +497,35 @@ impl App {
                 continue;
             }
             ui.add_space(10.0);
-            group_heading(ui, g);
+            let fine = items.iter().all(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status == Status::Ok));
+            let open = !fine || !q.is_empty() || self.open_groups.contains(g);
             let w = ui.available_width();
+            if fine && q.is_empty() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                row.label(RichText::new(g.to_uppercase()).size(11.5).color(DIM).extra_letter_spacing(1.2));
+                row.add_space(12.0);
+                row.label(RichText::new(format!("{} fine", items.len())).color(DIM));
+                row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { FG } else { DIM }));
+                });
+                if resp.clicked() {
+                    if open {
+                        self.open_groups.remove(g);
+                    } else {
+                        self.open_groups.insert(g.to_string());
+                    }
+                }
+                if !open {
+                    continue;
+                }
+            } else {
+                group_heading(ui, g);
+            }
             for c in items {
                 let res = self.st.result(&c.id);
                 let muted = self.st.is_muted(&c.id);
@@ -521,7 +550,8 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(&c.name).color(if muted { DIM } else { FG })).truncate());
                 });
                 fixed(&mut row, detail_w, |ui| {
-                    ui.add(egui::Label::new(RichText::new(res.map(|r| r.detail.as_str()).unwrap_or("")).color(DIM)).truncate());
+                    let detail = res.map(|r| r.detail.as_str()).filter(|d| *d != "as expected").unwrap_or("");
+                    ui.add(egui::Label::new(RichText::new(detail).color(DIM)).truncate());
                 });
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(status).color(status_col));
