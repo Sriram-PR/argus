@@ -44,11 +44,32 @@ fn api_url() -> String {
 /// The newest release above this version that has both files, or None when up to date.
 pub fn check() -> Result<Option<Release>, String> {
     let script = format!(
-        "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'\n$r = Invoke-RestMethod -UseBasicParsing -Headers @{{ 'User-Agent' = 'argus' }} -Uri '{}'\nConvertTo-Json -Depth 5 -Compress -InputObject @($r)",
+        r#"[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+try {{
+    $r = Invoke-RestMethod -UseBasicParsing -Headers @{{ 'User-Agent' = 'argus' }} -Uri '{}'
+    ConvertTo-Json -Depth 5 -Compress -InputObject @($r)
+}} catch {{
+    $msg = $_.Exception.Message
+    $resp = $_.Exception.Response
+    if ($resp -and $resp.Headers['X-RateLimit-Remaining'] -eq '0') {{
+        $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$resp.Headers['X-RateLimit-Reset']).LocalDateTime.ToString('HH:mm')
+        $msg = "GitHub allows 60 checks an hour from one network and they're used up. Try again after $at."
+    }}
+    ConvertTo-Json -Compress @{{ error = $msg }}
+}}"#,
         api_url()
     );
-    let list: Vec<GhRelease> = crate::maint::powershell_json(&script, std::time::Duration::from_secs(60))?;
-    Ok(newest(list, current()))
+    match crate::maint::powershell_json(&script, std::time::Duration::from_secs(60))? {
+        Answer::Releases(list) => Ok(newest(list, current())),
+        Answer::Failed { error } => Err(error),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Answer {
+    Releases(Vec<GhRelease>),
+    Failed { error: String },
 }
 
 fn newest(list: Vec<GhRelease>, now: (u64, u64, u64)) -> Option<Release> {
