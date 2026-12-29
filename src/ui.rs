@@ -8,14 +8,18 @@ use std::time::{Duration, Instant};
 pub const WINDOW_MUTEX: &str = "Local\\argus-window";
 pub const TITLE: &str = "argus";
 
-// Three greys for everything, plus one signal colour reserved for problems.
-const BG: Color32 = Color32::from_rgb(18, 18, 18);
-const FG: Color32 = Color32::from_rgb(230, 230, 230);
-const DIM: Color32 = Color32::from_rgb(125, 125, 125);
-const LINE: Color32 = Color32::from_rgb(44, 44, 44);
-const SIGNAL: Color32 = Color32::from_rgb(232, 98, 72);
+// Terminal palette: near-black greys, one green accent for what's fine or active, red only for problems.
+const BG: Color32 = Color32::from_rgb(9, 10, 9);
+const PANEL: Color32 = Color32::from_rgb(13, 15, 13);
+const HOVER: Color32 = Color32::from_rgb(20, 23, 20);
+const FG: Color32 = Color32::from_rgb(214, 222, 214);
+const DIM: Color32 = Color32::from_rgb(110, 120, 112);
+const FAINT: Color32 = Color32::from_rgb(58, 65, 60);
+const LINE: Color32 = Color32::from_rgb(30, 34, 31);
+const ACCENT: Color32 = Color32::from_rgb(125, 245, 135);
+const SIGNAL: Color32 = Color32::from_rgb(255, 99, 89);
 
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = 30.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
 const LABEL_W: f32 = 260.0;
 
@@ -34,6 +38,49 @@ const CREDITS: &[(&str, &str, &str)] = &[
 ];
 
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
+fn mono(size: f32) -> FontId { FontId::monospace(size) }
+
+/// Segoe Fluent Icons (or MDL2 Assets on Windows 10), loaded from Windows rather than bundled.
+static ICONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn icon_font(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
+
+mod icon {
+    pub const OVERVIEW: char = '\u{E80F}';
+    pub const CHECKS: char = '\u{E9D5}';
+    pub const FINDINGS: char = '\u{EA80}';
+    pub const MAINTENANCE: char = '\u{E90F}';
+    pub const CLEANUP: char = '\u{EA99}';
+    pub const LOG: char = '\u{E81C}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const REFRESH: char = '\u{E72C}';
+    pub const DELETE: char = '\u{E74D}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const FOLDER: char = '\u{E838}';
+    pub const EXTERNAL: char = '\u{E8A7}';
+    pub const CLOSE: char = '\u{E711}';
+    pub const MUTE: char = '\u{E74F}';
+    pub const UNMUTE: char = '\u{E767}';
+    pub const HIDE: char = '\u{ED1A}';
+    pub const SHOW: char = '\u{E890}';
+    pub const UNDO: char = '\u{E7A7}';
+    pub const SEARCH: char = '\u{E721}';
+    pub const DOC: char = '\u{E8A5}';
+    pub const SYNC: char = '\u{E895}';
+    pub const DOWNLOAD: char = '\u{E896}';
+    pub const PLAY: char = '\u{E768}';
+    pub const OK: char = '\u{E73E}';
+    pub const WARN: char = '\u{E7BA}';
+    pub const RIGHT: char = '\u{E76C}';
+    pub const DOWN: char = '\u{E70D}';
+    pub const SHIELD: char = '\u{EA18}';
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Good,
+    Bad,
+    Neutral,
+}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -120,7 +167,7 @@ pub struct App {
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
-
+    caption_set: bool,
 }
 
 impl App {
@@ -157,7 +204,7 @@ impl App {
             update: None,
             update_job: None,
             show_font_license: false,
-
+            caption_set: false,
         }
     }
 
@@ -318,44 +365,80 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(2));
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(TITLE).font(semibold(16.0)).color(FG));
-            ui.add_space(24.0);
-            let nf = self.st.counts().2;
-            let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Overview, "Overview".to_string()), (Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
-                tab_link(ui, &mut self.tab, t, &label);
-                ui.add_space(14.0);
-            }
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(RichText::new(TITLE).font(mono(17.0)).color(FG));
+            ui.label(RichText::new("_").font(mono(17.0)).color(ACCENT));
+        });
+        ui.add_space(26.0);
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let nf = self.st.counts().2;
+        for (t, glyph, label) in [
+            (Tab::Overview, icon::OVERVIEW, "overview"),
+            (Tab::Checks, icon::CHECKS, "checks"),
+            (Tab::Findings, icon::FINDINGS, "findings"),
+            (Tab::Maintenance, icon::MAINTENANCE, "maintenance"),
+            (Tab::Cleanup, icon::CLEANUP, "cleanup"),
+            (Tab::Log, icon::LOG, "log"),
+            (Tab::Settings, icon::SETTINGS, "settings"),
+        ] {
+            let badge = (t == Tab::Findings && nf > 0).then(|| nf.to_string());
+            if nav_item(ui, self.tab == t, glyph, label, badge.as_deref()) {
+                self.tab = t;
+            }
+        }
+
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.add_space(6.0);
+            let w = ui.available_width() - 20.0;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
                 if self.running.is_some() {
-                    ui.label(RichText::new("checking…").color(DIM));
-                } else if ui.add(flat_button("Check now", false)).clicked() {
+                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("checking…").font(mono(12.5)).color(ACCENT)));
+                } else if ui.add(flat_button("Check now", false).icon(icon::REFRESH).width(w)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_check(&ctx);
                 }
-                ui.add_space(16.0);
-                ui.label(self.status_line());
+            });
+            ui.add_space(14.0);
+            let (ch, cc, _) = self.st.counts();
+            let problems = ch + cc;
+            let last = self.st.last_run.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "never".into());
+            let next = match (state::SingleInstance::is_running(tray::TRAY_MUTEX), self.st.next_run) {
+                (true, Some(n)) => format!("next    {}", n.format("%H:%M")),
+                (true, None) => "next    —".into(),
+                (false, _) => "tray app closed".into(),
+            };
+            let status_row = |ui: &mut egui::Ui, text: &str, color: Color32| {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(text).font(mono(11.5)).color(color));
+                });
+            };
+            status_row(ui, &next, DIM);
+            status_row(ui, &format!("checked {last}"), DIM);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                let (color, text) = if problems > 0 { (SIGNAL, format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (ACCENT, "all clear".into()) };
+                ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::same(1), color);
+                ui.label(RichText::new(text).font(mono(12.0)).color(color));
             });
         });
     }
 
-    fn status_line(&self) -> RichText {
-        let (ch, cc, _) = self.st.counts();
-        let last = self.st.last_run.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "never".into());
-        let tray_on = state::SingleInstance::is_running(tray::TRAY_MUTEX);
-        let next = match (tray_on, self.st.next_run) {
-            (true, Some(n)) => format!(", next {}", n.format("%H:%M")),
-            (true, None) => String::new(),
-            (false, _) => ", automatic checks off (tray app closed)".into(),
-        };
-        let problems = ch + cc;
-        if problems > 0 {
-            RichText::new(format!("{problems} problem{}  ·  checked {last}{next}", if problems == 1 { "" } else { "s" })).color(SIGNAL)
-        } else {
-            RichText::new(format!("checked {last}{next}")).color(DIM)
+    fn page_title(&self) -> &'static str {
+        match self.tab {
+            Tab::Overview => "overview",
+            Tab::Checks => "checks",
+            Tab::Findings => "findings",
+            Tab::Maintenance => "maintenance",
+            Tab::Cleanup => "cleanup",
+            Tab::Log => "log",
+            Tab::Settings => "settings",
         }
     }
 
@@ -376,11 +459,11 @@ impl App {
             (0, n) => (format!("{n} check{} couldn't run", if n == 1 { "" } else { "s" }), true),
             (c, n) => (format!("{c} changed back, {n} couldn't run"), true),
         };
-        overview_row(ui, &checks.0, checks.1, &last, Tab::Checks, &mut go);
+        overview_row(ui, &checks.0, if checks.1 { Tone::Bad } else { Tone::Good }, &last, Tab::Checks, &mut go);
 
         let latest = self.st.findings.iter().find(|f| !f.dismissed).map(|f| f.text.split(", runs ").next().unwrap_or(&f.text).to_string());
         let findings = if nf == 0 { "No new findings".to_string() } else { format!("{nf} new finding{}", if nf == 1 { "" } else { "s" }) };
-        overview_row(ui, &findings, false, latest.as_deref().unwrap_or("new apps, drivers, services, tasks and hardware errors show up here"), Tab::Findings, &mut go);
+        overview_row(ui, &findings, Tone::Neutral, latest.as_deref().unwrap_or("new apps, drivers, services, tasks and hardware errors show up here"), Tab::Findings, &mut go);
 
         let p = maint::pause();
         let (wu, wu_bad) = match (p.active(), p.end) {
@@ -388,7 +471,7 @@ impl App {
             _ => ("Updates not paused".to_string(), false),
         };
         let left = p.end.filter(|_| p.active()).map(|e| format!("{} days left  ·  ", (e - now).num_days())).unwrap_or_default();
-        overview_row(ui, &wu, wu_bad, &format!("{left}{}", maint::install_mode()), Tab::Maintenance, &mut go);
+        overview_row(ui, &wu, if wu_bad { Tone::Bad } else if p.active() { Tone::Good } else { Tone::Neutral }, &format!("{left}{}", maint::install_mode()), Tab::Maintenance, &mut go);
 
         let (def, def_bad, def_sub) = match self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone()) {
             Some(d) if !d.rtp => ("Defender real-time protection is off".to_string(), true, String::new()),
@@ -399,14 +482,14 @@ impl App {
             }
             None => ("Defender".to_string(), false, "reading…".to_string()),
         };
-        overview_row(ui, &def, def_bad, &def_sub, Tab::Maintenance, &mut go);
+        overview_row(ui, &def, if def_bad { Tone::Bad } else if def == "Defender is on" { Tone::Good } else { Tone::Neutral }, &def_sub, Tab::Maintenance, &mut go);
 
         let hw = match &self.hardware {
             Some(Ok(0)) => "No hardware errors this month".to_string(),
             Some(Ok(n)) => format!("{n} hardware error{} this month", if *n == 1 { "" } else { "s" }),
             _ => "Hardware errors".to_string(),
         };
-        overview_row(ui, &hw, false, "corrected errors Windows logged in the last 30 days", Tab::Maintenance, &mut go);
+        overview_row(ui, &hw, if matches!(self.hardware, Some(Ok(0))) { Tone::Good } else { Tone::Neutral }, "corrected errors Windows logged in the last 30 days", Tab::Maintenance, &mut go);
 
         let s = &self.st.settings;
         let (aw_title, aw_sub) = match awake::wanted(s, now) {
@@ -416,14 +499,14 @@ impl App {
                 s.awake_until.map(|u| format!("until {}", u.format("%H:%M"))).unwrap_or_else(|| "until you turn it off".into()),
             ),
         };
-        overview_row(ui, &aw_title, false, &aw_sub, Tab::Settings, &mut go);
+        overview_row(ui, &aw_title, Tone::Neutral, &aw_sub, Tab::Settings, &mut go);
 
         let cleanup = match &self.leftovers {
             Some(l) if l.is_empty() => "No leftover folders".to_string(),
             Some(l) => format!("{} leftover folders, {}", l.len(), leftovers::human_size(l.iter().map(|x| x.bytes).sum())),
             None => "Leftover folders".to_string(),
         };
-        overview_row(ui, &cleanup, false, if self.leftovers.is_some() { "from apps you've removed" } else { "open Cleanup to scan" }, Tab::Cleanup, &mut go);
+        overview_row(ui, &cleanup, Tone::Neutral, if self.leftovers.is_some() { "from apps you've removed" } else { "open Cleanup to scan" }, Tab::Cleanup, &mut go);
 
         if let Some(t) = go {
             self.tab = t;
@@ -475,7 +558,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(sub).color(DIM).size(12.5)).wrap());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if text_button(ui, "Mute").clicked() {
+                        if icon_button(ui, icon::MUTE, "Mute notifications").clicked() {
                             mute_toggle = Some((c.id.clone(), true, c.name.clone()));
                         }
                         if r.status == Status::Changed {
@@ -526,15 +609,18 @@ impl App {
             if fine && q.is_empty() {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                row.label(RichText::new(g.to_uppercase()).size(11.5).color(DIM).extra_letter_spacing(1.2));
-                row.add_space(12.0);
-                row.label(RichText::new(format!("{} fine", items.len())).color(DIM));
+                row.add_space(4.0);
+                row.label(RichText::new(if open { icon::DOWN } else { icon::RIGHT }.to_string()).font(icon_font(10.0)).color(if resp.hovered() { ACCENT } else { FAINT }));
+                row.add_space(4.0);
+                row.label(RichText::new("//").font(mono(12.0)).color(FAINT));
+                row.label(RichText::new(g.to_lowercase()).font(mono(12.0)).color(DIM));
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { FG } else { DIM }));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("{} ok", items.len())).font(mono(12.0)).color(ACCENT.gamma_multiply(0.7)));
                 });
                 if resp.clicked() {
                     if open {
@@ -553,9 +639,9 @@ impl App {
                 let res = self.st.result(&c.id);
                 let muted = self.st.is_muted(&c.id);
                 let (status, status_col) = match (muted, res.map(|r| r.status)) {
-                    (true, _) => ("muted", FG),
-                    (_, None) => ("pending", DIM),
-                    (_, Some(Status::Ok)) => ("ok", DIM),
+                    (true, _) => ("muted", DIM),
+                    (_, None) => ("pending", FAINT),
+                    (_, Some(Status::Ok)) => ("ok", ACCENT.gamma_multiply(0.7)),
                     (_, Some(Status::Changed)) => ("changed", SIGNAL),
                     (_, Some(Status::CantCheck)) => ("can't check", SIGNAL),
                 };
@@ -563,7 +649,7 @@ impl App {
                 // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
                 let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                 }
                 // A child UI drawn into the row's already-reserved rect, so the row isn't laid out twice.
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
@@ -577,10 +663,11 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(detail).color(DIM)).truncate());
                 });
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(status).color(status_col));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(status).font(mono(12.0)).color(status_col));
                     if hovered || muted {
-                        ui.add_space(12.0);
-                        if text_button(ui, if muted { "Unmute" } else { "Mute" }).clicked() {
+                        ui.add_space(8.0);
+                        if icon_button(ui, if muted { icon::UNMUTE } else { icon::MUTE }, if muted { "Unmute" } else { "Mute notifications" }).clicked() {
                             mute_toggle = Some((c.id.clone(), !muted, c.name.clone()));
                         }
                     }
@@ -621,7 +708,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.info_job.is_some() {
                     ui.label(RichText::new("reading…").color(DIM));
-                } else if text_button(ui, "Refresh").clicked() {
+                } else if icon_button(ui, icon::REFRESH, "Refresh").clicked() {
                     self.refresh_info(&ctx);
                 }
             });
@@ -652,14 +739,14 @@ impl App {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            for (id, label, s, wait) in [
-                ("scan-quick", "Quick scan", maint::quick_scan_script(), 60),
-                ("scan-full", "Full scan", maint::full_scan_script(), 600),
-                ("defs", "Update definitions", maint::definitions_script(), 30),
+            for (id, label, glyph, s, wait) in [
+                ("scan-quick", "Quick scan", icon::SEARCH, maint::quick_scan_script(), 60),
+                ("scan-full", "Full scan", icon::SHIELD, maint::full_scan_script(), 600),
+                ("defs", "Update definitions", icon::DOWNLOAD, maint::definitions_script(), 30),
             ] {
                 if self.is_running(id) {
-                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(DIM));
-                } else if ui.add(flat_button(label, false)).clicked() {
+                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).font(mono(12.5)).color(ACCENT));
+                } else if ui.add(flat_button(label, false).icon(glyph)).clicked() {
                     want = Some(script(id, label, s, false, wait));
                 }
                 ui.add_space(4.0);
@@ -671,7 +758,7 @@ impl App {
         ui.horizontal(|ui| {
             group_heading(ui, "Windows Update");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Open Windows Update").clicked() {
+                if icon_button(ui, icon::EXTERNAL, "Open Windows Update").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
                 }
             });
@@ -705,14 +792,14 @@ impl App {
                 fixed(ui, LABEL_W, |ui| {
                     ui.label(RichText::new(g.name).color(DIM));
                 });
-                fixed(ui, 60.0, |ui| {
+                fixed(ui, 70.0, |ui| {
                     ui.label(RichText::new(match g.on {
                         Some(true) => "on",
                         Some(false) => "off",
                         None => "not set",
-                    }));
+                    }).font(mono(13.0)));
                 });
-                if text_button(ui, "Open settings").clicked() {
+                if icon_button(ui, icon::EXTERNAL, "Open in Settings").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
                 }
             });
@@ -743,7 +830,7 @@ impl App {
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                         if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                         fixed(&mut row, class_w, |ui| {
@@ -756,10 +843,10 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&d.provider).color(DIM)).truncate());
                         });
                         fixed(&mut row, version_w, |ui| {
-                            ui.label(RichText::new(&d.version).color(FG));
+                            ui.label(RichText::new(&d.version).font(mono(12.5)).color(FG));
                         });
                         fixed(&mut row, date_w, |ui| {
-                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(DIM));
+                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).font(mono(12.5)).color(DIM));
                         });
                         resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
                     }
@@ -806,7 +893,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.leftovers_job.is_some() {
                     ui.label(RichText::new("scanning…").color(DIM));
-                } else if ui.add(flat_button(if self.leftovers.is_some() { "Scan again" } else { "Scan" }, false)).clicked() {
+                } else if ui.add(flat_button(if self.leftovers.is_some() { "Scan again" } else { "Scan" }, false).icon(icon::SEARCH)).clicked() {
                     self.scan_leftovers(&ctx);
                 }
             });
@@ -820,7 +907,7 @@ impl App {
                 for l in list {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                     if ui.rect_contains_pointer(rect) {
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                     }
                     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                     let shown = l.path.display().to_string();
@@ -828,10 +915,10 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
                     });
                     fixed(&mut row, size_w, |ui| {
-                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(FG));
+                        ui.label(RichText::new(leftovers::human_size(l.bytes)).font(mono(12.5)).color(FG));
                     });
                     fixed(&mut row, date_w, |ui| {
-                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(DIM));
+                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).font(mono(12.5)).color(DIM));
                     });
                     let id = format!("leftover-{shown}");
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -839,18 +926,16 @@ impl App {
                             ui.label(RichText::new("deleting…").color(DIM));
                             return;
                         }
-                        if text_button(ui, "Delete…").clicked() {
+                        if icon_button(ui, icon::DELETE, "Move to the Recycle Bin…").clicked() {
                             let admin = leftovers::needs_admin(&l.path);
                             let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
                             p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
                             want = Some(p);
                         }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Ignore").clicked() {
+                        if icon_button(ui, icon::HIDE, "Ignore").clicked() {
                             ignore = Some(l.path.clone());
                         }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Open").clicked() {
+                        if icon_button(ui, icon::FOLDER, "Open folder").clicked() {
                             let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
                         }
                     });
@@ -870,7 +955,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.is_running(&id) {
                             ui.label(RichText::new("restoring…").color(DIM));
-                        } else if text_button(ui, "Restore").clicked() {
+                        } else if icon_button(ui, icon::UNDO, "Restore").clicked() {
                             let path = std::path::PathBuf::from(&p);
                             let mut a = script(&id, &format!("Restore {p}"), leftovers::restore_script(&path), leftovers::needs_admin(&path), 10);
                             a.plan.summary = "Puts the folder back where it was, from the Recycle Bin.".into();
@@ -897,7 +982,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(RichText::new(p).color(FG)).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if text_button(ui, "Unignore").clicked() {
+                        if icon_button(ui, icon::SHOW, "Stop ignoring").clicked() {
                             unignore = Some(p.clone());
                         }
                     });
@@ -935,8 +1020,10 @@ impl App {
                     let _ = state::update(|s| s.findings.iter_mut().for_each(|f| f.dismissed = true));
                     self.reload_state();
                 }
-                ui.add_space(12.0);
-                ui.checkbox(&mut self.show_dismissed, "show dismissed");
+                ui.add_space(16.0);
+                if text_button(ui, if self.show_dismissed { "hide dismissed" } else { "show dismissed" }).clicked() {
+                    self.show_dismissed = !self.show_dismissed;
+                }
             });
         });
         separator(ui);
@@ -955,7 +1042,7 @@ impl App {
             };
             ui.horizontal_top(|ui| {
                 fixed_top(ui, time_w, |ui| {
-                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(DIM));
+                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).font(mono(12.5)).color(DIM));
                 });
                 fixed_top(ui, text_w, |ui| {
                     ui.vertical(|ui| {
@@ -967,7 +1054,7 @@ impl App {
                 });
                 fixed_top(ui, action_w, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if !f.dismissed && text_button(ui, "Dismiss").clicked() {
+                        if !f.dismissed && icon_button(ui, icon::CLOSE, "Dismiss").clicked() {
                             dismiss = Some(i);
                         }
                     });
@@ -993,15 +1080,20 @@ impl App {
         ui.horizontal(|ui| {
             for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
-                if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
+                let r = ui.add(egui::Label::new(RichText::new(label).font(mono(12.5)).color(if sel { ACCENT } else { DIM })).sense(Sense::click()));
+                if r.hovered() && !sel {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, mono(12.5), FG);
+                }
+                if r.clicked() {
                     self.log_filter = f;
                 }
-                ui.add_space(10.0);
+                ui.add_space(8.0);
             }
-            ui.add_space(10.0);
+            ui.add_space(16.0);
             filter_box(ui, &mut self.log_search, "Filter log…");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Open file").clicked() {
+                if icon_button(ui, icon::DOC, "Open the log file").clicked() {
                     let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
                 }
             });
@@ -1070,15 +1162,13 @@ impl App {
         let data = config::data_dir().display().to_string();
         let mut reload = false;
         setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
-            if text_button(ui, "Open folder").clicked() {
+            if icon_button(ui, icon::FOLDER, "Open folder").clicked() {
                 let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
             }
-            ui.add_space(14.0);
-            if text_button(ui, "Reload").clicked() {
+            if icon_button(ui, icon::REFRESH, "Reload").clicked() {
                 reload = true;
             }
-            ui.add_space(14.0);
-            if text_button(ui, "Edit").clicked() {
+            if icon_button(ui, icon::EDIT, "Edit in Notepad").clicked() {
                 let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
             }
         });
@@ -1146,7 +1236,7 @@ impl App {
         });
         if !state::SingleInstance::is_running(tray::TRAY_MUTEX) {
             setting_row(ui, "The tray app isn't running", "Automatic checks are off until it starts.", |ui| {
-                if ui.add(flat_button("Start it", false)).clicked() {
+                if ui.add(flat_button("Start it", false).icon(icon::PLAY)).clicked() {
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
                     }
@@ -1171,7 +1261,7 @@ impl App {
             _ => "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.".to_string(),
         };
         setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), &update_note, |ui| {
-            if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
+            if self.update_job.is_none() && ui.add(flat_button("Check for updates", false).icon(icon::SYNC)).clicked() {
                 let ctx = ui.ctx().clone();
                 self.update_job = Some(spawn_job(&ctx, update::check));
             }
@@ -1179,7 +1269,7 @@ impl App {
                 ui.add_space(10.0);
                 if self.is_running("update") {
                     ui.label(RichText::new("updating…").color(DIM));
-                } else if ui.add(flat_button("Update…", true)).clicked() {
+                } else if ui.add(flat_button("Update…", true).icon(icon::DOWNLOAD)).clicked() {
                     if let Some(script) = update::install_script(r) {
                         want = Some(Pending {
                             id: "update".into(),
@@ -1194,12 +1284,13 @@ impl App {
                         });
                     }
                 }
-                ui.add_space(10.0);
-                if text_button(ui, "Release notes").clicked() {
+                ui.add_space(4.0);
+                if icon_button(ui, icon::DOC, "Release notes").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
                 }
             }
-        });        if want.is_some() {
+        });
+        if want.is_some() {
             self.pending = want;
         }
 
@@ -1254,8 +1345,8 @@ impl App {
         let Some(p) = &self.pending else { return };
         let mut close = false;
         let mut run = false;
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
-        egui::Modal::new(egui::Id::unique("fix-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(2)).inner_margin(Margin::same(26));
+        egui::Modal::new(egui::Id::unique("fix-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
             ui.set_width(620.0);
             ui.label(RichText::new(&p.name).font(semibold(16.0)).color(FG));
             ui.add_space(4.0);
@@ -1269,9 +1360,9 @@ impl App {
                     ui.label(RichText::new(format!("Opens {target}. You make the change.")).color(FG));
                 }
                 fix::Action::Script { script, admin } => {
-                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).color(FG));
+                    ui.label(RichText::new(if *admin { "runs as administrator (Windows will ask)" } else { "runs as you" }).font(mono(12.5)).color(if *admin { FG } else { ACCENT }));
                     ui.add_space(8.0);
-                    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12)).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                             let mut text = script.clone();
                             ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
@@ -1306,23 +1397,39 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.caption_set {
+            self.caption_set = true;
+            match_title_bar();
+        }
         self.poll(&ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(28, 18))).show(ui, |ui| {
-            self.header(ui);
-            separator(ui);
+        egui::Panel::left("nav").exact_size(196.0).resizable(false).frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
+            self.sidebar(ui);
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 24, bottom: 18 })).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(RichText::new("~/").font(mono(20.0)).color(FAINT));
+                ui.label(RichText::new(self.page_title()).font(mono(20.0)).color(FG));
+            });
+            ui.add_space(18.0);
             if let Some(msg) = self.message.clone() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).color(FG));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if text_button(ui, "×").clicked() {
-                            self.message = None;
-                        }
+                let bad = msg.contains("failed") || msg.contains("Couldn't");
+                egui::Frame::new().fill(HOVER).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min - Vec2::new(14.0, 6.0), Vec2::new(2.0, r.height() + 12.0)), CornerRadius::ZERO, if bad { SIGNAL } else { ACCENT });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(msg).font(mono(12.5)).color(FG)).wrap());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, icon::CLOSE, "Dismiss").clicked() {
+                                self.message = None;
+                            }
+                        });
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(14.0);
             }
             if let Err(e) = &self.cfg {
-                ui.label(RichText::new(format!("checks.toml: {e}")).color(SIGNAL));
+                ui.label(RichText::new(format!("checks.toml: {e}")).font(mono(12.5)).color(SIGNAL));
                 ui.add_space(8.0);
             }
             match self.tab {
@@ -1346,19 +1453,16 @@ impl eframe::App for App {
     }
 }
 
-trait UnderlineIf {
-    fn underline_if(self, on: bool) -> Self;
-}
-
-impl UnderlineIf for RichText {
-    fn underline_if(self, on: bool) -> Self { if on { self.underline() } else { self } }
-}
-
 fn separator(ui: &mut egui::Ui) {
-    ui.add_space(12.0);
+    ui.add_space(14.0);
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
-    ui.add_space(12.0);
+    ui.add_space(14.0);
+}
+
+fn hline(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
@@ -1366,7 +1470,7 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
         fixed(ui, LABEL_W, |ui| {
             ui.label(RichText::new(key).color(DIM));
         });
-        ui.label(RichText::new(value).color(if bad { SIGNAL } else { FG }));
+        ui.add(egui::Label::new(RichText::new(value).font(mono(12.5)).color(if bad { SIGNAL } else { FG })).wrap());
     });
 }
 
@@ -1381,19 +1485,36 @@ fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>)
     }
 }
 
-/// One Overview line: a large statement, a small detail under it, the whole row clicks through.
-fn overview_row(ui: &mut egui::Ui, title: &str, bad: bool, detail: &str, tab: Tab, go: &mut Option<Tab>) {
+fn tone_color(t: Tone) -> Color32 {
+    match t {
+        Tone::Good => ACCENT,
+        Tone::Bad => SIGNAL,
+        Tone::Neutral => DIM,
+    }
+}
+
+/// One Overview line: a status mark, a statement with a detail under it, the whole row clicks through.
+fn overview_row(ui: &mut egui::Ui, title: &str, tone: Tone, detail: &str, tab: Tab, go: &mut Option<Tab>) {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 68.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 66.0), Sense::click());
     let hovered = resp.hovered();
+    let p = ui.painter();
     if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(24, 24, 24));
+        p.rect_filled(rect, CornerRadius::ZERO, HOVER);
+        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, ACCENT);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(12.0, 10.0))).layout(Layout::top_down(Align::Min)));
-    child.label(RichText::new(title).font(semibold(19.0)).color(if bad { SIGNAL } else { FG }));
-    child.add(egui::Label::new(RichText::new(detail).color(DIM).size(13.0)).truncate());
-    ui.painter().text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, "›", FontId::proportional(22.0), if hovered { FG } else { LINE });
+    let mark = match tone {
+        Tone::Good => icon::OK,
+        Tone::Bad => icon::WARN,
+        Tone::Neutral => '•',
+    };
+    let mark_font = if mark == '•' { mono(16.0) } else { icon_font(15.0) };
+    p.text(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Align2::CENTER_CENTER, mark, mark_font, tone_color(tone));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(0.0, 12.0)).with_min_x(rect.left() + 48.0).with_max_x(rect.right() - 44.0)).layout(Layout::top_down(Align::Min)));
+    child.label(RichText::new(title).font(semibold(16.5)).color(if tone == Tone::Bad { SIGNAL } else { FG }));
+    child.add(egui::Label::new(RichText::new(detail).font(mono(12.0)).color(DIM)).truncate());
+    ui.painter().text(rect.right_center() - Vec2::new(18.0, 0.0), egui::Align2::CENTER_CENTER, icon::RIGHT, icon_font(12.0), if hovered { ACCENT } else { FAINT });
     let y = rect.bottom();
     ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, LINE));
     if resp.clicked() {
@@ -1420,20 +1541,18 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
     }
 }
 
-
 fn settings_section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(22.0);
+    ui.add_space(26.0);
     group_heading(ui, title);
-    ui.add_space(2.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
+    ui.add_space(4.0);
+    hline(ui);
 }
 
 /// A setting: title and explanation on the left, its control on the right, a line underneath.
 fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
     let w = ui.available_width();
     let control_w = 440.0;
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(Vec2::new((w - control_w).max(240.0), 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width((w - control_w).max(240.0));
@@ -1442,14 +1561,13 @@ fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
-    ui.add_space(10.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(30, 30, 30));
+    ui.add_space(12.0);
+    hline(ui);
 }
 
 /// An on/off switch. Returns true when flipped.
 fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 18.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1457,14 +1575,15 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
         *on = !*on;
     }
     let p = ui.painter();
-    let radius = CornerRadius::same(11);
-    let knob_x = if *on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    let r = CornerRadius::same(2);
+    let knob = |x: f32| egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(10.0));
     if *on {
-        p.rect_filled(rect, radius, FG);
-        p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, BG);
+        p.rect_filled(rect, r, ACCENT);
+        p.rect_filled(knob(rect.right() - 9.0), CornerRadius::same(1), BG);
     } else {
-        p.rect_stroke(rect, radius, Stroke::new(1.0, if resp.hovered() { FG } else { DIM }), egui::StrokeKind::Inside);
-        p.circle_filled(egui::pos2(knob_x, rect.center().y), 6.0, if resp.hovered() { FG } else { DIM });
+        let c = if resp.hovered() { FG } else { DIM };
+        p.rect_stroke(rect, r, Stroke::new(1.0, if resp.hovered() { DIM } else { FAINT }), egui::StrokeKind::Inside);
+        p.rect_filled(knob(rect.left() + 9.0), CornerRadius::same(1), c);
     }
     resp.clicked()
 }
@@ -1472,7 +1591,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
 /// A row of choices with the selected one highlighted. Returns the newly picked value.
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], selected: Option<T>) -> Option<T> {
     let mut picked = None;
-    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(2)).show(ui, |ui| {
+    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(2)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.horizontal(|ui| {
             // Inside a right-to-left row the cells are placed from the right, so feed them reversed.
@@ -1480,18 +1599,18 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
             let order: Vec<&(&str, T)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
             for (label, value) in order {
                 let sel = selected == Some(*value);
-                let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), FG);
-                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(22.0, 10.0), Sense::click());
+                let galley = ui.painter().layout_no_wrap(label.to_string(), mono(12.5), FG);
+                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(20.0, 10.0), Sense::click());
                 if sel {
-                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(54, 54, 54));
+                    ui.painter().rect_filled(rect, CornerRadius::same(1), ACCENT.gamma_multiply(0.14));
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(30, 30, 30));
+                    ui.painter().rect_filled(rect, CornerRadius::same(1), HOVER);
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if sel || resp.hovered() { FG } else { DIM };
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, FontId::proportional(13.5), color);
+                let color = if sel { ACCENT } else if resp.hovered() { FG } else { DIM };
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, mono(12.5), color);
                 if resp.clicked() && !sel {
                     picked = Some(*value);
                 }
@@ -1510,8 +1629,13 @@ fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::L
     }
 }
 
+/// Section headings read like comments: `// defender`.
 fn group_heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(12.5).color(DIM).extra_letter_spacing(1.2));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new("//").font(mono(12.0)).color(FAINT));
+        ui.label(RichText::new(text.to_lowercase()).font(mono(12.0)).color(DIM));
+    });
     ui.add_space(2.0);
 }
 
@@ -1524,13 +1648,12 @@ fn fixed(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
 
 fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(text).hint_text(RichText::new(hint).color(DIM)).desired_width(220.0).frame(egui::Frame::NONE));
-        let y = r.rect.bottom() + 2.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, if r.has_focus() { DIM } else { LINE }));
+        glyph(ui, icon::SEARCH, 12.0, FAINT);
+        let r = ui.add(egui::TextEdit::singleline(text).font(mono(13.0)).hint_text(RichText::new(hint.to_lowercase()).font(mono(13.0)).color(FAINT)).desired_width(220.0).frame(egui::Frame::NONE));
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             r.request_focus();
         }
-        if !text.is_empty() && text_button(ui, "×").on_hover_text("Clear").clicked() {
+        if !text.is_empty() && icon_button(ui, icon::CLOSE, "Clear").clicked() {
             text.clear();
         }
     });
@@ -1543,34 +1666,118 @@ fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn tab_link(ui: &mut egui::Ui, tab: &mut Tab, value: Tab, label: &str) {
-    let sel = *tab == value;
-    let r = ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM })).sense(Sense::click()));
-    if sel {
-        let y = r.rect.bottom() + 3.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.5, FG));
-    }
-    if r.clicked() {
-        *tab = value;
+/// An icon on its own, or nothing when Windows has no icon font.
+fn glyph(ui: &mut egui::Ui, c: char, size: f32, color: Color32) {
+    if *ICONS.get().unwrap_or(&false) {
+        ui.label(RichText::new(c.to_string()).font(icon_font(size)).color(color));
     }
 }
 
+/// A small text action: dim until hovered, then green.
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let r = ui.add(egui::Label::new(RichText::new(label).color(FG)).sense(Sense::click()));
+    let r = ui.add(egui::Label::new(RichText::new(label.to_lowercase()).font(mono(12.5)).color(DIM)).sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        let y = r.rect.bottom() + 1.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, DIM));
+        ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label.to_lowercase(), mono(12.5), ACCENT);
     }
     r
 }
 
-fn flat_button(label: &str, primary: bool) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).color(if primary { BG } else { FG }))
-        .fill(if primary { FG } else { BG })
-        .stroke(Stroke::new(1.0, if primary { FG } else { LINE }))
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(72.0, 28.0))
+/// An icon-only action with its name on hover. Falls back to the name when there's no icon font.
+fn icon_button(ui: &mut egui::Ui, c: char, tip: &str) -> egui::Response {
+    if !*ICONS.get().unwrap_or(&false) {
+        return text_button(ui, tip);
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, CornerRadius::same(2), HOVER);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, c, icon_font(13.0), if hovered { ACCENT } else { DIM });
+    resp.on_hover_text(tip)
+}
+
+/// A bordered button with a lowercase mono label. Primary ones are green and fill on hover.
+struct Flat<'a> {
+    label: &'a str,
+    primary: bool,
+    icon: Option<char>,
+    width: f32,
+}
+
+fn flat_button(label: &str, primary: bool) -> Flat<'_> { Flat { label, primary, icon: None, width: 80.0 } }
+
+impl Flat<'_> {
+    fn icon(mut self, c: char) -> Self {
+        self.icon = Some(c);
+        self
+    }
+
+    fn width(mut self, w: f32) -> Self {
+        self.width = w;
+        self
+    }
+}
+
+impl egui::Widget for Flat<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let text = self.label.to_lowercase();
+        let font = mono(12.5);
+        let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), FG);
+        let show_icon = self.icon.filter(|_| *ICONS.get().unwrap_or(&false));
+        let icon_w = if show_icon.is_some() { 20.0 } else { 0.0 };
+        let size = Vec2::new((galley.size().x + icon_w + 28.0).max(self.width), 30.0);
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let enabled = ui.is_enabled();
+        let hovered = enabled && resp.hovered();
+        let (fill, stroke, color) = match (enabled, self.primary, hovered) {
+            (false, _, _) => (Color32::TRANSPARENT, LINE, FAINT),
+            (_, true, true) => (ACCENT, ACCENT, BG),
+            (_, true, false) => (Color32::TRANSPARENT, ACCENT.gamma_multiply(0.7), ACCENT),
+            (_, false, true) => (HOVER, DIM, FG),
+            (_, false, false) => (Color32::TRANSPARENT, LINE, FG),
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(2), fill);
+        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        let start = rect.center().x - (galley.size().x + icon_w) / 2.0;
+        if let Some(c) = show_icon {
+            p.text(egui::pos2(start, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(12.0), color);
+        }
+        p.text(egui::pos2(start + icon_w, rect.center().y), egui::Align2::LEFT_CENTER, text, font, color);
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    }
+}
+
+/// A sidebar entry: icon and name, green with a bar at the edge when selected.
+fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let hovered = resp.hovered();
+    let p = ui.painter();
+    if selected || hovered {
+        p.rect_filled(rect, CornerRadius::same(2), HOVER);
+    }
+    if selected {
+        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, ACCENT);
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if selected { ACCENT } else if hovered { FG } else { DIM };
+    let mut x = rect.left() + 14.0;
+    if *ICONS.get().unwrap_or(&false) {
+        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
+        x += 26.0;
+    }
+    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, mono(13.0), color);
+    if let Some(b) = badge {
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, mono(11.5), ACCENT);
+    }
+    resp.clicked()
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -1585,6 +1792,8 @@ fn setup_style(ctx: &egui::Context) {
     add("plex-semi", include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf").to_vec());
     add("plex-mono", include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").to_vec());
     let sym = load("seguisym.ttf").map(|b| add("symbols", b)).is_some();
+    let icons = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf")).map(|b| add("icons", b)).is_some();
+    let _ = ICONS.set(icons);
 
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
     prop.insert(0, "plex".into());
@@ -1592,46 +1801,60 @@ fn setup_style(ctx: &egui::Context) {
         prop.push("symbols".into());
     }
     let prop = prop.clone();
-    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".into());
+    let mono_fam = fonts.families.entry(FontFamily::Monospace).or_default();
+    mono_fam.insert(0, "plex-mono".into());
+    if sym {
+        mono_fam.push("symbols".into());
+    }
     let mut semi_fam = vec!["plex-semi".to_string()];
-    semi_fam.extend(prop);
+    semi_fam.extend(prop.clone());
     fonts.families.insert(FontFamily::Name("semi".into()), semi_fam);
+    let mut icon_fam = if icons { vec!["icons".to_string()] } else { vec![] };
+    icon_fam.extend(prop);
+    fonts.families.insert(FontFamily::Name("icons".into()), icon_fam);
     ctx.set_fonts(fonts);
 
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
-    v.window_fill = BG;
-    v.extreme_bg_color = BG;
+    v.window_fill = PANEL;
+    v.window_stroke = Stroke::new(1.0, LINE);
+    v.extreme_bg_color = PANEL;
     v.faint_bg_color = BG;
     v.override_text_color = Some(FG);
-    v.hyperlink_color = FG;
-    v.selection.bg_fill = Color32::from_rgb(70, 70, 70);
-    v.selection.stroke = Stroke::new(1.0, FG);
-    v.window_corner_radius = CornerRadius::ZERO;
+    v.hyperlink_color = ACCENT;
+    v.selection.bg_fill = ACCENT.gamma_multiply(0.25);
+    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+    v.window_corner_radius = CornerRadius::same(2);
+    v.menu_corner_radius = CornerRadius::same(2);
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = CornerRadius::same(2);
-        w.bg_fill = Color32::from_rgb(40, 40, 40);
+        w.bg_fill = HOVER;
         w.weak_bg_fill = BG;
         w.bg_stroke = Stroke::new(1.0, LINE);
         w.fg_stroke = Stroke::new(1.0, FG);
         w.expansion = 0.0;
     }
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, DIM);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(28, 28, 28);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    v.widgets.hovered.weak_bg_fill = HOVER;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    v.widgets.inactive.bg_fill = FAINT;
+    v.widgets.hovered.bg_fill = DIM;
+    v.widgets.active.bg_fill = ACCENT;
     ctx.set_visuals(v);
 
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
         s.text_styles.insert(Body, FontId::proportional(14.0));
-        s.text_styles.insert(Button, FontId::proportional(14.0));
+        s.text_styles.insert(Button, mono(12.5));
         s.text_styles.insert(Small, FontId::proportional(12.0));
         s.text_styles.insert(Heading, semibold(16.0));
-        s.text_styles.insert(Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(Monospace, mono(12.5));
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
+        s.spacing.scroll = egui::style::ScrollStyle::thin();
     });
 }
 
@@ -1680,6 +1903,24 @@ pub fn run(tab: Option<&str>) {
         ..Default::default()
     };
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tab)))));
+}
+
+/// Windows 11 draws the title bar in the app's own colours; older Windows ignores this.
+fn match_title_bar() {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let title = state::wide(TITLE);
+    let colorref = |c: Color32| c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
+    unsafe {
+        let h = FindWindowW(std::ptr::null(), title.as_ptr());
+        if h.is_null() {
+            return;
+        }
+        for (attr, c) in [(DWMWA_CAPTION_COLOR, PANEL), (DWMWA_TEXT_COLOR, DIM)] {
+            let v = colorref(c);
+            DwmSetWindowAttribute(h, attr as u32, &v as *const u32 as *const _, 4);
+        }
+    }
 }
 
 fn focus_existing() {

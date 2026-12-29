@@ -22,15 +22,19 @@ Each notification is one line, shown under argus's own name. Clicking one opens 
 
 Turn them off in **Settings → Notifications**.
 
+## The window
+
+Tabs are in the sidebar on the left, with the count of new findings beside **findings**. Under them are the current state (*all clear* or how many problems), when argus last checked and when it checks next, and **check now**. Small actions are icons; hover one to see its name.
+
 ## Overview
 
 The window opens here: one line each for the checks, new findings, the Windows Update pause, Defender, hardware errors, Keep awake and leftover folders. Click a line to go to its tab.
 
 ## Checks
 
-Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
+Groups where every check is fine fold into one line, such as *// updates  6 ok*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
 
-Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
+Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. The speaker icon (**Mute**) hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
 ## Findings
 
@@ -61,15 +65,15 @@ Opening the tab scans for folders left behind by apps you've removed: top-level 
 
 Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. For each folder:
 
-- **Open** shows it in Explorer.
-- **Ignore** hides it from future scans. **Ignored → Show** lists them, each with **Unignore**.
-- **Delete…** moves it to the Recycle Bin after a confirm. Folders outside your user folder need admin.
+- The folder icon (**Open folder**) shows it in Explorer.
+- The crossed-out eye (**Ignore**) hides it from future scans. **Ignored → show** lists them, each with an eye icon to stop ignoring it.
+- The bin (**Move to the Recycle Bin…**) moves it to the Recycle Bin after a confirm. Folders outside your user folder need admin.
 
-**Recently deleted** lists folders argus moved to the Recycle Bin, each with **Restore**, which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
+**Recently deleted** lists folders argus moved to the Recycle Bin, each with an undo arrow (**Restore**), which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
 
 ## Log
 
-**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. The same message repeated in a row shows once with a count (`×12`). **Open file** opens `argus.log`.
+**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. The same message repeated in a row shows once with a count (`×12`). The file icon opens `argus.log`.
 
 ## Settings
 

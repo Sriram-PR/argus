@@ -18,8 +18,8 @@ argus only changes something when you ask it to:
 |---|---|---|
 | **Fix…** on a check | runs the PowerShell shown in the confirm dialog | when the setting needs it (for example under `HKLM`) |
 | Quick scan, full scan, update definitions | Defender's own commands | no |
-| **Delete…** in Cleanup | moves the folder to the Recycle Bin | for folders outside your user folder |
-| **Restore** in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
+| The bin icon in Cleanup | moves the folder to the Recycle Bin | for folders outside your user folder |
+| The undo arrow in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
 | **Update…** | downloads, verifies and swaps the exe | no |
 
 Admin steps go through the normal Windows admin prompt; argus never stores or asks for a password. Every script you confirm is saved with its result in the `fixes` folder, and each run is written to the log.
