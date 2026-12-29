@@ -30,7 +30,7 @@ The window opens here: one line each for the checks, new findings, the Windows U
 
 Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
 
-Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
+Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
 ## Findings
 

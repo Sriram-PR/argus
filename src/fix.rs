@@ -121,6 +121,28 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
     Some(p)
 }
 
+/// One script for every scripted fix, so there's one confirmation and at most one admin prompt.
+/// Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings are left out.
+pub fn combine(fixes: &[(String, Plan)]) -> Option<Plan> {
+    let scripts: Vec<(&String, &String, bool)> = fixes
+        .iter()
+        .filter_map(|(name, p)| match &p.action {
+            Action::Script { script, admin } => Some((name, script, *admin)),
+            Action::Open { .. } => None,
+        })
+        .collect();
+    if scripts.len() < 2 {
+        return None;
+    }
+    let mut script = String::from("$failed = @()\n");
+    for (name, body, _) in &scripts {
+        script += &format!("\n# {name}\ntry {{\n    & {{\n{body}\n    }} | Out-Null\n    \"fixed: \" + {n}\n}} catch {{\n    $failed += {n} + ': ' + $_.Exception.Message\n}}\n", n = q(name));
+    }
+    script += "\nif ($failed) { throw ($failed -join '; ') }";
+    let names = scripts.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+    Some(Plan { summary: format!("Runs {} fixes in one go: {names}.", scripts.len()), action: Action::Script { script, admin: scripts.iter().any(|s| s.2) } })
+}
+
 pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> Result<String, String> {
     match &plan.action {
         Action::Open { target } => {
@@ -227,6 +249,18 @@ expected = 2"#));
         assert!(plan(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"none\""), &result()).is_none());
         assert!(script(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"Get-Date\"")).1);
         assert!(!script(&check("kind = \"process_absent\"\nprocess = \"x\"\nfix = \"Get-Date\"\nfix_admin = false")).1);
+    }
+
+    #[test]
+    fn combined_fix_needs_two_scripts_and_admin_if_any_does() {
+        let s = |admin| Plan { summary: String::new(), action: Action::Script { script: "Get-Date".into(), admin } };
+        let open = Plan { summary: String::new(), action: Action::Open { target: "ms-settings:".into() } };
+        assert!(combine(&[("A".into(), s(false)), ("B".into(), open.clone())]).is_none());
+        let p = combine(&[("A".into(), s(false)), ("It's".into(), s(true)), ("C".into(), open)]).unwrap();
+        let Action::Script { script, admin } = p.action else { panic!("expected a script") };
+        assert!(admin);
+        assert!(script.contains("'It''s'") && !script.contains("# C\n"), "{script}");
+        assert!(p.summary.starts_with("Runs 2 fixes"), "{}", p.summary);
     }
 
     #[test]

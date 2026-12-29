@@ -445,7 +445,23 @@ impl App {
             .filter(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status != Status::Ok))
             .collect();
         if !problems.is_empty() {
-            group_heading(ui, "Needs attention");
+            let fixes: Vec<(String, fix::Plan)> = problems
+                .iter()
+                .filter_map(|c| {
+                    let r = self.st.result(&c.id)?;
+                    (r.status == Status::Changed).then(|| fix::plan(c, r)).flatten().map(|p| (c.name.clone(), p))
+                })
+                .collect();
+            ui.horizontal(|ui| {
+                group_heading(ui, "Needs attention");
+                if let Some(plan) = fix::combine(&fixes) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!busy, flat_button("Fix all…", true)).on_hover_text(&plan.summary).clicked() {
+                            want_fix = Some(Pending { id: "fix-all".into(), name: "Fix all".into(), kind: "FIX", plan, wait_minutes: 15, after: After::Recheck });
+                        }
+                    });
+                }
+            });
             for c in problems {
                 let r = self.st.result(&c.id).unwrap();
                 ui.horizontal(|ui| {
