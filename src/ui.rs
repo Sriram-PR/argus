@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, leftovers, maint, tray, update};
+use crate::{awake, checks, fix, leftovers, maint, optimize, tray, update};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ const CREDITS: &[(&str, &str, &str)] = &[
     ("toml", "reading checks.toml", "MIT or Apache-2.0"),
     ("regex", "pattern checks", "MIT or Apache-2.0"),
     ("chrono", "dates and times", "MIT or Apache-2.0"),
+    ("Sophia Script / WinUtil", "Windows tweak references (Optimize tab)", "MIT"),
 ];
 
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
@@ -49,6 +50,7 @@ mod icon {
     pub const CHECKS: char = '\u{E9D5}';
     pub const FINDINGS: char = '\u{EA80}';
     pub const MAINTENANCE: char = '\u{E90F}';
+    pub const OPTIMIZE: char = '\u{E945}';
     pub const CLEANUP: char = '\u{EA99}';
     pub const LOG: char = '\u{E81C}';
     pub const SETTINGS: char = '\u{E713}';
@@ -80,6 +82,7 @@ enum Tab {
     Checks,
     Findings,
     Maintenance,
+    Optimize,
     Cleanup,
     Log,
     Settings,
@@ -98,6 +101,7 @@ enum LogFilter {
 enum After {
     Recheck,
     RefreshMaint,
+    RefreshOptimize,
 }
 
 struct Pending {
@@ -107,6 +111,14 @@ struct Pending {
     plan: fix::Plan,
     wait_minutes: u32,
     after: After,
+    ask_restore_point: bool,
+}
+
+struct ConsoleState {
+    title: String,
+    lines: Vec<String>,
+    done: Option<Result<(), String>>,
+    rx: Receiver<String>,
 }
 
 struct Running {
@@ -114,6 +126,16 @@ struct Running {
     name: String,
     after: After,
     rx: Receiver<Result<String, String>>,
+}
+
+struct SessionActivity {
+    name: String,
+    started: chrono::DateTime<chrono::Local>,
+    result: Option<Result<String, String>>,
+    memory_before: Option<u64>,
+    memory_after: Option<u64>,
+    states_before: Option<std::collections::HashMap<&'static str, optimize::TweakState>>,
+    changed_states: Option<Vec<String>>,
 }
 
 type Job<T> = Option<Receiver<Result<T, String>>>;
@@ -142,6 +164,8 @@ pub struct App {
     running: Option<Receiver<Result<checks::Outcome, String>>>,
     pending: Option<Pending>,
     actions: Vec<Running>,
+    activity: Vec<SessionActivity>,
+    activity_open: bool,
     message: Option<String>,
     startup_enabled: bool,
     info: Option<Result<maint::Info, String>>,
@@ -152,6 +176,18 @@ pub struct App {
     hardware_job: Job<usize>,
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
+    tweak_states: std::collections::HashMap<&'static str, optimize::TweakState>,
+    mem_info: Option<optimize::MemInfo>,
+    top_procs: Vec<optimize::ProcMem>,
+    show_top_procs: bool,
+    collapsed_opt_cats: std::collections::HashSet<&'static str>,
+    power_scheme: Option<String>,
+    opt_refreshed: bool,
+    opt_search: String,
+    rp_job: Job<Option<optimize::RestorePointInfo>>,
+    rp_status: Option<Result<Option<optimize::RestorePointInfo>, String>>,
+    rp_checked_for: Option<String>,
+    console: Option<ConsoleState>,
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
@@ -180,6 +216,8 @@ impl App {
             running: None,
             pending: None,
             actions: vec![],
+            activity: Vec::new(),
+            activity_open: false,
             message: None,
             startup_enabled: startup_entry_enabled(),
             info: None,
@@ -190,6 +228,18 @@ impl App {
             hardware_job: None,
             leftovers: None,
             leftovers_job: None,
+            tweak_states: std::collections::HashMap::new(),
+            mem_info: None,
+            top_procs: Vec::new(),
+            show_top_procs: false,
+            collapsed_opt_cats: std::collections::HashSet::new(),
+            power_scheme: None,
+            opt_refreshed: false,
+            opt_search: String::new(),
+            rp_job: None,
+            rp_status: None,
+            rp_checked_for: None,
+            console: None,
             show_ignored: false,
             open_groups: Default::default(),
             show_all_drivers: false,
@@ -214,6 +264,160 @@ impl App {
         }
     }
 
+
+    fn refresh_optimize(&mut self) {
+        self.mem_info = optimize::memory_info();
+        if self.show_top_procs {
+            self.top_procs = optimize::top_memory_processes(8);
+        }
+        self.power_scheme = optimize::active_power_scheme();
+        self.tweak_states.clear();
+        for t in optimize::TWEAKS {
+            self.tweak_states.insert(t.id, optimize::read_state(t.id));
+        }
+        self.opt_refreshed = true;
+    }
+
+    fn activity_drawer(&mut self, ui: &mut egui::Ui) {
+        let progress = ui.ctx().animate_bool(egui::Id::unique("activity-slide"), self.activity_open);
+        let width = 34.0 + 326.0 * progress;
+        egui::Panel::right("session-activity")
+            .exact_size(width)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE))
+                .inner_margin(Margin::symmetric(if progress > 0.65 { 16 } else { 2 }, 0)))
+            .show(ui, |ui| {
+                ui.add_space(18.0);
+                if progress <= 0.65 {
+                    let response = ui.add(egui::Button::new("‹").frame(false).sense(Sense::click_and_drag()));
+                    if response.clicked() || response.drag_delta().x.abs() > 12.0 {
+                        self.activity_open = if response.dragged() { response.drag_delta().x < 0.0 } else { !self.activity_open };
+                    }
+                    response.on_hover_text("Open or close session activity");
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("CURRENT SESSION").font(semibold(10.0)).color(DIM).extra_letter_spacing(1.2));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, icon::CLOSE, "Close session activity").clicked() {
+                            self.activity_open = false;
+                        }
+                    });
+                });
+                ui.label(RichText::new("Session activity").font(semibold(23.0)).color(FG));
+                ui.add(egui::Label::new(RichText::new("Actions started in this window.").font(sans(12.0)).color(DIM)).wrap());
+                ui.add_space(16.0);
+                let running = self.activity.iter().filter(|e| e.result.is_none()).count();
+                let failed = self.activity.iter().filter(|e| matches!(e.result, Some(Err(_)))).count();
+                let completed = self.activity.len().saturating_sub(running + failed);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (label, count, color) in [("Completed", completed, FG), ("Running", running, DIM), ("Failed", failed, if failed > 0 { SIGNAL } else { DIM })] {
+                        egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(9)).show(ui, |ui| {
+                            ui.label(RichText::new(count.to_string()).font(semibold(20.0)).color(color));
+                            ui.label(RichText::new(label).font(sans(10.5)).color(DIM));
+                        });
+                    }
+                });
+                ui.add_space(18.0);
+                group_heading(ui, "Action history");
+                ui.add_space(6.0);
+                hline(ui);
+                egui::ScrollArea::vertical().id_salt("activity-history").show(ui, |ui| {
+                    if self.activity.is_empty() {
+                        ui.add_space(12.0);
+                        egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(14)).show(ui, |ui| {
+                            ui.label(RichText::new("No activity yet").font(semibold(14.0)).color(FG));
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new("Actions will appear here after you run them.").font(sans(12.0)).color(DIM)).wrap());
+                        });
+                    }
+                    for (index, entry) in self.activity.iter().enumerate().rev() {
+                        ui.add_space(10.0);
+                        egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (status, color) = match &entry.result {
+                                    None => ("Running", DIM),
+                                    Some(Ok(_)) => ("Completed", FG),
+                                    Some(Err(_)) => ("Failed", SIGNAL),
+                                };
+                                pill_tag(ui, status, color);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(entry.started.format("%H:%M:%S").to_string()).font(sans(11.0)).color(DIM));
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.add(egui::Label::new(RichText::new(&entry.name).font(semibold(14.0)).color(FG)).wrap());
+                            if let Some(Err(e)) = &entry.result {
+                                ui.add(egui::Label::new(RichText::new(e).font(sans(12.0)).color(SIGNAL)).wrap());
+                            }
+                            if entry.changed_states.is_some() || entry.memory_after.is_some() {
+                                ui.add_space(8.0);
+                                hline(ui);
+                                ui.push_id(index, |ui| {
+                                    egui::CollapsingHeader::new("Observed results").default_open(false).show(ui, |ui| {
+                                        if let Some(changes) = &entry.changed_states {
+                                            ui.add(egui::Label::new(RichText::new(format!("{} observed setting states changed", changes.len())).font(sans(12.0)).color(FG)).wrap());
+                                            for change in changes {
+                                                ui.add(egui::Label::new(RichText::new(change).font(sans(11.5)).color(DIM)).wrap());
+                                            }
+                                        }
+                                        if let (Some(before), Some(after)) = (entry.memory_before, entry.memory_after) {
+                                            let delta = after as i64 - before as i64;
+                                            ui.add(egui::Label::new(RichText::new(format!("Available RAM: {before} → {after} MB ({delta:+} MB)")).font(sans(12.0)).color(DIM)).wrap());
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
+            });
+    }
+
+    fn start_streaming(&mut self, ctx: &egui::Context, p: Pending) {
+        let profile = p.id.starts_with("profile-");
+        if profile {
+            self.refresh_optimize();
+        }
+        self.activity.push(SessionActivity {
+            name: p.name.clone(),
+            started: chrono::Local::now(),
+            result: None,
+            memory_before: if profile { self.mem_info.as_ref().map(|m| m.avail_mb) } else { None },
+            memory_after: None,
+            states_before: if profile { Some(self.tweak_states.clone()) } else { None },
+            changed_states: None,
+        });
+        if profile {
+            self.activity_open = true;
+        }
+        if p.after == After::RefreshOptimize && p.id != "opt-trim-ram" && p.id != "opt-restore-point" && !p.id.starts_with("kill-") {
+            if let Ok(path) = optimize::save_backup(&p.name) {
+                state::log("INFO", format!("Saved optimize backup to {}", path.display()));
+            }
+        }
+        let (id, name, kind, plan, wait, after) = (p.id, p.name, p.kind, p.plan, p.wait_minutes, p.after);
+        let (line_tx, line_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        let name_bg = name.clone();
+        std::thread::spawn(move || {
+            let res = fix::run_streaming(&id, &name_bg, kind, &plan, wait, |line| {
+                let _ = line_tx.send(line);
+                ctx2.request_repaint();
+            });
+            let _ = done_tx.send(res);
+            ctx2.request_repaint();
+        });
+        self.console = Some(ConsoleState { title: name.clone(), lines: vec![], done: None, rx: line_rx });
+        self.message = Some(format!("Running: {name}…"));
+        self.actions.push(Running { id: "stream".into(), name, after, rx: done_rx });
+    }
 
     fn scan_leftovers(&mut self, ctx: &egui::Context) {
         if self.leftovers_job.is_none() {
@@ -278,7 +482,26 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => true,
             Err(mpsc::TryRecvError::Disconnected) => false,
         });
+        if let Some(c) = &mut self.console {
+            while let Ok(line) = c.rx.try_recv() {
+                c.lines.push(line);
+            }
+        }
+        if let Some(rx) = &self.rp_job {
+            if let Ok(r) = rx.try_recv() {
+                self.rp_status = Some(r);
+                self.rp_job = None;
+            }
+        }
         for (id, name, after, r) in finished {
+            if let Some(entry) = self.activity.iter_mut().rev().find(|e| e.name == name && e.result.is_none()) {
+                entry.result = Some(r.as_ref().map(|_| "Completed".to_string()).map_err(|e| e.clone()));
+            }
+            if let Some(c) = &mut self.console {
+                if c.done.is_none() && c.title == name {
+                    c.done = Some(r.as_ref().map(|_| ()).map_err(|e| e.clone()));
+                }
+            }
             match after {
                 After::Recheck => {
                     self.message = Some(match r {
@@ -316,6 +539,23 @@ impl App {
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.refresh_info(ctx);
+                }
+                After::RefreshOptimize => {
+                    self.message = Some(match r {
+                        Ok(_) => format!("{name}: done."),
+                        Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                    });
+                    self.refresh_optimize();
+                    if let Some(entry) = self.activity.iter_mut().rev().find(|e| e.name == name) {
+                        if let Some(before) = &entry.states_before {
+                            entry.changed_states = Some(optimize::TWEAKS.iter().filter_map(|t| {
+                                let old = before.get(t.id)?;
+                                let new = self.tweak_states.get(t.id)?;
+                                (old != new).then(|| format!("{} · {old:?} → {new:?}", t.name))
+                            }).collect());
+                            entry.memory_after = self.mem_info.as_ref().map(|m| m.avail_mb);
+                        }
+                    }
                 }
             }
         }
@@ -355,6 +595,12 @@ impl App {
             if state::modified_time() != self.st_mtime {
                 self.reload_state();
             }
+            if self.tab == Tab::Optimize {
+                self.mem_info = optimize::memory_info();
+                if self.show_top_procs {
+                    self.top_procs = optimize::top_memory_processes(8);
+                }
+            }
         }
         ctx.request_repaint_after(Duration::from_secs(2));
     }
@@ -376,6 +622,7 @@ impl App {
             (Tab::Checks, icon::CHECKS, "Checks"),
             (Tab::Findings, icon::FINDINGS, "Findings"),
             (Tab::Maintenance, icon::MAINTENANCE, "Maintenance"),
+            (Tab::Optimize, icon::OPTIMIZE, "Optimize"),
             (Tab::Cleanup, icon::CLEANUP, "Cleanup"),
             (Tab::Log, icon::LOG, "Log"),
             (Tab::Settings, icon::SETTINGS, "Settings"),
@@ -437,6 +684,7 @@ impl App {
             Tab::Checks => "Checks",
             Tab::Findings => "Findings",
             Tab::Maintenance => "Maintenance",
+            Tab::Optimize => "Optimize",
             Tab::Cleanup => "Cleanup",
             Tab::Log => "Log",
             Tab::Settings => "Settings",
@@ -449,6 +697,7 @@ impl App {
             Tab::Checks => Some("Settings argus watches on a schedule, with confirm-first fixes."),
             Tab::Findings => Some("New apps, drivers, services, scheduled tasks and hardware errors."),
             Tab::Maintenance => Some("Defender, Windows Update, hardware errors, gaming and drivers."),
+            Tab::Optimize => Some("Reversible Windows tuning, Potato PC presets, power plan and manual memory trim."),
             Tab::Cleanup => Some("Folders left behind by removed apps, deleted to the Recycle Bin."),
             Tab::Log => Some("Recent checks, findings, fixes and maintenance runs."),
             Tab::Settings => Some("Timing, gaming, Keep awake, notifications, keyboard and updates."),
@@ -697,7 +946,7 @@ impl App {
                 if let Some(plan) = fix::combine(&fixes) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add_enabled(!busy, flat_button("Fix all…", true)).on_hover_text(&plan.summary).clicked() {
-                            want_fix = Some(Pending { id: "fix-all".into(), name: "Fix all".into(), kind: "FIX", plan, wait_minutes: 15, after: After::Recheck });
+                            want_fix = Some(Pending { id: "fix-all".into(), name: "Fix all".into(), kind: "FIX", plan, wait_minutes: 15, after: After::Recheck, ask_restore_point: false });
                         }
                     });
                 }
@@ -728,6 +977,7 @@ impl App {
                                         plan,
                                         wait_minutes: 10,
                                         after: After::Recheck,
+                                        ask_restore_point: false,
                                     });
                                 }
                             }
@@ -859,6 +1109,7 @@ impl App {
             plan: fix::Plan { summary: String::new(), action: fix::Action::Script { script, admin } },
             wait_minutes: wait,
             after: After::RefreshMaint,
+            ask_restore_point: false,
         };
 
         ui.horizontal(|ui| {
@@ -1024,6 +1275,403 @@ impl App {
         }
     }
 
+    fn optimize_page(&mut self, ui: &mut egui::Ui) {
+        if !self.opt_refreshed {
+            self.refresh_optimize();
+        }
+        let mut want: Option<Pending> = None;
+        let busy = self.actions.iter().any(|a| a.after == After::RefreshOptimize);
+        let w = ui.available_width();
+        let cfg_snap = self.cfg.as_ref().ok().cloned();
+        let total_mb = self.mem_info.as_ref().map(|m| m.total_mb);
+        let logical_cpus = std::thread::available_parallelism().ok().map(|n| n.get());
+        ui.add(egui::Label::new(RichText::new(format!(
+            "System profile  ·  RAM: {}  ·  Logical CPUs: {}",
+            total_mb.map(|m| format!("{:.1} GB", m as f64 / 1024.0)).unwrap_or_else(|| "unavailable".into()),
+            logical_cpus.map(|n| n.to_string()).unwrap_or_else(|| "unavailable".into())
+        )).font(sans(13.0)).color(FG)).wrap());
+        ui.add(egui::Label::new(RichText::new("Suggestions are filtered where a RAM requirement is known. Applied means the current setting matches its target.").font(sans(12.0)).color(DIM)).wrap());
+        ui.add_space(10.0);
+
+        let total_tweaks = optimize::TWEAKS.len();
+        let applied_total = optimize::TWEAKS
+            .iter()
+            .filter(|t| self.tweak_states.get(t.id).copied() == Some(optimize::TweakState::Applied))
+            .count();
+
+        // Top 3-column Swiss KPI strip: Live Memory | Active Power Plan | Tuning Coverage.
+        let col_w = w / 3.0;
+        let strip_h = 118.0;
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(w, strip_h), Sense::hover());
+        let p = ui.painter();
+        p.line_segment([strip.left_top(), strip.right_top()], Stroke::new(1.0, LINE));
+        p.line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, LINE));
+        for i in 1..3 {
+            let x = strip.left() + col_w * i as f32;
+            p.line_segment([egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom())], Stroke::new(1.0, LINE));
+        }
+
+        // Col 1: Live Memory
+        {
+            let r = egui::Rect::from_min_size(strip.min, Vec2::new(col_w, strip_h)).shrink2(Vec2::new(0.0, 12.0));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
+            c.set_width(col_w - 18.0);
+            if let Some(m) = &self.mem_info {
+                let bad = m.load_pct >= 88;
+                let col = if bad { SIGNAL } else { FG };
+                c.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}%", m.load_pct)).font(semibold(32.0)).color(col));
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("MEMORY").font(semibold(10.0)).color(DIM).extra_letter_spacing(1.2));
+                        ui.label(RichText::new(format!("{:.1} / {:.1} GB used", m.used_mb() as f32 / 1024.0, m.total_mb as f32 / 1024.0)).font(sans(12.0)).color(DIM));
+                    });
+                });
+                let (bar, _) = c.allocate_exact_size(Vec2::new((col_w - 26.0).max(100.0), 2.0), Sense::hover());
+                c.painter().rect_filled(bar, CornerRadius::ZERO, LINE);
+                c.painter().rect_filled(egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * (m.load_pct as f32 / 100.0).clamp(0.0, 1.0), 2.0)), CornerRadius::ZERO, col);
+                c.add_space(8.0);
+                c.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{:.1} GB free", m.avail_mb as f32 / 1024.0)).font(sans(11.5)).color(DIM));
+                    ui.add_space(10.0);
+                    if !busy && text_button(ui, "Trim RAM cache…").on_hover_text("Manual only — empties idle working sets & purges standby list (admin).").clicked() {
+                        want = Some(Pending {
+                            id: "opt-trim-ram".into(),
+                            name: "Trim RAM cache".into(),
+                            kind: "MAINT",
+                            plan: fix::Plan {
+                                summary: "Empties idle process working sets and purges the NTFS standby list (admin). Best on 4–8 GB PCs under heavy RAM pressure; on 16+ GB PCs Windows refills cached pages from disk afterwards.".into(),
+                                action: fix::Action::Script { script: optimize::trim_memory_script(), admin: true },
+                            },
+                            wait_minutes: 5,
+                            after: After::RefreshOptimize,
+                            ask_restore_point: false,
+                        });
+                    }
+                });
+            } else {
+                c.label(RichText::new("Memory unavailable").color(DIM));
+            }
+        }
+
+        // Col 2: Power Plan
+        {
+            let r = egui::Rect::from_min_size(strip.min + Vec2::new(col_w + 18.0, 0.0), Vec2::new(col_w - 18.0, strip_h)).shrink2(Vec2::new(0.0, 12.0));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
+            c.label(RichText::new("POWER PLAN").font(semibold(10.0)).color(DIM).extra_letter_spacing(1.2));
+            c.add_space(4.0);
+            let ps_name = self.power_scheme.clone().unwrap_or_else(|| "Unknown".into());
+            let is_high = ps_name.to_lowercase().contains("high") || ps_name.to_lowercase().contains("ultimate");
+            c.add(egui::Label::new(RichText::new(&ps_name).font(semibold(22.0)).color(FG)).truncate());
+            c.add_space(2.0);
+            c.label(RichText::new(if is_high { "Higher clocks & fan/battery use" } else { "Standard adaptive CPU scaling" }).font(sans(12.0)).color(DIM));
+            c.add_space(10.0);
+            let toggle_label = if is_high { "Switch to Balanced…" } else { "Switch to High Perf…" };
+            if !busy && text_button(ui, toggle_label).clicked() {
+                if let Some(t) = optimize::TWEAKS.iter().find(|t| t.id == "power-high-perf") {
+                    want = Some(Pending {
+                        id: "opt-power-toggle".into(),
+                        name: if is_high { "Switch power plan to Balanced".into() } else { "Switch power plan to High Performance".into() },
+                        kind: "MAINT",
+                        plan: optimize::tweak_plan(t, !is_high),
+                        wait_minutes: 2,
+                        after: After::RefreshOptimize,
+                        ask_restore_point: false,
+                    });
+                }
+            }
+        }
+
+        // Col 3: Tuning Coverage
+        {
+            let r = egui::Rect::from_min_size(strip.min + Vec2::new(col_w * 2.0 + 18.0, 0.0), Vec2::new(col_w - 18.0, strip_h)).shrink2(Vec2::new(0.0, 12.0));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
+            c.horizontal(|ui| {
+                ui.label(RichText::new(format!("{applied_total}")).font(semibold(32.0)).color(FG));
+                ui.label(RichText::new(format!("/ {total_tweaks}")).font(sans(16.0)).color(DIM));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("APPLIED").font(semibold(10.0)).color(DIM).extra_letter_spacing(1.2));
+                    ui.label(RichText::new("settings match target values").font(sans(12.0)).color(DIM));
+                });
+            });
+            let (bar, _) = c.allocate_exact_size(Vec2::new((col_w - 28.0).max(100.0), 2.0), Sense::hover());
+            c.painter().rect_filled(bar, CornerRadius::ZERO, LINE);
+            let frac = if total_tweaks > 0 { applied_total as f32 / total_tweaks as f32 } else { 0.0 };
+            c.painter().rect_filled(egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, 2.0)), CornerRadius::ZERO, FG);
+            c.add_space(8.0);
+            if !busy && text_button(ui, "Restore Windows defaults…").clicked() {
+                want = Some(Pending {
+                    id: "opt-restore-all".into(),
+                    name: "Restore Windows defaults".into(),
+                    kind: "MAINT",
+                    plan: optimize::restore_all_plan(),
+                    wait_minutes: 10,
+                    after: After::RefreshOptimize,
+                    ask_restore_point: true,
+                });
+            }
+        }
+
+        // Compact single-row profile bar + filter + refresh.
+        ui.add_space(16.0);
+        ui.add(egui::Label::new(RichText::new("Applied counts matching settings. It does not measure performance gains.").font(sans(12.0)).color(DIM)).wrap());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (profile, primary) in [(optimize::Profile::Potato, true), (optimize::Profile::Gaming, false), (optimize::Profile::Privacy, false)] {
+                let count = optimize::TWEAKS.iter().filter(|t| t.profiles.contains(&profile) && optimize::suitable_for_memory(t, total_mb)).count();
+                let label = format!("{}  ({})", profile.name(), count);
+                if ui.add_enabled(!busy, flat_button(&label, primary)).on_hover_text(profile.description()).clicked() {
+                    want = Some(Pending {
+                        id: format!("profile-{}", profile.name().to_lowercase().replace(' ', "-")),
+                        name: format!("Apply {} profile", profile.name()),
+                        kind: "MAINT",
+                        plan: optimize::profile_plan(profile, total_mb),
+                        wait_minutes: 10,
+                        after: After::RefreshOptimize,
+                        ask_restore_point: true,
+                    });
+                }
+                ui.add_space(4.0);
+            }
+            if ui.add_enabled(!busy, flat_button("Restore point…", false)).on_hover_text("Create a Windows System Restore Point now.").clicked() {
+                let desc = format!("argus manual {}", chrono::Local::now().format("%d %b %H:%M"));
+                want = Some(Pending {
+                    id: "opt-restore-point".into(),
+                    name: "Create System Restore Point".into(),
+                    kind: "MAINT",
+                    plan: fix::Plan {
+                        summary: "Enables System Restore if needed and creates a restore point via Checkpoint-Computer (admin). Note: Windows throttles restore points to once per 24 h by default.".into(),
+                        action: fix::Action::Script { script: optimize::create_restore_point_script(&desc), admin: true },
+                    },
+                    wait_minutes: 5,
+                    after: After::RefreshOptimize,
+                    ask_restore_point: false,
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, icon::REFRESH, "Re-read system state").clicked() {
+                    self.refresh_optimize();
+                }
+                ui.add_space(8.0);
+                filter_box(ui, &mut self.opt_search, "Filter tweaks…");
+            });
+        });
+
+        // Collapsible live Top Memory Processes drawer (native Win32).
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let arrow = if self.show_top_procs { icon::DOWN } else { icon::RIGHT };
+            let r = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                glyph(ui, arrow, 10.0, DIM);
+                group_heading(ui, "Top memory processes");
+            });
+            if r.response.interact(Sense::click()).clicked() {
+                self.show_top_procs = !self.show_top_procs;
+                if self.show_top_procs {
+                    self.top_procs = optimize::top_memory_processes(8);
+                }
+            }
+            if self.show_top_procs {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("live · grouped by app").font(sans(11.5)).color(FAINT));
+                });
+            }
+        });
+        hline(ui);
+        if self.show_top_procs {
+            if self.top_procs.is_empty() {
+                self.top_procs = optimize::top_memory_processes(8);
+            }
+            for proc in self.top_procs.clone() {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+                let hovered = ui.rect_contains_pointer(rect);
+                if hovered {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                }
+                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                fixed(&mut row, (w - 220.0).max(160.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&proc.name).font(sans(12.5)).color(FG)).truncate());
+                });
+                fixed(&mut row, 90.0, |ui| {
+                    ui.label(RichText::new(format!("{} MB", proc.working_set_mb)).font(sans(12.0)).color(if proc.working_set_mb >= 1000 { SIGNAL } else { DIM }));
+                });
+                row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if proc.can_end && (hovered || proc.working_set_mb >= 1000) {
+                        if text_button(ui, "End task…").clicked() {
+                            let base = proc.name.strip_suffix(".exe").unwrap_or(&proc.name);
+                            let safe = base.replace('\'', "''");
+                            want = Some(Pending {
+                                id: format!("kill-{}", proc.pid),
+                                name: format!("End {}", proc.name),
+                                kind: "MAINT",
+                                plan: fix::Plan {
+                                    summary: format!("Stops all running instances of {} ({} MB working set). Unsaved work in that app may be lost.", proc.name, proc.working_set_mb),
+                                    action: fix::Action::Script {
+                                        script: format!("Stop-Process -Name '{safe}' -Force -ErrorAction Stop; Write-Output 'Stopped {}.'", proc.name),
+                                        admin: false,
+                                    },
+                                },
+                                wait_minutes: 1,
+                                after: After::RefreshOptimize,
+                                ask_restore_point: false,
+                            });
+                        }
+                    } else if !proc.can_end {
+                        ui.label(RichText::new("system").font(sans(11.0)).color(FAINT));
+                    }
+                });
+            }
+        }
+
+        let q = self.opt_search.to_lowercase();
+        for cat in optimize::Category::ALL {
+            let items: Vec<&optimize::Tweak> = optimize::TWEAKS
+                .iter()
+                .filter(|t| t.category == *cat)
+                .filter(|t| optimize::suitable_for_memory(t, total_mb))
+                .filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q) || t.detail.to_lowercase().contains(&q) || t.impact.to_lowercase().contains(&q))
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let cat_applied = items.iter().filter(|t| self.tweak_states.get(t.id).copied() == Some(optimize::TweakState::Applied)).count();
+            let collapsed = q.is_empty() && self.collapsed_opt_cats.contains(cat.title());
+            ui.add_space(16.0);
+            let (hdr, hdr_resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+            if hdr_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let mut hrow = ui.new_child(UiBuilder::new().max_rect(hdr).layout(Layout::left_to_right(Align::Center)));
+            glyph(&mut hrow, if collapsed { icon::RIGHT } else { icon::DOWN }, 10.0, if hdr_resp.hovered() { FG } else { DIM });
+            hrow.add_space(4.0);
+            group_heading(&mut hrow, cat.title());
+            hrow.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{cat_applied} / {} applied", items.len())).font(sans(12.0)).color(DIM));
+            });
+            hline(ui);
+            if hdr_resp.clicked() && q.is_empty() {
+                if collapsed {
+                    self.collapsed_opt_cats.remove(cat.title());
+                } else {
+                    self.collapsed_opt_cats.insert(cat.title());
+                }
+            }
+            if collapsed {
+                continue;
+            }
+
+            for t in items {
+                let st = self.tweak_states.get(t.id).copied().unwrap_or(optimize::TweakState::Unknown);
+                let (dot_fill, status_txt, status_col) = match st {
+                    optimize::TweakState::Applied => (Some(FG), "applied", FG),
+                    optimize::TweakState::Partial => (Some(SIGNAL), "partial", SIGNAL),
+                    optimize::TweakState::Default => (None, "default", DIM),
+                    optimize::TweakState::Unknown => (None, "—", FAINT),
+                };
+                let watched = cfg_snap.as_ref().is_some_and(|c| optimize::is_watched(t, c));
+                ui.add_space(6.0);
+                let resp = ui.horizontal(|ui| {
+                    let left_w = (w - 255.0).max(240.0);
+                    ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(left_w);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                            match dot_fill {
+                                Some(f) => {
+                                    ui.painter().rect_filled(dot, CornerRadius::same(1), f);
+                                }
+                                None => {
+                                    ui.painter().rect_stroke(dot, CornerRadius::same(1), Stroke::new(1.0, FAINT), egui::StrokeKind::Inside);
+                                }
+                            }
+                            ui.label(RichText::new(t.name).font(sans(13.5)).color(FG));
+                            pill_tag(ui, t.impact, if t.impact == "HIGH RAM" || t.impact == "LOW LATENCY" { FG.gamma_multiply(0.85) } else { DIM });
+                            if t.profiles.contains(&optimize::Profile::Potato) {
+                                pill_tag(ui, "POTATO", DIM);
+                            }
+                            if t.admin {
+                                pill_tag(ui, "ADMIN", FAINT);
+                            }
+                            if t.needs_restart {
+                                pill_tag(ui, "RESTART", FAINT);
+                            }
+                        });
+                        ui.add_space(1.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(13.0);
+                            let line = if t.caution.is_empty() {
+                                t.detail.to_string()
+                            } else {
+                                format!("{}  —  {}", t.detail, t.caution)
+                            };
+                            let col = if t.caution.is_empty() { DIM } else { SIGNAL.gamma_multiply(0.85) };
+                            ui.add(egui::Label::new(RichText::new(line).font(sans(12.0)).color(col)).truncate());
+                        });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if st == optimize::TweakState::Applied {
+                            if ui.add_enabled(!busy, flat_button("Revert…", false).width(74.0)).clicked() {
+                                want = Some(Pending {
+                                    id: format!("opt-revert-{}", t.id),
+                                    name: format!("Revert: {}", t.name),
+                                    kind: "MAINT",
+                                    plan: optimize::tweak_plan(t, false),
+                                    wait_minutes: 5,
+                                    after: After::RefreshOptimize,
+                                    ask_restore_point: t.drastic,
+                                });
+                            }
+                        } else if ui.add_enabled(!busy, flat_button("Apply…", false).width(74.0)).clicked() {
+                            want = Some(Pending {
+                                id: format!("opt-apply-{}", t.id),
+                                name: format!("Apply: {}", t.name),
+                                kind: "MAINT",
+                                plan: optimize::tweak_plan(t, true),
+                                wait_minutes: 5,
+                                after: After::RefreshOptimize,
+                                ask_restore_point: t.drastic,
+                            });
+                        }
+                        ui.add_space(10.0);
+                        if !t.watch_toml.is_empty() {
+                            if watched {
+                                ui.label(RichText::new("watching").font(sans(11.5)).color(FAINT));
+                            } else if text_button(ui, "Watch").on_hover_text("Add this setting to checks.toml so argus alerts you if Windows reverts it.").clicked() {
+                                match optimize::watch_tweak(t) {
+                                    Ok(true) => {
+                                        self.cfg = config::load();
+                                        self.message = Some(format!("Now watching '{}' in Checks.", t.name));
+                                    }
+                                    Ok(false) => {
+                                        self.message = Some(format!("Already watching '{}'.", t.name));
+                                    }
+                                    Err(e) => {
+                                        self.message = Some(format!("Couldn't add watch check: {e}"));
+                                    }
+                                }
+                            }
+                            ui.add_space(10.0);
+                        }
+                        ui.label(RichText::new(status_txt).font(sans(11.5)).color(status_col));
+                    });
+                });
+                let tip = if t.caution.is_empty() { t.detail.to_string() } else { format!("{}\n\nNote: {}", t.detail, t.caution) };
+                resp.response.on_hover_text(tip);
+                ui.add_space(6.0);
+                hline(ui);
+            }
+        }
+
+        if want.is_some() {
+            self.pending = want;
+        }
+    }
+
     fn cleanup_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.leftovers.is_none() {
@@ -1037,6 +1685,7 @@ impl App {
             plan: fix::Plan { summary: String::new(), action: fix::Action::Script { script, admin } },
             wait_minutes: wait,
             after: After::RefreshMaint,
+            ask_restore_point: false,
         };
         let mut ignore: Option<std::path::PathBuf> = None;
         ui.horizontal(|ui| {
@@ -1475,6 +2124,7 @@ impl App {
                             },
                             wait_minutes: 5,
                             after: After::RefreshMaint,
+                            ask_restore_point: false,
                         });
                     }
                 }
@@ -1591,16 +2241,53 @@ impl App {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(p) = &self.pending else { return };
+        let Some(p) = &self.pending else {
+            self.rp_checked_for = None;
+            self.rp_status = None;
+            self.rp_job = None;
+            return;
+        };
+        if p.ask_restore_point && self.rp_checked_for.as_deref() != Some(p.id.as_str()) {
+            self.rp_checked_for = Some(p.id.clone());
+            self.rp_status = None;
+            self.rp_job = Some(spawn_job(ctx, optimize::latest_restore_point));
+        }
+
         let mut close = false;
-        let mut run = false;
-        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(2)).inner_margin(Margin::same(26));
+        let mut run_mode: Option<bool> = None; // Some(true) = create restore point first, Some(false) = run as-is
+        let rp_status_snap = self.rp_status.clone();
+        let rp_checking = self.rp_job.is_some();
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(26));
         egui::Modal::new(egui::Id::unique("fix-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
-            ui.set_width(620.0);
+            ui.set_width(640.0);
             ui.label(RichText::new(&p.name).font(semibold(16.0)).color(FG));
             ui.add_space(4.0);
             if !p.plan.summary.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&p.plan.summary).color(DIM)).wrap());
+            }
+
+            if p.ask_restore_point {
+                ui.add_space(12.0);
+                egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(3)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.label(RichText::new("SYSTEM RESTORE POINT").font(semibold(10.0)).color(DIM).extra_letter_spacing(1.2));
+                    ui.add_space(4.0);
+                    match (&rp_status_snap, rp_checking) {
+                        (_, true) | (None, _) => {
+                            ui.label(RichText::new("Checking existing Windows restore points…").font(sans(12.5)).color(DIM));
+                        }
+                        (Some(Ok(Some(rp))), false) => {
+                            let age = rp.age_days.map(|d| if d == 0 { "today".into() } else if d == 1 { "yesterday".into() } else { format!("{d} days ago") }).unwrap_or_default();
+                            ui.label(RichText::new(format!("Latest: \"{}\" — {} ({age})", rp.description, rp.created)).font(sans(12.5)).color(FG));
+                            ui.label(RichText::new("You can use it or create a fresh restore point before applying these changes.").font(sans(12.0)).color(DIM));
+                        }
+                        (Some(Ok(None)), false) => {
+                            ui.label(RichText::new("No System Restore Point found. Creating one first is strongly recommended.").font(sans(12.5)).color(SIGNAL));
+                        }
+                        (Some(Err(e)), false) => {
+                            ui.add(egui::Label::new(RichText::new(format!("Couldn't check existing restore points ({}). You can still create one when the admin prompt opens.", e.lines().next().unwrap_or("needs admin"))).font(sans(12.0)).color(DIM)).wrap());
+                        }
+                    }
+                });
             }
 
             ui.add_space(14.0);
@@ -1609,10 +2296,10 @@ impl App {
                     ui.label(RichText::new(format!("Opens {target}. You make the change.")).color(FG));
                 }
                 fix::Action::Script { script, admin } => {
-                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).font(sans(13.0)).color(FG));
+                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask). Live output streams in the next dialog." } else { "Runs as you. Live output streams in the next dialog." }).font(sans(12.5)).color(FG));
                     ui.add_space(8.0);
                     egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12)).show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             let mut text = script.clone();
                             ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
                         });
@@ -1620,10 +2307,31 @@ impl App {
                 }
             }
             ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if matches!(p.plan.action, fix::Action::Open { .. }) { "Open" } else { "Run" };
-                if ui.add(flat_button(label, true)).clicked() {
-                    run = true;
+            ui.horizontal_wrapped(|ui| {
+                if p.ask_restore_point && matches!(p.plan.action, fix::Action::Script { .. }) {
+                    let has_recent = matches!(&rp_status_snap, Some(Ok(Some(rp))) if rp.age_days.is_some_and(|d| d <= 7));
+                    if has_recent {
+                        if ui.add(flat_button("Use existing & run", true)).clicked() {
+                            run_mode = Some(false);
+                        }
+                        ui.add_space(8.0);
+                        if ui.add(flat_button("Create new & run", false)).clicked() {
+                            run_mode = Some(true);
+                        }
+                    } else {
+                        if ui.add(flat_button("Create restore point & run", true)).clicked() {
+                            run_mode = Some(true);
+                        }
+                        ui.add_space(8.0);
+                        if ui.add(flat_button("Run without restore point", false)).clicked() {
+                            run_mode = Some(false);
+                        }
+                    }
+                } else {
+                    let label = if matches!(p.plan.action, fix::Action::Open { .. }) { "Open" } else { "Run" };
+                    if ui.add(flat_button(label, true)).clicked() {
+                        run_mode = Some(false);
+                    }
                 }
                 ui.add_space(8.0);
                 if ui.add(flat_button("Cancel", false)).clicked() {
@@ -1631,14 +2339,68 @@ impl App {
                 }
             });
         });
-        if run {
-            let p = self.pending.take().unwrap();
-            let (id, name, after) = (p.id.clone(), p.name.clone(), p.after);
-            let rx = spawn_job(ctx, move || fix::run(&p.id, &p.name, p.kind, &p.plan, p.wait_minutes));
-            self.message = Some(format!("Running: {name}…"));
-            self.actions.push(Running { id, name, after, rx });
+        if let Some(with_rp) = run_mode {
+            let mut p = self.pending.take().unwrap();
+            self.rp_checked_for = None;
+            self.rp_status = None;
+            self.rp_job = None;
+            if with_rp {
+                let desc = format!("argus before {}", p.name);
+                p.plan = optimize::prepend_restore_point(&p.plan, &desc);
+            }
+            self.start_streaming(ctx, p);
         } else if close {
             self.pending = None;
+            self.rp_checked_for = None;
+            self.rp_status = None;
+            self.rp_job = None;
+        }
+    }
+
+    fn console_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.console else { return };
+        let mut close = false;
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(22));
+        egui::Modal::new(egui::Id::unique("console-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(180)).show(ctx, |ui| {
+            ui.set_width(660.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&c.title).font(semibold(15.5)).color(FG));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (label, col) = match &c.done {
+                        None => ("running…", FG),
+                        Some(Ok(())) => ("succeeded", FG),
+                        Some(Err(_)) => ("failed", SIGNAL),
+                    };
+                    ui.label(RichText::new(label).font(sans(12.0)).color(col));
+                });
+            });
+            ui.add_space(10.0);
+            egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(280.0).stick_to_bottom(true).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if c.lines.is_empty() {
+                        ui.label(RichText::new("Waiting for output (accept the Windows admin prompt if shown)…").monospace().size(12.0).color(DIM));
+                    } else {
+                        for line in &c.lines {
+                            let col = if line.starts_with("ERROR:") { SIGNAL } else if line.starts_with(">>>") || line.starts_with('[') { FG } else { DIM };
+                            ui.add(egui::Label::new(RichText::new(line).monospace().size(12.0).color(col)).wrap());
+                        }
+                    }
+                });
+            });
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button(if c.done.is_some() { "Close" } else { "Run in background" }, c.done.is_some())).clicked() {
+                    close = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Copy output", false)).clicked() {
+                    ui.ctx().copy_text(c.lines.join("\n"));
+                }
+            });
+        });
+        if close {
+            self.console = None;
         }
     }
 }
@@ -1661,9 +2423,17 @@ impl eframe::App for App {
                 let r = ui.max_rect();
                 ui.painter().line_segment([egui::pos2(r.right() + 8.0, r.top() - 18.0), egui::pos2(r.right() + 8.0, r.bottom() + 18.0)], Stroke::new(1.0, LINE));
             });
+        self.activity_drawer(ui);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
             // Consistent page header + bottom hairline rule across every tab.
-            ui.label(RichText::new(self.page_title()).font(semibold(28.0)).color(FG));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.page_title()).font(semibold(28.0)).color(FG));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(flat_button("Session activity", false)).clicked() {
+                        self.activity_open = !self.activity_open;
+                    }
+                });
+            });
             if let Some(sub) = self.page_subtitle() {
                 ui.add_space(2.0);
                 ui.label(RichText::new(sub).font(sans(12.5)).color(DIM));
@@ -1702,6 +2472,7 @@ impl eframe::App for App {
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
                             Tab::Maintenance => self.maintenance_page(ui),
+                            Tab::Optimize => self.optimize_page(ui),
                             Tab::Cleanup => self.cleanup_page(ui),
                             _ => self.settings_page(ui),
                         }
@@ -1711,6 +2482,7 @@ impl eframe::App for App {
         });
         self.confirm_dialog(&ctx);
         self.preset_confirm_dialog(&ctx);
+        self.console_dialog(&ctx);
     }
 }
 
@@ -1886,6 +2658,14 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
         "usb" => ("USB", false),
         _ => ("Other", false),
     }
+}
+
+fn pill_tag(ui: &mut egui::Ui, label: &str, color: Color32) {
+    let font = semibold(9.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(8.0, 4.0), Sense::hover());
+    ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
 }
 
 fn section_heading(ui: &mut egui::Ui, title: &str) {
@@ -2243,6 +3023,7 @@ pub fn run(tab: Option<&str>) {
     let tab = match tab {
         Some("findings") => Tab::Findings,
         Some("maintenance") => Tab::Maintenance,
+        Some("optimize") => Tab::Optimize,
         Some("cleanup") => Tab::Cleanup,
         Some("log") => Tab::Log,
         Some("settings") => Tab::Settings,

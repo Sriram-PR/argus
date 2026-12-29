@@ -143,38 +143,78 @@ pub fn combine(fixes: &[(String, Plan)]) -> Option<Plan> {
     Some(Plan { summary: format!("Runs {} fixes in one go: {names}.", scripts.len()), action: Action::Script { script, admin: scripts.iter().any(|s| s.2) } })
 }
 
-pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> Result<String, String> {
+fn wrap_ps_streaming(kind: &str, name: &str, script: &str, stream: &std::path::Path, out: &std::path::Path) -> Vec<u8> {
+    let body = format!(
+        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\nfunction _Emit($line) {{ Add-Content -Path $stream -Value $line -Encoding utf8 }}\n\"\" | Out-File -FilePath $stream -Encoding utf8\ntry {{\n    _Emit \">>> Starting: {safe_name}\"\n    & {{\n{script}\n    }} 2>&1 | ForEach-Object {{\n        $t = \"$_\".TrimEnd()\n        if ($t) {{ _Emit $t }}\n    }}\n    _Emit \">>> Done.\"\n    \"OK\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    $msg = $_.Exception.Message\n    _Emit \"ERROR: $msg\"\n    \"FAILED: $msg\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
+        now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        stream = q(&stream.display().to_string()),
+        out = q(&out.display().to_string()),
+        safe_name = name.replace('"', "'"),
+    );
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(body.as_bytes());
+    bytes
+}
+
+pub fn run_streaming(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32, mut on_line: impl FnMut(String)) -> Result<String, String> {
     match &plan.action {
         Action::Open { target } => {
             std::process::Command::new("explorer.exe").arg(target).spawn().map_err(|e| e.to_string())?;
+            let msg = format!("Opened {target}");
+            on_line(msg.clone());
             state::log(kind, format!("{name}: opened {target}"));
-            Ok(format!("Opened {target}"))
+            Ok(msg)
         }
         Action::Script { script, admin } => {
             let dir = config::fixes_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let file_id = file_id(id);
-            let ps1 = dir.join(format!("{file_id}-{stamp}.ps1"));
-            let out = dir.join(format!("{file_id}-{stamp}.log"));
-            let body = format!(
-                "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$out = {out}\ntry {{\n    $result = & {{\n{script}\n    }} 2>&1 | Out-String\n    \"OK`n$result\" | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
-                now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
-                out = q(&out.display().to_string()),
-            );
-            // UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII text correctly.
-            let mut bytes = vec![0xEF, 0xBB, 0xBF];
-            bytes.extend_from_slice(body.as_bytes());
-            std::fs::write(&ps1, bytes).map_err(|e| e.to_string())?;
-            let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
+            let fid = file_id(id);
+            let ps1 = dir.join(format!("{fid}-{stamp}.ps1"));
+            let stream = dir.join(format!("{fid}-{stamp}.stream.log"));
+            let out = dir.join(format!("{fid}-{stamp}.log"));
+            std::fs::write(&ps1, wrap_ps_streaming(kind, name, script, &stream, &out)).map_err(|e| e.to_string())?;
+
+            let drain = |sent: &mut usize, cb: &mut dyn FnMut(String)| {
+                if let Ok(bytes) = std::fs::read(&stream) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let text = text.trim_start_matches('\u{feff}');
+                    let lines: Vec<&str> = text.lines().collect();
+                    while *sent < lines.len() {
+                        let line = lines[*sent].trim_end();
+                        if !line.is_empty() {
+                            cb(line.to_string());
+                        }
+                        *sent += 1;
+                    }
+                }
+            };
+
+            let mut sent = 0usize;
             if *admin {
-                run_elevated("powershell.exe", &args, wait_minutes)?;
+                let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
+                run_elevated_poll("powershell.exe", &args, wait_minutes, || drain(&mut sent, &mut on_line))?;
             } else {
-                crate::checks::powershell()
+                let mut child = crate::checks::powershell()
                     .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()])
-                    .status()
+                    .spawn()
                     .map_err(|e| e.to_string())?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_minutes as u64 * 60);
+                loop {
+                    drain(&mut sent, &mut on_line);
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if std::time::Instant::now() >= deadline => {
+                            let _ = child.kill();
+                            return Err("FAILED: script timed out".into());
+                        }
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
             }
+            drain(&mut sent, &mut on_line);
+            let _ = std::fs::remove_file(&stream);
             let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
             let first = text.lines().next().unwrap_or("").to_string();
             state::log(kind, format!("{name}: {first} (fixes\\{})", ps1.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
@@ -183,8 +223,8 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32) -> 
     }
 }
 
-fn run_elevated(file: &str, params: &str, wait_minutes: u32) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
+fn run_elevated_poll(file: &str, params: &str, wait_minutes: u32, mut tick: impl FnMut()) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -203,7 +243,13 @@ fn run_elevated(file: &str, params: &str, wait_minutes: u32) -> Result<(), Strin
             return Err("The admin prompt was declined or could not be shown. Nothing was changed.".into());
         }
         if !info.hProcess.is_null() {
-            WaitForSingleObject(info.hProcess, wait_minutes * 60_000);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_minutes as u64 * 60);
+            loop {
+                tick();
+                if WaitForSingleObject(info.hProcess, 200) == WAIT_OBJECT_0 || std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
             CloseHandle(info.hProcess);
         }
     }
