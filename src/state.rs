@@ -20,6 +20,13 @@ pub struct CheckResult {
     pub since: DateTime<Local>,
 }
 
+/// One finished check run, kept for the Overview timeline.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Run {
+    pub time: DateTime<Local>,
+    pub problems: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Finding {
     pub time: DateTime<Local>,
@@ -86,6 +93,7 @@ pub struct AppState {
     pub update_notified: Option<String>,
     pub last_daily_log: Option<NaiveDate>,
     pub runs_since_heartbeat: u32,
+    pub runs: Vec<Run>,
 }
 
 impl AppState {

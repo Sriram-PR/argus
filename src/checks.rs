@@ -629,6 +629,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         }
         st.last_run = Some(started);
         st.runs_since_heartbeat += 1;
+        let (ch, cc, _) = st.counts();
+        st.runs.push(state::Run { time: started, problems: (ch + cc) as u32 });
+        st.runs.retain(|r| started - r.time <= chrono::Duration::days(7));
 
         state::log_lines("CHANGED", &log_changed);
         state::log_lines("NEW", &findings);
