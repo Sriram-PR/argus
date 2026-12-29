@@ -31,7 +31,7 @@ Tabs are in the sidebar on the left, with the count of new findings beside **fin
 The window opens here.
 
 - **Status:** *All clear.* or how many problems there are, with when argus last checked and when it checks next.
-- **Check grid:** one square per check, a row per group. White is fine, red changed back or couldn't run, an outline muted. Hover a square for its name; click it to open Checks filtered to it.
+- **Check grid:** one square per check, a row per group, with a key underneath: white is fine, red needs attention (changed back or couldn't run), an outline is muted. Hover a square for its name; click it to open Checks filtered to it.
 - **Check runs:** each check run of the last 7 days as a tick, taller and red where problems were found. Hover a tick for its time and result. The history starts with the first check after updating to this version.
 - **Figures:** new findings, days the Windows Update pause has left, time since Defender's last full scan, and hardware errors in the last 30 days. Click one to go to its tab.
 - **Keep awake** and **Leftover folders** below, each opening its tab.

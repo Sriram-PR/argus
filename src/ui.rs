@@ -589,6 +589,8 @@ impl App {
             }
         }
         let (cell, gap, label_w) = (14.0, 5.0, 130.0);
+        ui.label(RichText::new("Every check, one square each").font(sans(13.0)).color(DIM));
+        ui.add_space(8.0);
         for g in groups {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -619,14 +621,32 @@ impl App {
                         p.rect_stroke(rect.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, FG), egui::StrokeKind::Outside);
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    let detail = r.map(|r| r.detail.as_str()).filter(|d| !d.is_empty() && *d != "as expected").map(|d| format!("\n{d}")).unwrap_or_default();
-                    if resp.on_hover_text(format!("{}: {status}{detail}", c.name)).clicked() {
+                    let detail = r.filter(|r| r.status != Status::Ok).map(|r| format!("\n{}", r.detail)).unwrap_or_default();
+                    if resp.on_hover_text(format!("{}\n{status}{detail}", c.name)).clicked() {
                         clicked = Some(c.name.clone());
                     }
                 }
             });
             ui.add_space(3.0);
         }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + gap);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (fill, text) in [(Some(FG.gamma_multiply(0.8)), "fine"), (Some(SIGNAL), "needs attention"), (None, "muted")] {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                match fill {
+                    Some(f) => {
+                        ui.painter().rect_filled(rect, CornerRadius::same(1), f);
+                    }
+                    None => {
+                        ui.painter().rect_stroke(rect.shrink(0.5), CornerRadius::same(1), Stroke::new(1.0, FAINT), egui::StrokeKind::Inside);
+                    }
+                }
+                ui.label(RichText::new(text).font(sans(12.0)).color(DIM));
+                ui.add_space(10.0);
+            }
+        });
         clicked
     }
 
@@ -1526,9 +1546,7 @@ impl eframe::App for App {
             ui.add_space(22.0);
             if let Some(msg) = self.message.clone() {
                 let bad = msg.contains("failed") || msg.contains("Couldn't");
-                egui::Frame::new().fill(HOVER).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
-                    let r = ui.max_rect();
-                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min - Vec2::new(14.0, 6.0), Vec2::new(2.0, r.height() + 12.0)), CornerRadius::ZERO, if bad { SIGNAL } else { ACCENT });
+                let banner = egui::Frame::new().fill(HOVER).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.add(egui::Label::new(RichText::new(msg).font(sans(12.5)).color(FG)).wrap());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1538,6 +1556,9 @@ impl eframe::App for App {
                         });
                     });
                 });
+                // Drawn after the frame so it spans the banner, not the rest of the page.
+                let r = banner.response.rect;
+                ui.painter().rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(2.0, r.height())), CornerRadius::ZERO, if bad { SIGNAL } else { FG });
                 ui.add_space(14.0);
             }
             if let Err(e) = &self.cfg {
