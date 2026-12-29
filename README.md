@@ -2,7 +2,9 @@
 
 A small Windows tray app that notices when Windows quietly undoes your settings or brings back apps you removed. Named after Argus, the hundred-eyed watchman of Greek myth.
 
-![argus overview](docs/images/overview.png)
+<img width="1049" height="847" alt="image" src="https://github.com/user-attachments/assets/3149f7dc-1808-49df-8b34-ec124cbd1a02" />
+
+<img width="1042" height="842" alt="image" src="https://github.com/user-attachments/assets/7325a3d7-e52d-4377-9b72-83b84c18de44" />
 
 Windows switches things back without telling you: a startup entry here, a reinstalled app there, an update policy reset. argus checks the settings you care about on a schedule and tells you, in one line, when something changes.
 
