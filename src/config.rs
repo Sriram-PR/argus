@@ -2,12 +2,39 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const DEFAULT_CHECKS: &str = include_str!("../checks.default.toml");
+pub const CUSTOM_PRESET_1: &str = include_str!("../presets/custom-1.toml");
+
+pub struct Preset {
+    pub id: &'static str,
+    pub category: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub toml: &'static str,
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "default",
+        category: "Built-in",
+        name: "Common (Default)",
+        description: "Safe checks for any Windows PC: free disk space, suggested apps, ad tracking, update peer sharing and Game Bar recording.",
+        toml: DEFAULT_CHECKS,
+    },
+    Preset {
+        id: "custom-1",
+        category: "Custom",
+        name: "Custom Preset 1",
+        description: "Original author profile (OneDrive removed, update policies, Samsung Magician, FxSound, dual-boot Linux).",
+        toml: CUSTOM_PRESET_1,
+    },
+];
 
 pub fn data_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
     home.join("Tools").join("argus")
 }
 pub fn checks_file() -> PathBuf { data_dir().join("checks.toml") }
+pub fn checks_backup_file() -> PathBuf { data_dir().join("checks.toml.bak") }
 pub fn log_file() -> PathBuf { data_dir().join("argus.log") }
 pub fn state_file() -> PathBuf { data_dir().join("app-state.json") }
 pub fn fixes_dir() -> PathBuf { data_dir().join("fixes") }
@@ -103,6 +130,18 @@ impl Kind {
     }
 }
 
+pub fn apply_preset(id: &str) -> Result<Config, String> {
+    let preset = PRESETS.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown preset '{id}'"))?;
+    let cfg = parse(preset.toml)?;
+    let path = checks_file();
+    let _ = std::fs::create_dir_all(data_dir());
+    if path.exists() {
+        let _ = std::fs::copy(&path, checks_backup_file());
+    }
+    std::fs::write(&path, preset.toml).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(cfg)
+}
+
 pub fn load() -> Result<Config, String> {
     let path = checks_file();
     if !path.exists() {
@@ -130,14 +169,16 @@ mod tests {
 
     #[test]
     fn bundled_checks_load_with_valid_patterns() {
-        let cfg = parse(DEFAULT_CHECKS).unwrap();
-        assert!(!cfg.checks.is_empty());
-        for c in &cfg.checks {
-            if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {
-                regex::Regex::new(pattern).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        for p in PRESETS {
+            let cfg = parse(p.toml).unwrap_or_else(|e| panic!("preset {}: {e}", p.id));
+            assert!(!cfg.checks.is_empty(), "preset {} is empty", p.id);
+            for c in &cfg.checks {
+                if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {
+                    regex::Regex::new(pattern).unwrap_or_else(|e| panic!("{} / {}: {e}", p.id, c.id));
+                }
             }
+            regex::Regex::new(&cfg.watch.removed_store_apps).unwrap_or_else(|e| panic!("preset {} watch: {e}", p.id));
         }
-        regex::Regex::new(&cfg.watch.removed_store_apps).unwrap();
     }
 
     #[test]

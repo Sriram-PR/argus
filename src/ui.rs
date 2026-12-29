@@ -156,6 +156,7 @@ pub struct App {
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
     show_credits: bool,
+    pending_preset: Option<&'static config::Preset>,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
@@ -193,6 +194,7 @@ impl App {
             open_groups: Default::default(),
             show_all_drivers: false,
             show_credits: false,
+            pending_preset: None,
             update: None,
             update_job: None,
             show_font_license: false,
@@ -420,6 +422,12 @@ impl App {
                 ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::same(1), color);
                 ui.label(RichText::new(text).font(sans(12.0)).color(color));
             });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
+            });
         });
     }
 
@@ -432,6 +440,18 @@ impl App {
             Tab::Cleanup => "Cleanup",
             Tab::Log => "Log",
             Tab::Settings => "Settings",
+        }
+    }
+
+    fn page_subtitle(&self) -> Option<&'static str> {
+        match self.tab {
+            Tab::Overview => None,
+            Tab::Checks => Some("Settings argus watches on a schedule, with confirm-first fixes."),
+            Tab::Findings => Some("New apps, drivers, services, scheduled tasks and hardware errors."),
+            Tab::Maintenance => Some("Defender, Windows Update, hardware errors, gaming and drivers."),
+            Tab::Cleanup => Some("Folders left behind by removed apps, deleted to the Recycle Bin."),
+            Tab::Log => Some("Recent checks, findings, fixes and maintenance runs."),
+            Tab::Settings => Some("Timing, gaming, Keep awake, notifications, keyboard and updates."),
         }
     }
 
@@ -706,7 +726,7 @@ impl App {
                                         name: c.name.clone(),
                                         kind: "FIX",
                                         plan,
-                                                                    wait_minutes: 10,
+                                        wait_minutes: 10,
                                         after: After::Recheck,
                                     });
                                 }
@@ -770,6 +790,8 @@ impl App {
                 }
             } else {
                 group_heading(ui, g);
+                hline(ui);
+                ui.add_space(2.0);
             }
             for c in items {
                 let res = self.st.result(&c.id);
@@ -849,6 +871,8 @@ impl App {
                 }
             });
         });
+        hline(ui);
+        ui.add_space(6.0);
         match &self.info {
             None => {
                 ui.label(RichText::new("reading…").color(DIM));
@@ -890,7 +914,7 @@ impl App {
         });
         ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(DIM).size(12.5));
 
-        separator(ui);
+        ui.add_space(22.0);
         ui.horizontal(|ui| {
             group_heading(ui, "Windows Update");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -899,6 +923,8 @@ impl App {
                 }
             });
         });
+        hline(ui);
+        ui.add_space(6.0);
         let p = maint::pause();
         ui.vertical(|ui| {
             let paused = match (p.active(), p.end) {
@@ -913,16 +939,14 @@ impl App {
             kv(ui, "Installing", &maint::install_mode(), false);
         });
         if let Some(Ok(n)) = &self.hardware {
-            separator(ui);
-            group_heading(ui, "Hardware");
+            section_heading(ui, "Hardware");
             ui.vertical(|ui| {
                 kv(ui, "Hardware errors, last 30 days", &n.to_string(), false);
             });
             ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(DIM).size(12.5));
         }
 
-        separator(ui);
-        group_heading(ui, "Gaming");
+        section_heading(ui, "Gaming");
         for g in maint::gaming() {
             ui.horizontal(|ui| {
                 fixed(ui, LABEL_W, |ui| {
@@ -942,7 +966,7 @@ impl App {
         }
         ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
 
-        separator(ui);
+        ui.add_space(22.0);
         let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);
         ui.horizontal(|ui| {
             group_heading(ui, "Drivers (not from Microsoft)");
@@ -952,6 +976,8 @@ impl App {
                 }
             });
         });
+        hline(ui);
+        ui.add_space(4.0);
         match &self.drivers {
             Some(list) if list.is_empty() => {
                 ui.label(RichText::new("Can't read the driver list.").color(SIGNAL));
@@ -1015,10 +1041,10 @@ impl App {
         let mut ignore: Option<std::path::PathBuf> = None;
         ui.horizontal(|ui| {
             let summary = match &self.leftovers {
-                None => "Folders left behind by removed apps: ones that no installed program, driver, service or running app uses.".to_string(),
+                None => "Scanning top-level AppData, ProgramData, Program Files and dot-folders…".to_string(),
                 Some(list) if list.is_empty() => "Nothing left behind.".to_string(),
                 Some(list) => format!(
-                    "{} folders, {} in total. Check each before deleting: some belong to apps that are still installed.",
+                    "{} folders, {} total. Check each before deleting.",
                     list.len(),
                     leftovers::human_size(list.iter().map(|l| l.bytes).sum())
                 ),
@@ -1034,7 +1060,9 @@ impl App {
                 }
             });
         });
-        separator(ui);
+        ui.add_space(8.0);
+        hline(ui);
+        ui.add_space(6.0);
         match &self.leftovers {
             Some(list) if !list.is_empty() => {
                 let w = ui.available_width();
@@ -1147,22 +1175,28 @@ impl App {
     }
 
     fn findings_page(&mut self, ui: &mut egui::Ui) {
+        let active_count = self.st.findings.iter().filter(|f| !f.dismissed).count();
         ui.horizontal(|ui| {
-            fixed(ui, (ui.available_width() - 300.0).max(100.0), |ui| {
-                ui.add(egui::Label::new(RichText::new("New apps, drivers, services, scheduled tasks and hardware errors, and removed apps Windows brought back.").color(DIM)).truncate());
-            });
+            let summary = if active_count == 0 {
+                "No new findings.".to_string()
+            } else {
+                format!("{active_count} new finding{}.", if active_count == 1 { "" } else { "s" })
+            };
+            ui.label(RichText::new(summary).font(sans(13.0)).color(if active_count > 0 { FG } else { DIM }));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Dismiss all").clicked() {
                     let _ = state::update(|s| s.findings.iter_mut().for_each(|f| f.dismissed = true));
                     self.reload_state();
                 }
                 ui.add_space(16.0);
-                if text_button(ui, if self.show_dismissed { "hide dismissed" } else { "show dismissed" }).clicked() {
+                if text_button(ui, if self.show_dismissed { "Hide dismissed" } else { "Show dismissed" }).clicked() {
                     self.show_dismissed = !self.show_dismissed;
                 }
             });
         });
-        separator(ui);
+        ui.add_space(8.0);
+        hline(ui);
+        ui.add_space(10.0);
         let mut dismiss: Option<usize> = None;
         let mut any = false;
         let (time_w, action_w) = (110.0, 80.0);
@@ -1214,19 +1248,20 @@ impl App {
 
     fn log_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
-                let sel = self.log_filter == f;
-                let r = ui.add(egui::Label::new(RichText::new(label).font(sans(12.5)).color(if sel { ACCENT } else { DIM })).sense(Sense::click()));
-                if r.hovered() && !sel {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, sans(12.5), FG);
-                }
-                if r.clicked() {
-                    self.log_filter = f;
-                }
-                ui.add_space(8.0);
+            if let Some(f) = segmented(
+                ui,
+                &[
+                    ("Important", LogFilter::Important),
+                    ("All", LogFilter::All),
+                    ("Problems", LogFilter::Problems),
+                    ("New", LogFilter::New),
+                    ("Actions", LogFilter::Actions),
+                ],
+                Some(self.log_filter),
+            ) {
+                self.log_filter = f;
             }
-            ui.add_space(16.0);
+            ui.add_space(14.0);
             filter_box(ui, &mut self.log_search, "Filter log…");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, icon::DOC, "Open the log file").clicked() {
@@ -1234,7 +1269,9 @@ impl App {
                 }
             });
         });
-        separator(ui);
+        ui.add_space(8.0);
+        hline(ui);
+        ui.add_space(6.0);
         let search = self.log_search.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Log lines are "yyyy-MM-dd HH:mm  KIND       text", so the kind sits at a fixed column.
@@ -1282,7 +1319,9 @@ impl App {
         let mut changed = false;
         let now = chrono::Local::now();
 
-        settings_section(ui, "Checks");
+        group_heading(ui, "Checks");
+        ui.add_space(4.0);
+        hline(ui);
         setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
             if let Some(v) = segmented(ui, &[("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("6 h", 360)], Some(s.interval_minutes)) {
                 s.interval_minutes = v;
@@ -1313,6 +1352,25 @@ impl App {
             self.message = Some(match &self.cfg {
                 Ok(c) => format!("Loaded {} checks.", c.checks.len()),
                 Err(e) => e.clone(),
+            });
+        }
+        for category in ["Built-in", "Custom"] {
+            let presets: Vec<&'static config::Preset> = config::PRESETS.iter().filter(|p| p.category == category).collect();
+            if presets.is_empty() {
+                continue;
+            }
+            let title = if category == "Custom" { "Custom presets" } else { "Check presets" };
+            let desc = if category == "Custom" {
+                "Saved profiles you can switch to anytime. Your current checks.toml is backed up to checks.toml.bak."
+            } else {
+                "Safe starter checks for any Windows PC. Switching backs up your current checks.toml first."
+            };
+            setting_row(ui, title, desc, |ui| {
+                for preset in presets.iter().rev() {
+                    if ui.add(flat_button(preset.name, false)).on_hover_text(preset.description).clicked() {
+                        self.pending_preset = Some(preset);
+                    }
+                }
             });
         }
 
@@ -1430,15 +1488,18 @@ impl App {
             self.pending = want;
         }
 
-        separator(ui);
+        ui.add_space(26.0);
         ui.horizontal(|ui| {
             group_heading(ui, "Credits & licences");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, if self.show_credits { "hide" } else { "show" }).clicked() {
+                if text_button(ui, if self.show_credits { "Hide" } else { "Show" }).clicked() {
                     self.show_credits = !self.show_credits;
                 }
             });
         });
+        ui.add_space(4.0);
+        hline(ui);
+        ui.add_space(8.0);
         if !self.show_credits {
             ui.label(RichText::new("argus is under the Apache License 2.0. It uses the IBM Plex typeface and about 160 open-source Rust libraries.").color(DIM).size(12.5));
             return;
@@ -1475,6 +1536,58 @@ impl App {
             )
             .wrap(),
         );
+    }
+
+    fn preset_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(preset) = self.pending_preset else { return };
+        let mut close = false;
+        let mut apply = false;
+        let frame = egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(26));
+        egui::Modal::new(egui::Id::unique("preset-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new(format!("Apply {}?", preset.name)).font(semibold(16.0)).color(FG));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(preset.description).color(DIM)).wrap());
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "This replaces {} with the '{}' ({}) preset. Your current file will be saved to checks.toml.bak.",
+                        config::checks_file().display(),
+                        preset.name,
+                        preset.category
+                    ))
+                    .color(DIM)
+                    .size(12.5),
+                )
+                .wrap(),
+            );
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Apply preset", true)).clicked() {
+                    apply = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if apply {
+            match config::apply_preset(preset.id) {
+                Ok(cfg) => {
+                    state::log("INFO", format!("Applied check preset '{}' ({} checks)", preset.name, cfg.checks.len()));
+                    self.message = Some(format!("Applied {} ({} checks). Previous file saved as checks.toml.bak.", preset.name, cfg.checks.len()));
+                    self.cfg = Ok(cfg);
+                }
+                Err(e) => {
+                    self.message = Some(format!("Couldn't apply preset: {e}"));
+                }
+            }
+            self.pending_preset = None;
+        } else if close {
+            self.pending_preset = None;
+        }
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
@@ -1538,12 +1651,26 @@ impl eframe::App for App {
             match_title_bar();
         }
         self.poll(&ctx);
-        egui::Panel::left("nav").exact_size(196.0).resizable(false).frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
-            self.sidebar(ui);
-        });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 24, bottom: 18 })).show(ui, |ui| {
-            ui.label(RichText::new(self.page_title()).font(semibold(30.0)).color(FG));
-            ui.add_space(22.0);
+        egui::Panel::left("nav")
+            .exact_size(200.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(8, 18)))
+            .show(ui, |ui| {
+                self.sidebar(ui);
+                // Crisp vertical split border between sidebar and main content (inspired by LMNinja's splitColor).
+                let r = ui.max_rect();
+                ui.painter().line_segment([egui::pos2(r.right() + 8.0, r.top() - 18.0), egui::pos2(r.right() + 8.0, r.bottom() + 18.0)], Stroke::new(1.0, LINE));
+            });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
+            // Consistent page header + bottom hairline rule across every tab.
+            ui.label(RichText::new(self.page_title()).font(semibold(28.0)).color(FG));
+            if let Some(sub) = self.page_subtitle() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(sub).font(sans(12.5)).color(DIM));
+            }
+            ui.add_space(12.0);
+            hline(ui);
+            ui.add_space(16.0);
             if let Some(msg) = self.message.clone() {
                 let bad = msg.contains("failed") || msg.contains("Couldn't");
                 let banner = egui::Frame::new().fill(HOVER).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
@@ -1583,6 +1710,7 @@ impl eframe::App for App {
             }
         });
         self.confirm_dialog(&ctx);
+        self.preset_confirm_dialog(&ctx);
     }
 }
 
@@ -1760,6 +1888,13 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
     }
 }
 
+fn section_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(22.0);
+    group_heading(ui, title);
+    hline(ui);
+    ui.add_space(6.0);
+}
+
 fn settings_section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(26.0);
     group_heading(ui, title);
@@ -1888,14 +2023,17 @@ fn glyph(ui: &mut egui::Ui, c: char, size: f32, color: Color32) {
     }
 }
 
-/// A small text action: dim until hovered.
+/// A small text action: dim until hovered. Painted once so text never doubles on hover.
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let r = ui.add(egui::Label::new(RichText::new(label).font(sans(13.0)).color(DIM)).sense(Sense::click()));
-    if r.hovered() {
+    let font = sans(13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font.clone(), FG);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(4.0, 2.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, sans(13.0), FG);
     }
-    r
+    ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font, if hovered { FG } else { DIM });
+    resp
 }
 
 /// An icon-only action with its name on hover. Falls back to the name when there's no icon font.
@@ -1954,8 +2092,8 @@ impl egui::Widget for Flat<'_> {
             (_, false, false) => (Color32::TRANSPARENT, LINE, FG),
         };
         let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(2), fill);
-        p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        p.rect_filled(rect, CornerRadius::same(3), fill);
+        p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
         let start = rect.center().x - (galley.size().x + icon_w) / 2.0;
         if let Some(c) = show_icon {
             p.text(egui::pos2(start, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(12.0), color);
@@ -1968,29 +2106,35 @@ impl egui::Widget for Flat<'_> {
     }
 }
 
-/// A sidebar entry: icon and name, green with a bar at the edge when selected.
+/// A sidebar entry: icon and name, highlighted with a centered vertical red pill when selected (inspired by LMNinja).
 fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
     let hovered = resp.hovered();
     let p = ui.painter();
-    if selected || hovered {
-        p.rect_filled(rect, CornerRadius::same(2), HOVER);
-    }
     if selected {
-        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, ACCENT);
+        p.rect_filled(rect, CornerRadius::same(4), HOVER);
+        // Inset rounded indicator bar instead of a full-height edge stripe.
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + rect.height() * 0.22),
+            egui::pos2(rect.left() + 3.0, rect.bottom() - rect.height() * 0.22),
+        );
+        p.rect_filled(bar, CornerRadius::same(2), SIGNAL);
+    } else if hovered {
+        p.rect_filled(rect, CornerRadius::same(4), HOVER.gamma_multiply(0.75));
     }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let color = if selected { ACCENT } else if hovered { FG } else { DIM };
+    let icon_color = if selected { SIGNAL } else if hovered { FG } else { DIM };
+    let text_color = if selected || hovered { FG } else { DIM };
     let mut x = rect.left() + 14.0;
     if *ICONS.get().unwrap_or(&false) {
-        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
+        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), icon_color);
         x += 26.0;
     }
-    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, sans(13.0), color);
+    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, if selected { semibold(13.0) } else { sans(13.0) }, text_color);
     if let Some(b) = badge {
-        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, sans(11.5), ACCENT);
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, semibold(11.5), SIGNAL);
     }
     resp.clicked()
 }
