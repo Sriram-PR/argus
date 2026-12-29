@@ -24,15 +24,21 @@ Turn them off in **Settings → Notifications**.
 
 ## The window
 
-Tabs are in the sidebar on the left, with the count of new findings beside **findings**. Under them are the current state (*all clear* or how many problems), when argus last checked and when it checks next, and **check now**. Small actions are icons; hover one to see its name.
+Tabs are in the sidebar on the left, with the count of new findings beside **findings**. Under them are the current state (*All clear* or how many problems), when argus last checked and when it checks next, and **check now**. Small actions are icons; hover one to see its name.
 
 ## Overview
 
-The window opens here: one line each for the checks, new findings, the Windows Update pause, Defender, hardware errors, Keep awake and leftover folders. Click a line to go to its tab.
+The window opens here.
+
+- **Status:** *All clear.* or how many problems there are, with when argus last checked and when it checks next.
+- **Check grid:** one square per check, a row per group. White is fine, red changed back or couldn't run, an outline muted. Hover a square for its name; click it to open Checks filtered to it.
+- **Check runs:** each check run of the last 7 days as a tick, taller and red where problems were found. Hover a tick for its time and result. The history starts with the first check after updating to this version.
+- **Figures:** new findings, days the Windows Update pause has left, time since Defender's last full scan, and hardware errors in the last 30 days. Click one to go to its tab.
+- **Keep awake** and **Leftover folders** below, each opening its tab.
 
 ## Checks
 
-Groups where every check is fine fold into one line, such as *// updates  6 ok*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
+Groups where every check is fine fold into one line, such as *UPDATES  6 fine*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
 
 Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. The speaker icon (**Mute**) hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 

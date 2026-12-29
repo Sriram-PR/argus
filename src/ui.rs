@@ -8,16 +8,16 @@ use std::time::{Duration, Instant};
 pub const WINDOW_MUTEX: &str = "Local\\argus-window";
 pub const TITLE: &str = "argus";
 
-// Terminal palette: near-black greys, one green accent for what's fine or active, red only for problems.
-const BG: Color32 = Color32::from_rgb(9, 10, 9);
-const PANEL: Color32 = Color32::from_rgb(13, 15, 13);
-const HOVER: Color32 = Color32::from_rgb(20, 23, 20);
-const FG: Color32 = Color32::from_rgb(214, 222, 214);
-const DIM: Color32 = Color32::from_rgb(110, 120, 112);
-const FAINT: Color32 = Color32::from_rgb(58, 65, 60);
-const LINE: Color32 = Color32::from_rgb(30, 34, 31);
-const ACCENT: Color32 = Color32::from_rgb(125, 245, 135);
-const SIGNAL: Color32 = Color32::from_rgb(255, 99, 89);
+// Monochrome with one red: white marks what's fine or selected, red is reserved for problems.
+const BG: Color32 = Color32::from_rgb(12, 12, 13);
+const PANEL: Color32 = Color32::from_rgb(17, 17, 18);
+const HOVER: Color32 = Color32::from_rgb(25, 25, 27);
+const FG: Color32 = Color32::from_rgb(238, 238, 236);
+const DIM: Color32 = Color32::from_rgb(138, 138, 142);
+const FAINT: Color32 = Color32::from_rgb(74, 74, 78);
+const LINE: Color32 = Color32::from_rgb(38, 38, 41);
+const ACCENT: Color32 = FG;
+const SIGNAL: Color32 = Color32::from_rgb(255, 69, 46);
 
 const ROW_H: f32 = 30.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
@@ -38,7 +38,7 @@ const CREDITS: &[(&str, &str, &str)] = &[
 ];
 
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
-fn mono(size: f32) -> FontId { FontId::monospace(size) }
+fn sans(size: f32) -> FontId { FontId::proportional(size) }
 
 /// Segoe Fluent Icons (or MDL2 Assets on Windows 10), loaded from Windows rather than bundled.
 static ICONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -68,19 +68,11 @@ mod icon {
     pub const SYNC: char = '\u{E895}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const PLAY: char = '\u{E768}';
-    pub const OK: char = '\u{E73E}';
-    pub const WARN: char = '\u{E7BA}';
     pub const RIGHT: char = '\u{E76C}';
     pub const DOWN: char = '\u{E70D}';
     pub const SHIELD: char = '\u{EA18}';
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tone {
-    Good,
-    Bad,
-    Neutral,
-}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -369,21 +361,22 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(RichText::new(TITLE).font(mono(17.0)).color(FG));
-            ui.label(RichText::new("_").font(mono(17.0)).color(ACCENT));
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter().rect_filled(mark, CornerRadius::ZERO, SIGNAL);
+            ui.add_space(4.0);
+            ui.label(RichText::new(TITLE).font(semibold(18.0)).color(FG));
         });
         ui.add_space(26.0);
 
         let nf = self.st.counts().2;
         for (t, glyph, label) in [
-            (Tab::Overview, icon::OVERVIEW, "overview"),
-            (Tab::Checks, icon::CHECKS, "checks"),
-            (Tab::Findings, icon::FINDINGS, "findings"),
-            (Tab::Maintenance, icon::MAINTENANCE, "maintenance"),
-            (Tab::Cleanup, icon::CLEANUP, "cleanup"),
-            (Tab::Log, icon::LOG, "log"),
-            (Tab::Settings, icon::SETTINGS, "settings"),
+            (Tab::Overview, icon::OVERVIEW, "Overview"),
+            (Tab::Checks, icon::CHECKS, "Checks"),
+            (Tab::Findings, icon::FINDINGS, "Findings"),
+            (Tab::Maintenance, icon::MAINTENANCE, "Maintenance"),
+            (Tab::Cleanup, icon::CLEANUP, "Cleanup"),
+            (Tab::Log, icon::LOG, "Log"),
+            (Tab::Settings, icon::SETTINGS, "Settings"),
         ] {
             let badge = (t == Tab::Findings && nf > 0).then(|| nf.to_string());
             if nav_item(ui, self.tab == t, glyph, label, badge.as_deref()) {
@@ -397,7 +390,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 if self.running.is_some() {
-                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("checking…").font(mono(12.5)).color(ACCENT)));
+                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("Checking…").font(sans(13.0)).color(DIM)));
                 } else if ui.add(flat_button("Check now", false).icon(icon::REFRESH).width(w)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_check(&ctx);
@@ -408,37 +401,37 @@ impl App {
             let problems = ch + cc;
             let last = self.st.last_run.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "never".into());
             let next = match (state::SingleInstance::is_running(tray::TRAY_MUTEX), self.st.next_run) {
-                (true, Some(n)) => format!("next    {}", n.format("%H:%M")),
-                (true, None) => "next    —".into(),
-                (false, _) => "tray app closed".into(),
+                (true, Some(n)) => format!("Next {}", n.format("%H:%M")),
+                (true, None) => "Next check not set".into(),
+                (false, _) => "Tray app closed".into(),
             };
             let status_row = |ui: &mut egui::Ui, text: &str, color: Color32| {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.label(RichText::new(text).font(mono(11.5)).color(color));
+                    ui.label(RichText::new(text).font(sans(11.5)).color(color));
                 });
             };
             status_row(ui, &next, DIM);
-            status_row(ui, &format!("checked {last}"), DIM);
+            status_row(ui, &format!("Checked {last}"), DIM);
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                let (color, text) = if problems > 0 { (SIGNAL, format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (ACCENT, "all clear".into()) };
+                let (color, text) = if problems > 0 { (SIGNAL, format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (FG, "All clear".into()) };
                 ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::same(1), color);
-                ui.label(RichText::new(text).font(mono(12.0)).color(color));
+                ui.label(RichText::new(text).font(sans(12.0)).color(color));
             });
         });
     }
 
     fn page_title(&self) -> &'static str {
         match self.tab {
-            Tab::Overview => "overview",
-            Tab::Checks => "checks",
-            Tab::Findings => "findings",
-            Tab::Maintenance => "maintenance",
-            Tab::Cleanup => "cleanup",
-            Tab::Log => "log",
-            Tab::Settings => "settings",
+            Tab::Overview => "Overview",
+            Tab::Checks => "Checks",
+            Tab::Findings => "Findings",
+            Tab::Maintenance => "Maintenance",
+            Tab::Cleanup => "Cleanup",
+            Tab::Log => "Log",
+            Tab::Settings => "Settings",
         }
     }
 
@@ -449,68 +442,192 @@ impl App {
         }
         let now = chrono::Local::now();
         let mut go: Option<Tab> = None;
-
         let (ch, cc, nf) = self.st.counts();
+        let problems = ch + cc;
         let total = self.cfg.as_ref().map(|c| c.checks.len()).unwrap_or(0);
-        let last = self.st.last_run.map(|t| format!("checked {}", t.format("%H:%M"))).unwrap_or_else(|| "not checked yet".into());
-        let checks = match (ch, cc) {
-            (0, 0) => (format!("All {total} checks fine"), false),
-            (c, 0) => (format!("{c} setting{} changed back", if c == 1 { "" } else { "s" }), true),
-            (0, n) => (format!("{n} check{} couldn't run", if n == 1 { "" } else { "s" }), true),
-            (c, n) => (format!("{c} changed back, {n} couldn't run"), true),
-        };
-        overview_row(ui, &checks.0, if checks.1 { Tone::Bad } else { Tone::Good }, &last, Tab::Checks, &mut go);
+        let w = ui.available_width();
 
-        let latest = self.st.findings.iter().find(|f| !f.dismissed).map(|f| f.text.split(", runs ").next().unwrap_or(&f.text).to_string());
-        let findings = if nf == 0 { "No new findings".to_string() } else { format!("{nf} new finding{}", if nf == 1 { "" } else { "s" }) };
-        overview_row(ui, &findings, Tone::Neutral, latest.as_deref().unwrap_or("new apps, drivers, services, tasks and hardware errors show up here"), Tab::Findings, &mut go);
+        ui.horizontal_top(|ui| {
+            let left_w = (w * 0.4).max(260.0);
+            fixed_top(ui, left_w, |ui| {
+                let (headline, color) = if problems == 0 { ("All clear.".to_string(), FG) } else { (format!("{problems} problem{}.", if problems == 1 { "" } else { "s" }), SIGNAL) };
+                ui.label(RichText::new(headline).font(semibold(44.0)).color(color));
+                ui.add_space(2.0);
+                let detail = match (ch, cc) {
+                    (0, 0) => format!("All {total} checks are as you set them."),
+                    (c, 0) => format!("{c} setting{} changed back.", if c == 1 { "" } else { "s" }),
+                    (0, n) => format!("{n} check{} couldn't run.", if n == 1 { "" } else { "s" }),
+                    (c, n) => format!("{c} changed back, {n} couldn't run."),
+                };
+                ui.label(RichText::new(detail).font(sans(15.0)).color(FG));
+                let last = self.st.last_run.map(|t| format!("Checked {}", t.format("%H:%M"))).unwrap_or_else(|| "Not checked yet".into());
+                let next = self.st.next_run.filter(|_| state::SingleInstance::is_running(tray::TRAY_MUTEX)).map(|n| format!("  ·  next {}", n.format("%H:%M"))).unwrap_or_default();
+                ui.label(RichText::new(format!("{last}{next}")).font(sans(13.0)).color(DIM));
+            });
+            ui.add_space(32.0);
+            fixed_top(ui, (w - left_w - 32.0).max(200.0), |ui| {
+                if let Some(id) = self.check_matrix(ui) {
+                    self.search = id;
+                    go = Some(Tab::Checks);
+                }
+            });
+        });
 
+        ui.add_space(34.0);
+        ui.horizontal(|ui| {
+            group_heading(ui, "Check runs");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("last 7 days").font(sans(12.0)).color(FAINT));
+            });
+        });
+        hline(ui);
+        ui.add_space(10.0);
+        timeline(ui, &self.st.runs, now);
+
+        ui.add_space(30.0);
+        hline(ui);
         let p = maint::pause();
-        let (wu, wu_bad) = match (p.active(), p.end) {
-            (true, Some(end)) => (format!("Updates paused until {}", end.format("%d %b")), (end - now).num_days() <= 3),
-            _ => ("Updates not paused".to_string(), false),
-        };
-        let left = p.end.filter(|_| p.active()).map(|e| format!("{} days left  ·  ", (e - now).num_days())).unwrap_or_default();
-        overview_row(ui, &wu, if wu_bad { Tone::Bad } else if p.active() { Tone::Good } else { Tone::Neutral }, &format!("{left}{}", maint::install_mode()), Tab::Maintenance, &mut go);
-
-        let (def, def_bad, def_sub) = match self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone()) {
-            Some(d) if !d.rtp => ("Defender real-time protection is off".to_string(), true, String::new()),
-            Some(d) => {
-                let full = d.full.map(|t| format!("full scan {}", short_ago(now, t))).unwrap_or_else(|| "no full scan yet".into());
-                let defs = d.sig_updated.map(|t| format!("definitions {}", short_ago(now, t))).unwrap_or_default();
-                ("Defender is on".to_string(), false, format!("{full}  ·  {defs}"))
+        let defender = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone());
+        let latest = self.st.findings.iter().find(|f| !f.dismissed).map(|f| f.text.split(", runs ").next().unwrap_or(&f.text).to_string());
+        let mut figures = vec![Figure {
+            value: nf.to_string(),
+            unit: "",
+            label: if nf == 1 { "new finding" } else { "new findings" }.into(),
+            note: latest.unwrap_or_else(|| "nothing new".into()),
+            gauge: None,
+            bad: false,
+            tab: Tab::Findings,
+        }];
+        figures.push(match (p.active(), p.start, p.end) {
+            (true, start, Some(end)) => {
+                let left = (end - now).num_days().max(0);
+                let span = start.map(|s| (end - s).num_days().max(1)).unwrap_or(35);
+                Figure {
+                    value: left.to_string(),
+                    unit: if left == 1 { "day" } else { "days" },
+                    label: "updates stay paused".into(),
+                    note: format!("until {}", end.format("%d %b")),
+                    gauge: Some(left as f32 / span as f32),
+                    bad: left <= 3,
+                    tab: Tab::Maintenance,
+                }
             }
-            None => ("Defender".to_string(), false, "reading…".to_string()),
-        };
-        overview_row(ui, &def, if def_bad { Tone::Bad } else if def == "Defender is on" { Tone::Good } else { Tone::Neutral }, &def_sub, Tab::Maintenance, &mut go);
+            _ => Figure { value: "Off".into(), unit: "", label: "update pause".into(), note: maint::install_mode(), gauge: None, bad: false, tab: Tab::Maintenance },
+        });
+        figures.push(match defender {
+            Some(d) if !d.rtp => Figure { value: "Off".into(), unit: "", label: "Defender protection".into(), note: "real-time protection is off".into(), gauge: None, bad: true, tab: Tab::Maintenance },
+            Some(d) => {
+                let hours = d.full.map(|t| (now - t).num_hours().max(0));
+                let (value, unit) = match hours {
+                    Some(h) if h >= 48 => ((h / 24).to_string(), "days"),
+                    Some(h) => (h.to_string(), "h"),
+                    None => ("—".into(), ""),
+                };
+                Figure {
+                    value,
+                    unit,
+                    label: "since full scan".into(),
+                    note: d.sig_updated.map(|t| format!("definitions {}", short_ago(now, t))).unwrap_or_default(),
+                    gauge: hours.map(|h| 1.0 - (h as f32 / (24.0 * 30.0)).min(1.0)),
+                    bad: false,
+                    tab: Tab::Maintenance,
+                }
+            }
+            None => Figure { value: "…".into(), unit: "", label: "Defender".into(), note: "reading".into(), gauge: None, bad: false, tab: Tab::Maintenance },
+        });
+        figures.push(Figure {
+            value: match &self.hardware {
+                Some(Ok(n)) => n.to_string(),
+                _ => "…".into(),
+            },
+            unit: "",
+            label: "hardware errors".into(),
+            note: "corrected, last 30 days".into(),
+            gauge: None,
+            bad: false,
+            tab: Tab::Maintenance,
+        });
+        if let Some(t) = figure_row(ui, &figures) {
+            go = Some(t);
+        }
+        hline(ui);
 
-        let hw = match &self.hardware {
-            Some(Ok(0)) => "No hardware errors this month".to_string(),
-            Some(Ok(n)) => format!("{n} hardware error{} this month", if *n == 1 { "" } else { "s" }),
-            _ => "Hardware errors".to_string(),
-        };
-        overview_row(ui, &hw, if matches!(self.hardware, Some(Ok(0))) { Tone::Good } else { Tone::Neutral }, "corrected errors Windows logged in the last 30 days", Tab::Maintenance, &mut go);
-
+        ui.add_space(22.0);
         let s = &self.st.settings;
-        let (aw_title, aw_sub) = match awake::wanted(s, now) {
-            awake::Want::Off => ("Keep awake is off".to_string(), "the PC sleeps as usual".to_string()),
-            w => (
-                if w == awake::Want::SystemAndDisplay { "Keeping the PC and screen awake" } else { "Keeping the PC awake" }.to_string(),
-                s.awake_until.map(|u| format!("until {}", u.format("%H:%M"))).unwrap_or_else(|| "until you turn it off".into()),
+        let awake = match awake::wanted(s, now) {
+            awake::Want::Off => "off".to_string(),
+            w => format!(
+                "{}{}",
+                if w == awake::Want::SystemAndDisplay { "PC and screen" } else { "PC only" },
+                s.awake_until.map(|u| format!(", until {}", u.format("%H:%M"))).unwrap_or_default()
             ),
         };
-        overview_row(ui, &aw_title, Tone::Neutral, &aw_sub, Tab::Settings, &mut go);
-
         let cleanup = match &self.leftovers {
-            Some(l) if l.is_empty() => "No leftover folders".to_string(),
-            Some(l) => format!("{} leftover folders, {}", l.len(), leftovers::human_size(l.iter().map(|x| x.bytes).sum())),
-            None => "Leftover folders".to_string(),
+            Some(l) if l.is_empty() => "nothing left behind".to_string(),
+            Some(l) => format!("{} folders, {}", l.len(), leftovers::human_size(l.iter().map(|x| x.bytes).sum())),
+            None => "not scanned yet".into(),
         };
-        overview_row(ui, &cleanup, Tone::Neutral, if self.leftovers.is_some() { "from apps you've removed" } else { "open Cleanup to scan" }, Tab::Cleanup, &mut go);
+        for (title, detail, tab) in [("Keep awake", awake, Tab::Settings), ("Leftover folders", cleanup, Tab::Cleanup)] {
+            if minor_row(ui, title, &detail) {
+                go = Some(tab);
+            }
+        }
 
         if let Some(t) = go {
             self.tab = t;
         }
+    }
+
+    /// One square per check, a row per group, so every check's state shows at once. Returns a clicked check's name.
+    fn check_matrix(&self, ui: &mut egui::Ui) -> Option<String> {
+        let cfg = self.cfg.as_ref().ok()?;
+        let mut clicked = None;
+        let mut groups: Vec<&str> = vec![];
+        for c in &cfg.checks {
+            if !groups.contains(&c.group.as_str()) {
+                groups.push(&c.group);
+            }
+        }
+        let (cell, gap, label_w) = (14.0, 5.0, 130.0);
+        for g in groups {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                fixed(ui, label_w, |ui| {
+                    ui.label(RichText::new(g.to_uppercase()).font(semibold(10.5)).color(DIM).extra_letter_spacing(1.2));
+                });
+                for c in cfg.checks.iter().filter(|c| c.group == g) {
+                    let r = self.st.result(&c.id);
+                    let muted = self.st.is_muted(&c.id);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell), Sense::click());
+                    let p = ui.painter();
+                    let (status, fill) = match (muted, r.map(|r| r.status)) {
+                        (true, _) => ("muted", None),
+                        (_, None) => ("not checked yet", Some(FAINT)),
+                        (_, Some(Status::Ok)) => ("fine", Some(FG.gamma_multiply(0.8))),
+                        (_, Some(Status::Changed)) => ("changed back", Some(SIGNAL)),
+                        (_, Some(Status::CantCheck)) => ("couldn't check", Some(SIGNAL)),
+                    };
+                    match fill {
+                        Some(f) => {
+                            p.rect_filled(rect, CornerRadius::same(1), f);
+                        }
+                        None => {
+                            p.rect_stroke(rect.shrink(0.5), CornerRadius::same(1), Stroke::new(1.0, FAINT), egui::StrokeKind::Inside);
+                        }
+                    }
+                    if resp.hovered() {
+                        p.rect_stroke(rect.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, FG), egui::StrokeKind::Outside);
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let detail = r.map(|r| r.detail.as_str()).filter(|d| !d.is_empty() && *d != "as expected").map(|d| format!("\n{d}")).unwrap_or_default();
+                    if resp.on_hover_text(format!("{}: {status}{detail}", c.name)).clicked() {
+                        clicked = Some(c.name.clone());
+                    }
+                }
+            });
+            ui.add_space(3.0);
+        }
+        clicked
     }
 
     fn checks_page(&mut self, ui: &mut egui::Ui) {
@@ -616,11 +733,10 @@ impl App {
                 row.add_space(4.0);
                 row.label(RichText::new(if open { icon::DOWN } else { icon::RIGHT }.to_string()).font(icon_font(10.0)).color(if resp.hovered() { ACCENT } else { FAINT }));
                 row.add_space(4.0);
-                row.label(RichText::new("//").font(mono(12.0)).color(FAINT));
-                row.label(RichText::new(g.to_lowercase()).font(mono(12.0)).color(DIM));
+                row.label(RichText::new(g.to_uppercase()).font(semibold(11.0)).color(DIM).extra_letter_spacing(1.4));
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{} ok", items.len())).font(mono(12.0)).color(ACCENT.gamma_multiply(0.7)));
+                    ui.label(RichText::new(format!("{} fine", items.len())).font(sans(12.5)).color(DIM));
                 });
                 if resp.clicked() {
                     if open {
@@ -641,7 +757,7 @@ impl App {
                 let (status, status_col) = match (muted, res.map(|r| r.status)) {
                     (true, _) => ("muted", DIM),
                     (_, None) => ("pending", FAINT),
-                    (_, Some(Status::Ok)) => ("ok", ACCENT.gamma_multiply(0.7)),
+                    (_, Some(Status::Ok)) => ("ok", DIM),
                     (_, Some(Status::Changed)) => ("changed", SIGNAL),
                     (_, Some(Status::CantCheck)) => ("can't check", SIGNAL),
                 };
@@ -664,7 +780,7 @@ impl App {
                 });
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(status).font(mono(12.0)).color(status_col));
+                    ui.label(RichText::new(status).font(sans(12.0)).color(status_col));
                     if hovered || muted {
                         ui.add_space(8.0);
                         if icon_button(ui, if muted { icon::UNMUTE } else { icon::MUTE }, if muted { "Unmute" } else { "Mute notifications" }).clicked() {
@@ -745,7 +861,7 @@ impl App {
                 ("defs", "Update definitions", icon::DOWNLOAD, maint::definitions_script(), 30),
             ] {
                 if self.is_running(id) {
-                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).font(mono(12.5)).color(ACCENT));
+                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).font(sans(12.5)).color(ACCENT));
                 } else if ui.add(flat_button(label, false).icon(glyph)).clicked() {
                     want = Some(script(id, label, s, false, wait));
                 }
@@ -797,7 +913,7 @@ impl App {
                         Some(true) => "on",
                         Some(false) => "off",
                         None => "not set",
-                    }).font(mono(13.0)));
+                    }).font(sans(13.0)));
                 });
                 if icon_button(ui, icon::EXTERNAL, "Open in Settings").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
@@ -843,10 +959,10 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&d.provider).color(DIM)).truncate());
                         });
                         fixed(&mut row, version_w, |ui| {
-                            ui.label(RichText::new(&d.version).font(mono(12.5)).color(FG));
+                            ui.label(RichText::new(&d.version).font(sans(12.5)).color(FG));
                         });
                         fixed(&mut row, date_w, |ui| {
-                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).font(mono(12.5)).color(DIM));
+                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).font(sans(12.5)).color(DIM));
                         });
                         resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
                     }
@@ -915,10 +1031,10 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
                     });
                     fixed(&mut row, size_w, |ui| {
-                        ui.label(RichText::new(leftovers::human_size(l.bytes)).font(mono(12.5)).color(FG));
+                        ui.label(RichText::new(leftovers::human_size(l.bytes)).font(sans(12.5)).color(FG));
                     });
                     fixed(&mut row, date_w, |ui| {
-                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).font(mono(12.5)).color(DIM));
+                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).font(sans(12.5)).color(DIM));
                     });
                     let id = format!("leftover-{shown}");
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1042,7 +1158,7 @@ impl App {
             };
             ui.horizontal_top(|ui| {
                 fixed_top(ui, time_w, |ui| {
-                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).font(mono(12.5)).color(DIM));
+                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).font(sans(12.5)).color(DIM));
                 });
                 fixed_top(ui, text_w, |ui| {
                     ui.vertical(|ui| {
@@ -1080,10 +1196,10 @@ impl App {
         ui.horizontal(|ui| {
             for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
-                let r = ui.add(egui::Label::new(RichText::new(label).font(mono(12.5)).color(if sel { ACCENT } else { DIM })).sense(Sense::click()));
+                let r = ui.add(egui::Label::new(RichText::new(label).font(sans(12.5)).color(if sel { ACCENT } else { DIM })).sense(Sense::click()));
                 if r.hovered() && !sel {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, mono(12.5), FG);
+                    ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, sans(12.5), FG);
                 }
                 if r.clicked() {
                     self.log_filter = f;
@@ -1360,7 +1476,7 @@ impl App {
                     ui.label(RichText::new(format!("Opens {target}. You make the change.")).color(FG));
                 }
                 fix::Action::Script { script, admin } => {
-                    ui.label(RichText::new(if *admin { "runs as administrator (Windows will ask)" } else { "runs as you" }).font(mono(12.5)).color(if *admin { FG } else { ACCENT }));
+                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).font(sans(13.0)).color(FG));
                     ui.add_space(8.0);
                     egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(12)).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -1406,19 +1522,15 @@ impl eframe::App for App {
             self.sidebar(ui);
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 24, bottom: 18 })).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(RichText::new("~/").font(mono(20.0)).color(FAINT));
-                ui.label(RichText::new(self.page_title()).font(mono(20.0)).color(FG));
-            });
-            ui.add_space(18.0);
+            ui.label(RichText::new(self.page_title()).font(semibold(30.0)).color(FG));
+            ui.add_space(22.0);
             if let Some(msg) = self.message.clone() {
                 let bad = msg.contains("failed") || msg.contains("Couldn't");
                 egui::Frame::new().fill(HOVER).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
                     let r = ui.max_rect();
                     ui.painter().rect_filled(egui::Rect::from_min_size(r.min - Vec2::new(14.0, 6.0), Vec2::new(2.0, r.height() + 12.0)), CornerRadius::ZERO, if bad { SIGNAL } else { ACCENT });
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(msg).font(mono(12.5)).color(FG)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).font(sans(12.5)).color(FG)).wrap());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icon_button(ui, icon::CLOSE, "Dismiss").clicked() {
                                 self.message = None;
@@ -1429,7 +1541,7 @@ impl eframe::App for App {
                 ui.add_space(14.0);
             }
             if let Err(e) = &self.cfg {
-                ui.label(RichText::new(format!("checks.toml: {e}")).font(mono(12.5)).color(SIGNAL));
+                ui.label(RichText::new(format!("checks.toml: {e}")).font(sans(12.5)).color(SIGNAL));
                 ui.add_space(8.0);
             }
             match self.tab {
@@ -1470,7 +1582,7 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
         fixed(ui, LABEL_W, |ui| {
             ui.label(RichText::new(key).color(DIM));
         });
-        ui.add(egui::Label::new(RichText::new(value).font(mono(12.5)).color(if bad { SIGNAL } else { FG })).wrap());
+        ui.add(egui::Label::new(RichText::new(value).font(sans(12.5)).color(if bad { SIGNAL } else { FG })).wrap());
     });
 }
 
@@ -1485,41 +1597,127 @@ fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>)
     }
 }
 
-fn tone_color(t: Tone) -> Color32 {
-    match t {
-        Tone::Good => ACCENT,
-        Tone::Bad => SIGNAL,
-        Tone::Neutral => DIM,
+/// A text cut to fit `width`, with an ellipsis when it doesn't.
+fn elide(ui: &egui::Ui, text: &str, font: &FontId, width: f32) -> String {
+    let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), FG).size().x <= width;
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&format!("{}…", chars[..mid].iter().collect::<String>())) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    format!("{}…", chars[..lo].iter().collect::<String>())
+}
+
+/// Every check run of the last week as a tick on a time axis, taller and red where problems were found.
+fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: chrono::DateTime<chrono::Local>) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), Sense::hover());
+    let strip = egui::Rect::from_min_size(rect.min, Vec2::new(w, 28.0));
+    let start = now - chrono::Duration::days(7);
+    let span = (now - start).num_seconds() as f32;
+    let x_of = |t: chrono::DateTime<chrono::Local>| strip.left() + ((t - start).num_seconds() as f32 / span).clamp(0.0, 1.0) * w;
+    let p = ui.painter();
+    p.line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, LINE));
+    for d in 0..=7 {
+        let Some(midnight) = (now.date_naive() - chrono::Days::new(d)).and_hms_opt(0, 0, 0).and_then(|m| m.and_local_timezone(chrono::Local).single()) else { continue };
+        if midnight < start {
+            continue;
+        }
+        let x = x_of(midnight);
+        p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() + 5.0)], Stroke::new(1.0, FAINT));
+        if strip.right() - x > 50.0 {
+            p.text(egui::pos2(x + 5.0, strip.bottom() + 7.0), egui::Align2::LEFT_TOP, midnight.format("%a %d").to_string(), sans(11.0), DIM);
+        }
+    }
+    let recent: Vec<&state::Run> = runs.iter().filter(|r| r.time >= start).collect();
+    for r in &recent {
+        let x = x_of(r.time);
+        let (h, c) = if r.problems > 0 { (strip.height(), SIGNAL) } else { (strip.height() * 0.55, FG.gamma_multiply(0.75)) };
+        p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() - h)], Stroke::new(1.5, c));
+    }
+    if recent.is_empty() {
+        p.text(strip.left_center(), egui::Align2::LEFT_CENTER, "Runs appear here from the next check.", sans(13.0), DIM);
+    }
+    if let Some(pos) = resp.hover_pos() {
+        if let Some(r) = recent.iter().min_by_key(|r| (x_of(r.time) - pos.x).abs() as i32).filter(|r| (x_of(r.time) - pos.x).abs() < 6.0) {
+            let what = if r.problems == 0 { "all fine".to_string() } else { format!("{} problem{}", r.problems, if r.problems == 1 { "" } else { "s" }) };
+            resp.on_hover_text(format!("{}  ·  {what}", r.time.format("%a %d %b %H:%M")));
+        }
     }
 }
 
-/// One Overview line: a status mark, a statement with a detail under it, the whole row clicks through.
-fn overview_row(ui: &mut egui::Ui, title: &str, tone: Tone, detail: &str, tab: Tab, go: &mut Option<Tab>) {
+struct Figure {
+    value: String,
+    unit: &'static str,
+    label: String,
+    note: String,
+    /// How much is left, 0 to 1, drawn as a thin bar.
+    gauge: Option<f32>,
+    bad: bool,
+    tab: Tab,
+}
+
+/// Key figures side by side, split by hairlines; each column clicks through to its tab.
+fn figure_row(ui: &mut egui::Ui, figs: &[Figure]) -> Option<Tab> {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 66.0), Sense::click());
-    let hovered = resp.hovered();
+    let col = w / figs.len() as f32;
+    let h = 132.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let mut go = None;
+    for (i, f) in figs.iter().enumerate() {
+        let r = egui::Rect::from_min_size(rect.min + Vec2::new(col * i as f32, 0.0), Vec2::new(col, h));
+        let resp = ui.interact(r, ui.scope_id().with(("figure", i)), Sense::click());
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(r, CornerRadius::ZERO, HOVER);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if i > 0 {
+            p.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0, LINE));
+        }
+        let x = r.left() + if i == 0 { 0.0 } else { 22.0 };
+        let inner = r.right() - x - 22.0;
+        let color = if f.bad { SIGNAL } else { FG };
+        let vr = p.text(egui::pos2(x, r.top() + 20.0), egui::Align2::LEFT_TOP, &f.value, semibold(40.0), color);
+        if !f.unit.is_empty() {
+            p.text(egui::pos2(vr.right() + 6.0, vr.bottom() - 9.0), egui::Align2::LEFT_BOTTOM, f.unit, sans(15.0), DIM);
+        }
+        p.text(egui::pos2(x, vr.bottom() + 2.0), egui::Align2::LEFT_TOP, elide(ui, &f.label, &sans(13.5), inner), sans(13.5), FG);
+        p.text(egui::pos2(x, vr.bottom() + 22.0), egui::Align2::LEFT_TOP, elide(ui, &f.note, &sans(12.0), inner), sans(12.0), DIM);
+        if let Some(g) = f.gauge {
+            let y = r.bottom() - 14.0;
+            p.line_segment([egui::pos2(x, y), egui::pos2(x + inner, y)], Stroke::new(2.0, LINE));
+            p.line_segment([egui::pos2(x, y), egui::pos2(x + inner * g.clamp(0.0, 1.0), y)], Stroke::new(2.0, color));
+        }
+        if resp.clicked() {
+            go = Some(f.tab);
+        }
+    }
+    go
+}
+
+/// A quiet one-line row: name, state, and a chevron; clicks through.
+fn minor_row(ui: &mut egui::Ui, title: &str, detail: &str) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 42.0), Sense::click());
     let p = ui.painter();
-    if hovered {
+    if resp.hovered() {
         p.rect_filled(rect, CornerRadius::ZERO, HOVER);
-        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, ACCENT);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let mark = match tone {
-        Tone::Good => icon::OK,
-        Tone::Bad => icon::WARN,
-        Tone::Neutral => '•',
-    };
-    let mark_font = if mark == '•' { mono(16.0) } else { icon_font(15.0) };
-    p.text(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Align2::CENTER_CENTER, mark, mark_font, tone_color(tone));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(0.0, 12.0)).with_min_x(rect.left() + 48.0).with_max_x(rect.right() - 44.0)).layout(Layout::top_down(Align::Min)));
-    child.label(RichText::new(title).font(semibold(16.5)).color(if tone == Tone::Bad { SIGNAL } else { FG }));
-    child.add(egui::Label::new(RichText::new(detail).font(mono(12.0)).color(DIM)).truncate());
-    ui.painter().text(rect.right_center() - Vec2::new(18.0, 0.0), egui::Align2::CENTER_CENTER, icon::RIGHT, icon_font(12.0), if hovered { ACCENT } else { FAINT });
-    let y = rect.bottom();
-    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, LINE));
-    if resp.clicked() {
-        *go = Some(tab);
-    }
+    p.text(rect.left_center(), egui::Align2::LEFT_CENTER, title, sans(14.0), FG);
+    p.text(rect.left_center() + Vec2::new(200.0, 0.0), egui::Align2::LEFT_CENTER, detail, sans(13.0), DIM);
+    p.text(rect.right_center() - Vec2::new(10.0, 0.0), egui::Align2::RIGHT_CENTER, icon::RIGHT, icon_font(11.0), if resp.hovered() { FG } else { FAINT });
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, LINE));
+    resp.clicked()
 }
 
 /// A readable name for a driver's device class, and whether it's main hardware shown by default.
@@ -1599,7 +1797,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
             let order: Vec<&(&str, T)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
             for (label, value) in order {
                 let sel = selected == Some(*value);
-                let galley = ui.painter().layout_no_wrap(label.to_string(), mono(12.5), FG);
+                let galley = ui.painter().layout_no_wrap(label.to_string(), sans(12.5), FG);
                 let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(20.0, 10.0), Sense::click());
                 if sel {
                     ui.painter().rect_filled(rect, CornerRadius::same(1), ACCENT.gamma_multiply(0.14));
@@ -1610,7 +1808,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let color = if sel { ACCENT } else if resp.hovered() { FG } else { DIM };
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, mono(12.5), color);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, sans(12.5), color);
                 if resp.clicked() && !sel {
                     picked = Some(*value);
                 }
@@ -1629,13 +1827,9 @@ fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::L
     }
 }
 
-/// Section headings read like comments: `// defender`.
+/// Small tracked capitals, the only heading style below the page title.
 fn group_heading(ui: &mut egui::Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new("//").font(mono(12.0)).color(FAINT));
-        ui.label(RichText::new(text.to_lowercase()).font(mono(12.0)).color(DIM));
-    });
+    ui.label(RichText::new(text.to_uppercase()).font(semibold(11.0)).color(DIM).extra_letter_spacing(1.4));
     ui.add_space(2.0);
 }
 
@@ -1649,7 +1843,7 @@ fn fixed(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
 fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
     ui.horizontal(|ui| {
         glyph(ui, icon::SEARCH, 12.0, FAINT);
-        let r = ui.add(egui::TextEdit::singleline(text).font(mono(13.0)).hint_text(RichText::new(hint.to_lowercase()).font(mono(13.0)).color(FAINT)).desired_width(220.0).frame(egui::Frame::NONE));
+        let r = ui.add(egui::TextEdit::singleline(text).font(sans(13.0)).hint_text(RichText::new(hint).font(sans(13.0)).color(FAINT)).desired_width(220.0).frame(egui::Frame::NONE));
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             r.request_focus();
         }
@@ -1673,12 +1867,12 @@ fn glyph(ui: &mut egui::Ui, c: char, size: f32, color: Color32) {
     }
 }
 
-/// A small text action: dim until hovered, then green.
+/// A small text action: dim until hovered.
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let r = ui.add(egui::Label::new(RichText::new(label.to_lowercase()).font(mono(12.5)).color(DIM)).sense(Sense::click()));
+    let r = ui.add(egui::Label::new(RichText::new(label).font(sans(13.0)).color(DIM)).sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label.to_lowercase(), mono(12.5), ACCENT);
+        ui.painter().text(r.rect.left_center(), egui::Align2::LEFT_CENTER, label, sans(13.0), FG);
     }
     r
 }
@@ -1698,7 +1892,7 @@ fn icon_button(ui: &mut egui::Ui, c: char, tip: &str) -> egui::Response {
     resp.on_hover_text(tip)
 }
 
-/// A bordered button with a lowercase mono label. Primary ones are green and fill on hover.
+/// A bordered button. Primary ones are white and fill on hover.
 struct Flat<'a> {
     label: &'a str,
     primary: bool,
@@ -1722,8 +1916,8 @@ impl Flat<'_> {
 
 impl egui::Widget for Flat<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        let text = self.label.to_lowercase();
-        let font = mono(12.5);
+        let text = self.label.to_string();
+        let font = sans(13.0);
         let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), FG);
         let show_icon = self.icon.filter(|_| *ICONS.get().unwrap_or(&false));
         let icon_w = if show_icon.is_some() { 20.0 } else { 0.0 };
@@ -1773,9 +1967,9 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Opti
         p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
         x += 26.0;
     }
-    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, mono(13.0), color);
+    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, sans(13.0), color);
     if let Some(b) = badge {
-        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, mono(11.5), ACCENT);
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, sans(11.5), ACCENT);
     }
     resp.clicked()
 }
@@ -1848,10 +2042,10 @@ fn setup_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
         s.text_styles.insert(Body, FontId::proportional(14.0));
-        s.text_styles.insert(Button, mono(12.5));
+        s.text_styles.insert(Button, sans(13.0));
         s.text_styles.insert(Small, FontId::proportional(12.0));
         s.text_styles.insert(Heading, semibold(16.0));
-        s.text_styles.insert(Monospace, mono(12.5));
+        s.text_styles.insert(Monospace, FontId::monospace(12.5));
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
         s.spacing.scroll = egui::style::ScrollStyle::thin();
