@@ -1489,18 +1489,18 @@ impl App {
             self.startup = Some((Instant::now(), startup::list()));
         }
         let list = self.startup.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-        let watched: Vec<String> = self.cfg.as_ref().map(|c| c.checks.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
         let busy = self.actions.iter().any(|a| a.after == After::Optimize);
         let mut watch: Option<startup::Entry> = None;
-        let mut unwatch: Option<startup::Entry> = None;
+        let mut unwatch: Option<(startup::Entry, String)> = None;
         settings_section(ui, "Startup apps");
         if list.is_empty() {
             ui.add_space(8.0);
             ui.label(RichText::new("Nothing is set to start with Windows.").color(DIM));
         }
         for e in &list {
-            let desc = format!("{}  ·  for {}", e.command, e.for_whom());
-            setting_row(ui, &e.name, &desc, |ui| {
+            let desc = format!("{}  ·  for {}", e.source(), e.for_whom());
+            let watcher = self.cfg.as_ref().ok().and_then(|c| e.watched_by(c));
+            setting_row(ui, e.label(), &desc, |ui| {
                 let label = if e.enabled { "Turn off…" } else { "Turn on…" };
                 if ui.add_enabled(!busy, flat_button(label, false)).clicked() {
                     *want = Some(Pending {
@@ -1517,9 +1517,9 @@ impl App {
                 }
                 if !e.enabled {
                     ui.add_space(8.0);
-                    if watched.contains(&e.check_id()) {
-                        if text_button(ui, "Unwatch").on_hover_text("Removes the check; the app stays off").clicked() {
-                            unwatch = Some(e.clone());
+                    if let Some(id) = &watcher {
+                        if text_button(ui, "Unwatch").on_hover_text("Removes the check that watches it; the app stays off").clicked() {
+                            unwatch = Some((e.clone(), id.clone()));
                         }
                     } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if it turns back on").clicked() {
                         watch = Some(e.clone());
@@ -1539,8 +1539,8 @@ impl App {
                 Err(err) => format!("Couldn't add the check: {err}"),
             });
         }
-        if let Some(e) = unwatch {
-            self.message = Some(match config::remove_check(&e.check_id()) {
+        if let Some((e, id)) = unwatch {
+            self.message = Some(match config::remove_check(&id) {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Startup: stopped watching {}", e.name));

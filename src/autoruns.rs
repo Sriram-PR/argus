@@ -15,7 +15,7 @@ pub fn base_service_name(name: &str) -> String {
     Regex::new(r"_[0-9a-fA-F]{4,8}$").unwrap().replace(name, "").to_string()
 }
 
-fn program_path(cmd: &str) -> String {
+pub fn program_path(cmd: &str) -> String {
     let cmd = expand_env(cmd.trim());
     let cmd = cmd.trim_start_matches(r"\??\");
     let path = if let Some(rest) = cmd.strip_prefix('"') {

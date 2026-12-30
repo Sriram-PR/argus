@@ -28,6 +28,30 @@ impl Entry {
 
     pub fn for_whom(&self) -> &'static str { if self.admin() { "all users" } else { "you" } }
 
+    /// The name without a shortcut's `.lnk`, for showing.
+    pub fn label(&self) -> &str { self.name.strip_suffix(".lnk").unwrap_or(&self.name) }
+
+    /// Where it starts from, in words: the program for Run entries, the folder for shortcuts.
+    pub fn source(&self) -> String {
+        match self.place {
+            Place::Run(_) => crate::autoruns::program_path(&self.command),
+            Place::Folder(_) => "Startup folder".into(),
+        }
+    }
+
+    /// The id of a check already watching this entry, whatever it's called.
+    pub fn watched_by(&self, cfg: &crate::config::Config) -> Option<String> {
+        use crate::config::Kind;
+        cfg.checks
+            .iter()
+            .find(|c| match (&c.kind, self.place) {
+                (Kind::StartupRun { hive, value }, Place::Run(h)) => hive.eq_ignore_ascii_case(h) && value.eq_ignore_ascii_case(&self.name),
+                (Kind::StartupFolder { scope, file }, Place::Folder(sc)) => scope.eq_ignore_ascii_case(sc) && file.eq_ignore_ascii_case(&self.name),
+                _ => false,
+            })
+            .map(|c| c.id.clone())
+    }
+
     pub fn check_id(&self) -> String { format!("startup-{}", slug(&self.name)) }
 
     /// A check that the entry stays off; argus reports it if it turns back on.
@@ -67,7 +91,7 @@ pub fn list() -> Vec<Entry> {
                 if name.is_empty() {
                     continue;
                 }
-                let command = value.to_string().trim_matches('"').to_string();
+                let command = value.to_string();
                 out.push(Entry { enabled: approved_enabled(&approved, &name), name, command, place: Place::Run(hive) });
             }
         }
