@@ -79,6 +79,13 @@ struct Running {
 
 type Job<T> = Option<Receiver<Result<T, String>>>;
 
+/// What the latest confirmed script printed, shown while it runs and until dismissed.
+struct Output {
+    name: String,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    done: Option<bool>,
+}
+
 fn spawn_job<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
@@ -120,6 +127,7 @@ pub struct App {
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
+    output: Option<Output>,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
     app_picker: bool,
@@ -162,6 +170,7 @@ impl App {
             update: None,
             update_job: None,
             show_font_license: false,
+            output: None,
             gpu_pick_job: None,
             gpu_picked: None,
             app_picker: false,
@@ -248,6 +257,9 @@ impl App {
             Err(mpsc::TryRecvError::Disconnected) => false,
         });
         for (id, name, after, r) in finished {
+            if let Some(o) = self.output.as_mut().filter(|o| o.name == name && o.done.is_none()) {
+                o.done = Some(r.is_ok());
+            }
             match after {
                 After::Recheck => {
                     self.message = Some(match r {
@@ -1387,6 +1399,45 @@ impl App {
         }
     }
 
+    /// The running script's output, newest line at the bottom.
+    fn output_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = &self.output else { return };
+        let lines = o.lines.lock().map(|v| v.clone()).unwrap_or_default();
+        if lines.is_empty() && o.done.is_some() {
+            return;
+        }
+        let mut close = false;
+        egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (state, color) = match o.done {
+                    None => ("running…", DIM),
+                    Some(true) => ("finished", DIM),
+                    Some(false) => ("failed", SIGNAL),
+                };
+                ui.label(RichText::new(&o.name).color(FG));
+                ui.label(RichText::new(state).color(color));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if o.done.is_some() && text_button(ui, "×").on_hover_text("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if lines.is_empty() {
+                ui.label(RichText::new("No output yet.").color(DIM).size(12.5));
+            } else {
+                egui::ScrollArea::vertical().max_height(150.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+                    for l in &lines {
+                        ui.add(egui::Label::new(RichText::new(l).monospace().color(DIM)).wrap());
+                    }
+                });
+            }
+        });
+        ui.add_space(10.0);
+        if close {
+            self.output = None;
+        }
+    }
+
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.pending else { return };
         let mut close = false;
@@ -1431,8 +1482,18 @@ impl App {
         if run {
             let p = self.pending.take().unwrap();
             let (id, name, after) = (p.id.clone(), p.name.clone(), p.after);
-            let rx = spawn_job(ctx, move || fix::run(&p.id, &p.name, p.kind, &p.plan, p.wait_minutes));
+            let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (sink, repaint) = (lines.clone(), ctx.clone());
+            let rx = spawn_job(ctx, move || {
+                fix::run(&p.id, &p.name, p.kind, &p.plan, p.wait_minutes, |l| {
+                    if let Ok(mut v) = sink.lock() {
+                        v.push(l.to_string());
+                    }
+                    repaint.request_repaint();
+                })
+            });
             self.message = Some(format!("Running: {name}…"));
+            self.output = Some(Output { name: name.clone(), lines, done: None });
             self.actions.push(Running { id, name, after, rx });
         } else if close {
             self.pending = None;
@@ -1458,6 +1519,7 @@ impl eframe::App for App {
                 });
                 ui.add_space(8.0);
             }
+            self.output_panel(ui);
             if let Err(e) = &self.cfg {
                 ui.label(RichText::new(format!("checks.toml: {e}")).color(SIGNAL));
                 ui.add_space(8.0);
