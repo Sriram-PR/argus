@@ -195,6 +195,92 @@ pub struct Snapshot {
     pub procs_error: Option<String>,
     pub events: Option<Vec<Event>>,
     pub whea: Option<Vec<Event>>,
+    pub crashes: Option<Vec<Crash>>,
+}
+
+/// A blue screen, unexpected shutdown, graphics driver reset or app crash from the event logs.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct Crash {
+    #[serde(rename = "Time")]
+    pub time: String,
+    #[serde(rename = "Source")]
+    pub source: String,
+    #[serde(rename = "Id")]
+    pub id: u32,
+    #[serde(rename = "Data")]
+    pub data: Vec<String>,
+    #[serde(rename = "Msg")]
+    pub msg: String,
+}
+
+/// Names for the stop codes people actually run into; others show as the bare code.
+fn stop_code_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0x0A => "IRQL_NOT_LESS_OR_EQUAL",
+        0x1A => "MEMORY_MANAGEMENT",
+        0x1E => "KMODE_EXCEPTION_NOT_HANDLED",
+        0x3B => "SYSTEM_SERVICE_EXCEPTION",
+        0x50 => "PAGE_FAULT_IN_NONPAGED_AREA",
+        0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+        0x9F => "DRIVER_POWER_STATE_FAILURE",
+        0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+        0xEF => "CRITICAL_PROCESS_DIED",
+        0x116 => "VIDEO_TDR_FAILURE",
+        0x117 => "VIDEO_TDR_TIMEOUT_DETECTED",
+        0x124 => "WHEA_UNCORRECTABLE_ERROR",
+        0x133 => "DPC_WATCHDOG_VIOLATION",
+        0x139 => "KERNEL_SECURITY_CHECK_FAILURE",
+        _ => return None,
+    })
+}
+
+fn local_time(t: &str) -> String { DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default() }
+
+/// One finding per blue screen, unexpected shutdown and driver reset; app crashes grouped per app.
+pub fn crash_findings(events: &[Crash]) -> Vec<String> {
+    let mut out = vec![];
+    let mut apps: Vec<(String, String, usize, String)> = vec![];
+    let hex = Regex::new(r"0x[0-9a-fA-F]+").unwrap();
+    for e in events {
+        let when = local_time(&e.time);
+        match (e.source.as_str(), e.id) {
+            ("Microsoft-Windows-WER-SystemErrorReporting", 1001) => {
+                let code = hex.find(&e.msg).and_then(|m| u32::from_str_radix(m.as_str().trim_start_matches("0x"), 16).ok());
+                let what = match code {
+                    Some(c) => format!("stop code 0x{c:X}{}", stop_code_name(c).map(|n| format!(" {n}")).unwrap_or_default()),
+                    None => "stop code not recorded".into(),
+                };
+                out.push(format!("Blue screen: {what} ({when})"));
+            }
+            // A blue screen also logs this, with its stop code; that one already has its own finding.
+            ("Microsoft-Windows-Kernel-Power", 41) if e.data.first().is_none_or(|c| c == "0") => {
+                out.push(format!("Unexpected shutdown: Windows restarted without shutting down cleanly ({when})"));
+            }
+            ("Display", 4101) => {
+                let driver = e.msg.split_whitespace().skip_while(|w| !w.eq_ignore_ascii_case("driver")).nth(1).unwrap_or("unknown").to_string();
+                out.push(format!("Graphics driver stopped responding and recovered: {driver} ({when})"));
+            }
+            ("Application Error", 1000) => {
+                let app = e.data.first().cloned().unwrap_or_default();
+                let module = e.data.get(3).cloned().unwrap_or_default();
+                match apps.iter_mut().find(|a| a.0.eq_ignore_ascii_case(&app)) {
+                    Some(a) => {
+                        a.2 += 1;
+                        a.3 = when;
+                    }
+                    None => apps.push((app, module, 1, when)),
+                }
+            }
+            _ => {}
+        }
+    }
+    for (app, module, n, when) in apps {
+        let times = if n == 1 { String::new() } else { format!(" {n} times") };
+        let place = if module.is_empty() || module.eq_ignore_ascii_case(&app) { String::new() } else { format!(" in {module}") };
+        out.push(format!("App crashed{times}: {app}{place} ({when})"));
+    }
+    out
 }
 
 pub fn whea_line(msg: &str) -> String {
@@ -259,6 +345,11 @@ try {
 try {
   $whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.whea = @($whea | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join "`n") } })
+} catch { }
+try {
+  $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41,1001,4101; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Microsoft-Windows-Kernel-Power','Microsoft-Windows-WER-SystemErrorReporting','Display' })
+  $app = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since } -ErrorAction SilentlyContinue)
+  $r.crashes = @(@($sys) + @($app) | Sort-Object TimeCreated | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Source = $_.ProviderName; Id = $_.Id; Data = @($_.Properties | Select-Object -First 8 | ForEach-Object { "$($_.Value)" }); Msg = (($_.Message -split "`n")[0]).Trim() } })
 } catch { }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -532,6 +623,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
     }
+    if let Some(crashes) = snap.as_ref().ok().and_then(|s| s.crashes.as_ref()) {
+        findings.extend(crash_findings(crashes));
+    }
     if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
         for e in whea {
             let when = DateTime::parse_from_rfc3339(&e.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
@@ -682,7 +776,32 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::whea_line;
+    use super::{crash_findings, whea_line, Crash};
+
+    #[test]
+    fn crashes_read_plainly() {
+        let ev = |source: &str, id: u32, data: &[&str], msg: &str| Crash { time: "2026-12-30T21:00:00+05:30".into(), source: source.into(), id, data: data.iter().map(|d| d.to_string()).collect(), msg: msg.into() };
+        let found = crash_findings(&[
+            ev("Microsoft-Windows-WER-SystemErrorReporting", 1001, &[], "The computer has rebooted from a bugcheck.  The bugcheck was: 0x00000133 (0x0000000000000001, 0x0)."),
+            ev("Microsoft-Windows-Kernel-Power", 41, &["307"], "The system has rebooted without cleanly shutting down first."),
+            ev("Microsoft-Windows-Kernel-Power", 41, &["0"], "The system has rebooted without cleanly shutting down first."),
+            ev("Display", 4101, &[], "Display driver nvlddmkm stopped responding and has successfully recovered."),
+            ev("Application Error", 1000, &["game.exe", "1.0", "0", "d3d11.dll"], ""),
+            ev("Application Error", 1000, &["game.exe", "1.0", "0", "d3d11.dll"], ""),
+            ev("Application Error", 1000, &["Other.exe", "2", "0", "Other.exe"], ""),
+        ]);
+        let found: Vec<String> = found.iter().map(|f| f.split(" (").next().unwrap().to_string()).collect();
+        assert_eq!(
+            found,
+            [
+                "Blue screen: stop code 0x133 DPC_WATCHDOG_VIOLATION",
+                "Unexpected shutdown: Windows restarted without shutting down cleanly",
+                "Graphics driver stopped responding and recovered: nvlddmkm",
+                "App crashed 2 times: game.exe in d3d11.dll",
+                "App crashed: Other.exe",
+            ]
+        );
+    }
 
     #[test]
     fn whea_message_to_one_line() {

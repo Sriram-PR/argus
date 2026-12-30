@@ -44,6 +44,10 @@ Things that appeared since the last check:
 | Driver updated / New driver installed | a non-Microsoft driver changed version or appeared |
 | New service / New scheduled task | with the program it runs and who signed it; Windows' own, signed by Microsoft and inside the Windows folder or under `\Microsoft\`, are skipped, and so are the tasks Windows creates under `\SoftLanding\` for its tips, which run no program |
 | Hardware error | Windows logged a hardware error (WHEA), such as a corrected CPU error |
+| Blue screen | the stop code, named for common ones (for example `0x133 DPC_WATCHDOG_VIOLATION`) |
+| Unexpected shutdown | Windows restarted without shutting down cleanly, such as after a freeze or power loss; left out when a blue screen explains it |
+| Graphics driver stopped responding and recovered | the driver Windows had to reset, the brief black screen some games cause |
+| App crashed | per app, with how many times since the last check and the part of it that failed |
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 
