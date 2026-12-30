@@ -27,18 +27,26 @@ pub fn register_identity() {
 
 fn xml_escape(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
 
-fn show(title: &str, line: &str, tab: &str) -> windows::core::Result<()> {
+fn show(title: &str, line: &str, tab: &str, tag: Option<&str>) -> windows::core::Result<()> {
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     let xml = format!(
-        r#"<toast launch="{PROTOCOL}:{tab}" activationType="protocol" duration="long"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        r#"<toast launch="{PROTOCOL}:{tab}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
         xml_escape(title),
         xml_escape(line)
     );
     let doc = XmlDocument::new()?;
     doc.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
+    if let Some(tag) = tag {
+        // Windows queues a second notice from the same app behind one still on screen, so the old one is
+        // taken down first and the new state shows at once.
+        let (tag, group, app) = (HSTRING::from(tag), HSTRING::from(APP_ID), HSTRING::from(APP_ID));
+        let _ = ToastNotificationManager::History()?.RemoveGroupedTagWithId(&tag, &group, &app);
+        toast.SetTag(&tag)?;
+        toast.SetGroup(&group)?;
+    }
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
 }
 
@@ -59,7 +67,14 @@ fn summary(items: &[String]) -> String {
 
 /// `tab` is the window tab a click opens.
 pub fn toast(title: &str, line: &str, tab: &str) {
-    if let Err(e) = show(title, line, tab) {
+    if let Err(e) = show(title, line, tab, None) {
+        state::log("CANTCHECK", format!("Could not show a notification: {e}"));
+    }
+}
+
+/// A notice that replaces the previous one with the same `tag` instead of waiting behind it.
+pub fn toast_replacing(tag: &str, title: &str, line: &str, tab: &str) {
+    if let Err(e) = show(title, line, tab, Some(tag)) {
         state::log("CANTCHECK", format!("Could not show a notification: {e}"));
     }
 }
