@@ -11,6 +11,7 @@ mod checks;
 mod config;
 mod fix;
 mod game;
+mod gpu;
 mod keys;
 mod leftovers;
 mod maint;

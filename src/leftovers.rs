@@ -79,7 +79,8 @@ fn in_use() -> InUse {
     InUse { paths, names }
 }
 
-fn running_programs() -> Vec<String> {
+/// Full paths of running programs, lowercase.
+pub fn running_programs() -> Vec<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, MAX_PATH};
     use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};

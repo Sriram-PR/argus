@@ -1,0 +1,176 @@
+use std::path::{Path, PathBuf};
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+
+/// Where Settings > System > Display > Graphics keeps its per-app choice, keyed by exe path.
+const KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+const POWER_SAVING: u8 = 1;
+const HIGH_PERFORMANCE: u8 = 2;
+
+/// The exes an entry stands for. Apps like Discord keep each version in its own `app-x.y.z` folder and
+/// Windows keys the preference by full path, so every version folder next to the entry's is included.
+pub fn targets(entry: &str) -> Vec<PathBuf> {
+    let path = Path::new(entry);
+    let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else { return vec![] };
+    let is_versioned = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("app-"));
+    // A launcher beside the version folders (Discord's Start menu shortcut points at one) stands for them too.
+    let has_versions = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("app-") && e.path().join(file).is_file());
+    let root = if is_versioned { dir.parent() } else { Some(dir).filter(|d| has_versions(d)) };
+    let Some(root) = root else {
+        return if path.is_file() { vec![path.to_path_buf()] } else { vec![] };
+    };
+    let mut out: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("app-"))
+        .map(|e| e.path().join(file))
+        .filter(|p| p.is_file())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A short name: the app folder for versioned apps (Discord), otherwise the exe name.
+pub fn display_name(entry: &str) -> String {
+    let path = Path::new(entry);
+    let dir = path.parent();
+    if let Some(app) = dir.filter(|d| d.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("app-"))).and_then(|d| d.parent()).and_then(|r| r.file_name()) {
+        return app.to_string_lossy().into_owned();
+    }
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| entry.to_string())
+}
+
+/// The stored value can hold other settings too (`GpuPreference=2;AutoHDREnable=1;`); only GpuPreference changes.
+fn with_preference(value: &str, pref: Option<u8>) -> String {
+    let mut parts: Vec<String> = value.split(';').filter(|p| !p.is_empty() && !p.starts_with("GpuPreference=")).map(str::to_string).collect();
+    if let Some(p) = pref {
+        parts.insert(0, format!("GpuPreference={p}"));
+    }
+    parts.iter().map(|p| format!("{p};")).collect()
+}
+
+/// Sets every listed app to the NVIDIA GPU when plugged in and the integrated one on battery.
+/// Returns the names of apps whose setting changed.
+pub fn apply(entries: &[String], plugged_in: bool) -> Vec<String> {
+    let pref = if plugged_in { HIGH_PERFORMANCE } else { POWER_SAVING };
+    let Ok((key, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY) else { return vec![] };
+    let mut changed = vec![];
+    for entry in entries {
+        let mut any = false;
+        for exe in targets(entry) {
+            let name = exe.display().to_string();
+            let old: String = key.get_value(&name).unwrap_or_default();
+            let new = with_preference(&old, Some(pref));
+            if old != new && key.set_value(&name, &new).is_ok() {
+                any = true;
+            }
+        }
+        if any {
+            changed.push(display_name(entry));
+        }
+    }
+    changed
+}
+
+/// Hands an app back to Windows' default choice.
+pub fn clear(entry: &str) {
+    let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(KEY, KEY_READ | KEY_SET_VALUE) else { return };
+    for exe in targets(entry) {
+        let name = exe.display().to_string();
+        let Ok(old) = key.get_value::<String, _>(&name) else { continue };
+        let new = with_preference(&old, None);
+        let _ = if new.is_empty() { key.delete_value(&name) } else { key.set_value(&name, &new) };
+    }
+}
+
+/// Set by Windows the moment the PC is plugged in or unplugged; the tray loop picks it up within a quarter second.
+pub static POWER_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks Windows to call back on every switch between mains and battery, instead of polling for it.
+pub fn watch_power_source() {
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::System::Power::{PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+    const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
+    unsafe extern "system" fn on_change(_: *const core::ffi::c_void, _: u32, _: *const core::ffi::c_void) -> u32 {
+        POWER_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        0
+    }
+    // Windows reads these parameters for as long as the registration lives, which is the tray app's lifetime.
+    let params = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(on_change), Context: std::ptr::null_mut() }));
+    let mut handle = std::ptr::null_mut();
+    unsafe {
+        PowerSettingRegisterNotification(&GUID_ACDC_POWER_SOURCE, DEVICE_NOTIFY_CALLBACK, params as *mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS as *mut core::ffi::c_void, &mut handle);
+    }
+}
+
+#[derive(serde::Deserialize, Clone)]
+pub struct App {
+    pub name: String,
+    pub path: String,
+}
+
+/// Apps from the Start menu, with each shortcut resolved to the exe it starts.
+pub fn start_menu_apps() -> Result<Vec<App>, String> {
+    let script = r#"$shell = New-Object -ComObject WScript.Shell
+$best = @{}
+foreach ($d in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))) {
+    Get-ChildItem -Path $d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+        $l = $shell.CreateShortcut($_.FullName)
+        $t = $l.TargetPath
+        if ($t -notlike '*.exe' -or -not (Test-Path -LiteralPath $t)) { return }
+        if ((Split-Path $t -Leaf) -ieq 'Update.exe' -and $l.Arguments -match '--processStart\s+"?([^"\s]+)') {
+            $t = Join-Path (Split-Path $t) $Matches[1]
+        }
+        if ($_.BaseName -match 'uninstall|readme|help|website|manual|reset' -or $t -match '\\Windows\\') { return }
+        $key = $t.ToLower()
+        if (-not $best.ContainsKey($key) -or $_.BaseName.Length -lt $best[$key].name.Length) { $best[$key] = [pscustomobject]@{ name = $_.BaseName; path = $t } }
+    }
+}
+ConvertTo-Json -Compress -InputObject @($best.Values | Sort-Object name)"#;
+    crate::maint::powershell_json(script, std::time::Duration::from_secs(60))
+}
+
+/// Opens Windows' file picker for an exe. Runs on a worker thread; the picker is kept on top of argus.
+pub fn pick_exe() -> Result<Option<String>, String> {
+    let script = "Add-Type -AssemblyName System.Windows.Forms\n$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }\n$d = New-Object System.Windows.Forms.OpenFileDialog -Property @{ Filter = 'Programs (*.exe)|*.exe'; Title = 'Choose an app' }\nif ($d.ShowDialog($owner) -eq 'OK') { $d.FileName }";
+    let out = crate::checks::powershell().args(["-NoProfile", "-STA", "-Command", script]).output().map_err(|e| e.to_string())?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((!path.is_empty()).then_some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_gpu_preference_changes() {
+        assert_eq!(with_preference("", Some(2)), "GpuPreference=2;");
+        assert_eq!(with_preference("GpuPreference=1;AutoHDREnable=1;", Some(2)), "GpuPreference=2;AutoHDREnable=1;");
+        assert_eq!(with_preference("AppStatus=0;", Some(1)), "GpuPreference=1;AppStatus=0;");
+        assert_eq!(with_preference("GpuPreference=2;", None), "");
+        assert_eq!(with_preference("GpuPreference=2;AppStatus=0;", None), "AppStatus=0;");
+    }
+
+    #[test]
+    fn versioned_apps_cover_every_version() {
+        let root = std::env::temp_dir().join(format!("argus-gpu-test-{}", std::process::id()));
+        for v in ["app-1.0.1", "app-1.0.2", "packages"] {
+            std::fs::create_dir_all(root.join(v)).unwrap();
+        }
+        for v in ["app-1.0.1", "app-1.0.2"] {
+            std::fs::write(root.join(v).join("Discord.exe"), b"").unwrap();
+        }
+        let entry = root.join("app-1.0.1").join("Discord.exe").display().to_string();
+        let found = targets(&entry);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(display_name(&entry), root.file_name().unwrap().to_string_lossy());
+        std::fs::write(root.join("Discord.exe"), b"").unwrap();
+        assert_eq!(targets(&root.join("Discord.exe").display().to_string()).len(), 2, "a launcher beside the versions stands for them");
+        let plain = root.join("packages").join("tool.exe");
+        std::fs::write(&plain, b"").unwrap();
+        assert_eq!(targets(&plain.display().to_string()), vec![plain.clone()]);
+        assert_eq!(display_name(&plain.display().to_string()), "tool");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

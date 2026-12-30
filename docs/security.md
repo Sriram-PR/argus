@@ -21,6 +21,7 @@ argus only changes something when you ask it to:
 | **Delete…** in Cleanup | moves the folder to the Recycle Bin | for folders outside your user folder |
 | **Restore** in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
 | **Update…** | downloads, verifies and swaps the exe | no |
+| Apps in **Graphics by power source** | sets each app's GPU choice under `HKCU`, again whenever the power source changes | no |
 
 Admin steps go through the normal Windows admin prompt; argus never stores or asks for a password. Every script you confirm is saved with its result in the `fixes` folder, and each run is written to the log.
 

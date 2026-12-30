@@ -181,6 +181,9 @@ pub fn run() {
     let mut last_poll = std::time::Instant::now();
     let mut game = crate::game::Watch::default();
     let mut last_game_poll = std::time::Instant::now();
+    let mut gpu_power: Option<bool> = None;
+    let mut gpu_checked = std::time::Instant::now();
+    crate::gpu::watch_power_source();
 
     let start_run = |tx: mpsc::Sender<Result<checks::Outcome, String>>| {
         std::thread::spawn(move || {
@@ -226,6 +229,32 @@ pub fn run() {
         if last_game_poll.elapsed().as_secs() >= 5 {
             last_game_poll = std::time::Instant::now();
             game.update(user_busy(), &st.settings);
+        }
+
+        // Windows signals a plugged-in/battery switch at once; the minute-by-minute pass covers new app versions
+        // (Discord updates often) and any signal that was missed.
+        let power_event = crate::gpu::POWER_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed);
+        if !st.settings.gpu_by_power.is_empty() && (power_event || gpu_power.is_none() || gpu_checked.elapsed().as_secs() >= 60) {
+            let plugged = !crate::game::on_battery();
+            let power_changed = gpu_power.is_some_and(|p| p != plugged);
+            gpu_power = Some(plugged);
+            gpu_checked = std::time::Instant::now();
+            let changed = crate::gpu::apply(&st.settings.gpu_by_power, plugged);
+            if !changed.is_empty() {
+                let which = if plugged { "discrete" } else { "integrated" };
+                state::log("INFO", format!("Graphics by power source: {} set to the {which} GPU", changed.join(", ")));
+                // One notice per switch, and only when a selected app is open, since those keep their GPU until restarted.
+                if power_changed && st.settings.notifications {
+                    let running = crate::leftovers::running_programs();
+                    let any_open = st.settings.gpu_by_power.iter().any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
+                    if any_open {
+                        let source = if plugged { "Plugged in" } else { "On battery" };
+                        notify::toast_replacing("gpu", "argus", &format!("{source}: your selected apps use the {which} GPU. Open ones switch after a restart."), "settings");
+                    }
+                }
+            }
+        } else if st.settings.gpu_by_power.is_empty() {
+            gpu_power = None;
         }
 
         let now = Local::now();

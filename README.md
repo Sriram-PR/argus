@@ -33,7 +33,7 @@ Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 - [Installing, updating and removing](docs/install.md)
 - [Using argus](docs/using-argus.md): every tab, notifications and the tray
 - [Writing checks](docs/checks.md): the full `checks.toml` reference
-- [Gaming, Keep awake and the Copilot key](docs/gaming-and-keyboard.md)
+- [Gaming, graphics, Keep awake and the Copilot key](docs/gaming-and-keyboard.md)
 - [What argus reads, changes and sends](docs/security.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Development](docs/development.md): building, layout, CI and releases

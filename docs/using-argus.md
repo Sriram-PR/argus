@@ -73,4 +73,4 @@ Check each folder before deleting it: some belong to apps that are still install
 
 ## Settings
 
-Check timing, gaming, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
+Check timing, gaming, graphics by power source, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.

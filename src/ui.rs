@@ -120,7 +120,12 @@ pub struct App {
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
-
+    gpu_pick_job: Job<Option<String>>,
+    gpu_picked: Option<String>,
+    app_picker: bool,
+    app_search: String,
+    apps: Option<Result<Vec<crate::gpu::App>, String>>,
+    apps_job: Job<Vec<crate::gpu::App>>,
 }
 
 impl App {
@@ -157,7 +162,12 @@ impl App {
             update: None,
             update_job: None,
             show_font_license: false,
-
+            gpu_pick_job: None,
+            gpu_picked: None,
+            app_picker: false,
+            app_search: String::new(),
+            apps: None,
+            apps_job: None,
         }
     }
 
@@ -288,6 +298,21 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.drivers = r.ok();
                 self.drivers_job = None;
+            }
+        }
+        if let Some(rx) = &self.apps_job {
+            if let Ok(r) = rx.try_recv() {
+                self.apps = Some(r);
+                self.apps_job = None;
+            }
+        }
+        if let Some(rx) = &self.gpu_pick_job {
+            if let Ok(r) = rx.try_recv() {
+                self.gpu_pick_job = None;
+                match r {
+                    Ok(p) => self.gpu_picked = p,
+                    Err(e) => self.message = Some(format!("Couldn't open the file picker: {e}")),
+                }
             }
         }
         if let Some(rx) = &self.update_job {
@@ -1101,6 +1126,51 @@ impl App {
             changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(200.0)).changed();
         });
 
+        settings_section(ui, "Graphics by power source");
+        setting_row(ui, "Add an app", "Selected apps use the discrete GPU when plugged in and the integrated GPU on battery. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
+            if self.gpu_pick_job.is_some() {
+                ui.label(RichText::new("choosing…").color(DIM));
+            } else if ui.add(flat_button("Choose app…", false)).clicked() {
+                self.app_picker = true;
+                self.app_search.clear();
+                if self.apps.is_none() && self.apps_job.is_none() {
+                    let ctx = ui.ctx().clone();
+                    self.apps_job = Some(spawn_job(&ctx, crate::gpu::start_menu_apps));
+                }
+            }
+        });
+        if let Some(path) = self.gpu_picked.take() {
+            if !s.gpu_by_power.contains(&path) {
+                crate::gpu::apply(std::slice::from_ref(&path), !crate::game::on_battery());
+                state::log("INFO", format!("Graphics by power source: added {}", crate::gpu::display_name(&path)));
+                s.gpu_by_power.push(path);
+                changed = true;
+            }
+        }
+        if !s.gpu_by_power.is_empty() {
+            ui.add_space(16.0);
+            group_heading(ui, "Selected apps");
+            let mut remove: Option<String> = None;
+            for entry in &s.gpu_by_power {
+                let desc = match crate::gpu::targets(entry).len() {
+                    0 => format!("{entry}  ·  not found"),
+                    1 => entry.clone(),
+                    _ => format!("{entry}  ·  covers updates"),
+                };
+                setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
+                    if text_button(ui, "Remove").clicked() {
+                        remove = Some(entry.clone());
+                    }
+                });
+            }
+            if let Some(entry) = remove {
+                crate::gpu::clear(&entry);
+                s.gpu_by_power.retain(|e| *e != entry);
+                state::log("INFO", format!("Graphics by power source: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
+                changed = true;
+            }
+        }
+
         settings_section(ui, "Keep awake");
         let on = awake::wanted(&s, now) != awake::Want::Off;
         let current = if !on {
@@ -1250,6 +1320,73 @@ impl App {
         );
     }
 
+    /// Start-menu apps to add to Graphics by power source, with Browse for anything else.
+    fn app_picker(&mut self, ctx: &egui::Context) {
+        if !self.app_picker {
+            return;
+        }
+        let listed = self.st.settings.gpu_by_power.clone();
+        let mut pick: Option<String> = None;
+        let mut browse = false;
+        let mut close = false;
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("app-picker")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.label(RichText::new("Choose an app").font(semibold(16.0)).color(FG));
+            ui.add_space(10.0);
+            filter_box(ui, &mut self.app_search, "Filter apps…");
+            ui.add_space(8.0);
+            let q = self.app_search.to_lowercase();
+            egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| match &self.apps {
+                None => {
+                    ui.label(RichText::new("Reading the Start menu…").color(DIM));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Couldn't read the Start menu: {e}")).color(SIGNAL));
+                }
+                Some(Ok(apps)) => {
+                    let w = ui.available_width();
+                    for a in apps.iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.path.to_lowercase().contains(&q)) {
+                        let added = listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), if added { Sense::hover() } else { Sense::click() });
+                        if resp.hovered() && !added {
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))).layout(Layout::top_down(Align::Min)));
+                        row.label(RichText::new(&a.name).color(if added { DIM } else { FG }));
+                        row.add(egui::Label::new(RichText::new(if added { format!("added  ·  {}", a.path) } else { a.path.clone() }).color(DIM).size(12.0)).truncate());
+                        if resp.clicked() && !added {
+                            pick = Some(a.path.clone());
+                        }
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if text_button(ui, "Browse for another app…").clicked() {
+                    browse = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(flat_button("Cancel", false)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if browse {
+            self.gpu_pick_job = Some(spawn_job(ctx, crate::gpu::pick_exe));
+            close = true;
+        }
+        if let Some(p) = pick {
+            self.gpu_picked = Some(p);
+            close = true;
+        }
+        if close {
+            self.app_picker = false;
+        }
+    }
+
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.pending else { return };
         let mut close = false;
@@ -1343,6 +1480,7 @@ impl eframe::App for App {
             }
         });
         self.confirm_dialog(&ctx);
+        self.app_picker(&ctx);
     }
 }
 

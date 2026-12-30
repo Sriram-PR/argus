@@ -1,4 +1,4 @@
-# Gaming, Keep awake and the Copilot key
+# Gaming, graphics, Keep awake and the Copilot key
 
 These all run in the **tray app**, so they only work while it's running.
 
@@ -14,6 +14,14 @@ Every 5 seconds the tray app checks whether a full-screen game has just started.
 - **a VPN is connected**: a network adapter that's up and whose name or description contains one of the words in **Settings → Gaming → VPN adapter words** (default `vpn, wireguard`, which catches Proton VPN's "ProtonVPN / WireGuard Tunnel").
 
 Windows holds notifications back while a game is full screen, so each warning also plays the system alert sound, which isn't held. Each warning shows at most once every 30 minutes, so alt-tabbing doesn't repeat it.
+
+## Graphics by power source
+
+**Settings → Graphics by power source** lists the apps you select, under **Selected apps**. They use the discrete GPU when the PC is plugged in and the integrated GPU on battery. **Choose app…** lists the apps in your Start menu, with a filter; **Browse for another app…** picks any other exe. **Remove** hands an app back to Windows' own choice.
+
+argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you restart it; if a selected app is open when you plug in or unplug, one notification says so.
+
+Some apps, Discord among them, install each version in its own `app-x.y.z` folder, and Windows keeps the choice per exe path. For those, argus covers every version folder and checks again every minute, so an update doesn't undo it.
 
 ## Keep awake
 
