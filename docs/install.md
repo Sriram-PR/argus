@@ -29,7 +29,7 @@ Everything argus keeps is in `%LOCALAPPDATA%\argus` (`C:\Users\<you>\AppData\Loc
 | `argus.log` | what changed and when; trimmed to the last 2,000 lines |
 | `fixes\` | every fix and maintenance script you confirmed, with its result |
 | `icon.png` | the icon notifications use |
-| `backups\` | your previous `checks.toml`, each time a preset or a restore replaced it |
+| `backups\` | your previous `checks.toml`, each time a preset, a restore or removing a check changed it |
 | `app-state.bad-*.json` | only if `app-state.json` couldn't be read: the unreadable copy, kept aside |
 | `keytest.log` | only after running `argus.exe --keytest` |
 

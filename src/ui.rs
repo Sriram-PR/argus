@@ -148,6 +148,7 @@ pub struct App {
     output: Option<Output>,
     preset_confirm: Option<&'static str>,
     backup_picker: bool,
+    remove_confirm: Option<(String, String)>,
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
@@ -198,6 +199,7 @@ impl App {
             output: None,
             preset_confirm: None,
             backup_picker: false,
+            remove_confirm: None,
             tweak_states: None,
             startup: None,
             add_check: None,
@@ -687,6 +689,12 @@ impl App {
                         ui.add_space(12.0);
                         if text_button(ui, if muted { "Unmute" } else { "Mute" }).clicked() {
                             mute_toggle = Some((c.id.clone(), !muted, c.name.clone()));
+                        }
+                    }
+                    if hovered {
+                        ui.add_space(12.0);
+                        if text_button(ui, "Remove…").clicked() {
+                            self.remove_confirm = Some((c.id.clone(), c.name.clone()));
                         }
                     }
                 });
@@ -1189,7 +1197,7 @@ impl App {
         });
         let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
         if backup_count > 0 {
-            setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset or restore replaced it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
+            setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
                 if text_button(ui, "Restore…").clicked() {
                     self.backup_picker = true;
                 }
@@ -1865,6 +1873,48 @@ impl App {
         }
     }
 
+    /// Asks before taking a check out of checks.toml, which is backed up first.
+    fn remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, name)) = self.remove_confirm.clone() else { return };
+        let (mut remove, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("remove-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new(format!("Remove \"{name}\"?")).font(semibold(16.0)).color(FG));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.").color(DIM)).wrap());
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Remove", true)).clicked() {
+                    remove = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if remove {
+            self.message = Some(match config::backup_current().and_then(|_| config::remove_check(&id)) {
+                Ok(true) => {
+                    let _ = state::update(|s| {
+                        s.results.retain(|r| r.id != id);
+                        s.muted.retain(|m| *m != id);
+                    });
+                    self.reload_state();
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Removed check: {name}"));
+                    format!("Removed: {name}. The previous checks.toml is in backups.")
+                }
+                Ok(false) => format!("{name} wasn't found in checks.toml."),
+                Err(e) => format!("Couldn't remove the check: {e}"),
+            });
+        }
+        if remove || close {
+            self.remove_confirm = None;
+        }
+    }
+
     /// Asks before a preset replaces checks.toml.
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
@@ -2075,6 +2125,7 @@ impl eframe::App for App {
         self.preset_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.add_check_dialog(&ctx);
+        self.remove_dialog(&ctx);
     }
 }
 

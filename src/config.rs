@@ -170,7 +170,7 @@ impl Kind {
 }
 
 /// Copies checks.toml to backups\checks-<time>.toml, if there is one. Returns the backup's path.
-fn backup_current() -> Result<Option<PathBuf>, String> {
+pub fn backup_current() -> Result<Option<PathBuf>, String> {
     let path = checks_file();
     if !path.exists() {
         return Ok(None);
