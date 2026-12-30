@@ -7,7 +7,7 @@ Windows 11 on x64. argus has only been tested on Windows 11 Home 25H2.
 ## Install
 
 1. Download `argus.exe` from the [Releases](https://github.com/Sriram-PR/argus/releases) page.
-2. Put it in a folder of your own, for example `%USERPROFILE%\Tools\argus`.
+2. Put it in a folder of your own.
 3. Run it. A small dot appears in the tray.
 4. Click the dot to open the window, go to **Settings → Startup** and turn on **Start with Windows**.
 5. Adjust the checks to your PC: see [Writing checks](checks.md).
@@ -20,7 +20,7 @@ Get-FileHash .\argus.exe -Algorithm SHA256
 
 ## Data folder
 
-Everything argus keeps is in `%USERPROFILE%\Tools\argus`, wherever the exe itself is:
+Everything argus keeps is in `%LOCALAPPDATA%\argus` (`C:\Users\<you>\AppData\Local\argus`), wherever the exe itself is. Earlier versions used `%USERPROFILE%\Tools\argus`; on first start a newer version moves everything from there except exe files, and the log notes the move.
 
 | file | what it is |
 |---|---|
@@ -53,7 +53,7 @@ argus.exe --keytest       log every key event for 20 seconds to keytest.log
 
 1. In **Settings → Startup**, turn off **Start with Windows**.
 2. Right-click the tray dot and choose **Quit (stop watching)**.
-3. Delete `argus.exe` and the `%USERPROFILE%\Tools\argus` folder.
+3. Delete `argus.exe` and the `%LOCALAPPDATA%\argus` folder.
 4. Remove what argus registered for your account (all under `HKCU`, no admin needed):
 
 ```powershell

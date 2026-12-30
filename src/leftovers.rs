@@ -153,6 +153,8 @@ pub fn scan(ignored: &[String]) -> Vec<Leftover> {
             dirs.extend(rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.') && e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
         }
     }
+    let own = crate::config::data_dir();
+    dirs.retain(|d| *d != own);
     let mut out = vec![];
     for dir in dirs {
         let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();

@@ -24,6 +24,7 @@ mod update;
 
 fn main() {
     update::clean_old();
+    config::move_old_data();
     let _ = std::fs::create_dir_all(config::data_dir());
     let arg = std::env::args().nth(1).unwrap_or_default();
     match arg.as_str() {

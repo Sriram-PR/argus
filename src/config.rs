@@ -27,9 +27,51 @@ pub const PRESETS: &[Preset] = &[
 ];
 
 pub fn data_dir() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    home.join("Tools").join("argus")
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("AppData").join("Local")
+    });
+    local.join("argus")
 }
+
+/// Earlier versions kept their data in %USERPROFILE%\Tools\argus, often next to the exe itself.
+fn old_data_dir() -> Option<PathBuf> { std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Tools").join("argus")) }
+
+/// Moves argus's files from the old data folder once, leaving any exe there in place.
+/// Runs under a lock: after an update the tray and the window start together, and the second must not
+/// create fresh files in the new folder while the first is still moving the old ones.
+pub fn move_old_data() {
+    let lock = (0..100).find_map(|_| {
+        crate::state::SingleInstance::try_new("Local\\argus-move-data").or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            None
+        })
+    });
+    let (Some(old), new) = (old_data_dir(), data_dir()) else { return };
+    let has_data = |d: &std::path::Path| d.join("app-state.json").exists() || d.join("checks.toml").exists();
+    if !has_data(&old) || has_data(&new) {
+        return;
+    }
+    let moved = move_files(&old, &new);
+    crate::state::log("INFO", format!("Moved argus's data ({moved} items) from {} to {}", old.display(), new.display()));
+    drop(lock);
+}
+
+/// Moves everything but exes from `old` into `new`, removing `old` if that empties it. Returns how many items moved.
+fn move_files(old: &std::path::Path, new: &std::path::Path) -> usize {
+    let _ = std::fs::create_dir_all(new);
+    let mut moved = 0;
+    for e in std::fs::read_dir(old).into_iter().flatten().flatten() {
+        if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        if std::fs::rename(e.path(), new.join(e.file_name())).is_ok() {
+            moved += 1;
+        }
+    }
+    let _ = std::fs::remove_dir(old);
+    moved
+}
+
 pub fn checks_file() -> PathBuf { data_dir().join("checks.toml") }
 pub fn log_file() -> PathBuf { data_dir().join("argus.log") }
 pub fn state_file() -> PathBuf { data_dir().join("app-state.json") }
@@ -281,6 +323,22 @@ mod tests {
         assert!(removed);
         assert_eq!(out, "# top\n[[check]]\nid = \"a\"\nname = \"A\"\n\n[[check]]\nid = \"b\"\nname = \"B\"\n");
         assert!(!without_check(text, "nope").1);
+    }
+
+    #[test]
+    fn old_data_moves_but_the_exe_stays() {
+        let root = std::env::temp_dir().join(format!("argus-move-{}", std::process::id()));
+        let (old, new) = (root.join("Tools").join("argus"), root.join("Local").join("argus"));
+        std::fs::create_dir_all(old.join("fixes")).unwrap();
+        for f in ["checks.toml", "app-state.json", "argus.exe", "argus.old.exe"] {
+            std::fs::write(old.join(f), f).unwrap();
+        }
+        std::fs::write(old.join("fixes").join("a.ps1"), "x").unwrap();
+        assert_eq!(move_files(&old, &new), 3);
+        assert_eq!(std::fs::read_to_string(new.join("checks.toml")).unwrap(), "checks.toml");
+        assert!(new.join("fixes").join("a.ps1").exists() && new.join("app-state.json").exists());
+        assert!(old.join("argus.exe").exists() && old.join("argus.old.exe").exists() && !new.join("argus.exe").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
