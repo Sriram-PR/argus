@@ -127,22 +127,59 @@ impl Kind {
     }
 }
 
-/// Replaces checks.toml with a preset, first copying the current file to backups\checks-<time>.toml.
-/// Returns the backup's path, if there was a file to back up.
+/// Copies checks.toml to backups\checks-<time>.toml, if there is one. Returns the backup's path.
+fn backup_current() -> Result<Option<PathBuf>, String> {
+    let path = checks_file();
+    if !path.exists() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(backups_dir()).map_err(|e| e.to_string())?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let to = (1..).map(|n| backups_dir().join(if n == 1 { format!("checks-{stamp}.toml") } else { format!("checks-{stamp}-{n}.toml") })).find(|p| !p.exists()).unwrap();
+    std::fs::copy(&path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
+    Ok(Some(to))
+}
+
+/// Replaces checks.toml with a preset after backing up the current file. Returns the backup's path.
 pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
     let preset = PRESETS.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown preset '{id}'"))?;
     parse(preset.toml)?;
-    let path = checks_file();
-    let backup = if path.exists() {
-        std::fs::create_dir_all(backups_dir()).map_err(|e| e.to_string())?;
-        let to = backups_dir().join(format!("checks-{}.toml", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-        std::fs::copy(&path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
-        Some(to)
-    } else {
-        None
-    };
+    let backup = backup_current()?;
     std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, preset.toml).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    std::fs::write(checks_file(), preset.toml).map_err(|e| format!("could not write checks.toml: {e}"))?;
+    Ok(backup)
+}
+
+pub struct Backup {
+    pub path: PathBuf,
+    pub when: chrono::DateTime<chrono::Local>,
+    /// None if the file can't be read as checks.
+    pub checks: Option<usize>,
+}
+
+/// Saved copies of checks.toml, newest first.
+pub fn backups() -> Vec<Backup> {
+    let mut list: Vec<Backup> = std::fs::read_dir(backups_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+        .filter_map(|e| {
+            let when = e.metadata().ok()?.modified().ok()?.into();
+            let checks = std::fs::read_to_string(e.path()).ok().and_then(|t| parse(&t).ok()).map(|c| c.checks.len());
+            Some(Backup { path: e.path(), when, checks })
+        })
+        .collect();
+    list.sort_by_key(|b| std::cmp::Reverse(b.when));
+    list
+}
+
+/// Puts a backup back as checks.toml, first backing up the current file so this can be undone too.
+pub fn restore_backup(from: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let text = std::fs::read_to_string(from).map_err(|e| e.to_string())?;
+    parse(&text)?;
+    let backup = backup_current()?;
+    std::fs::write(checks_file(), text).map_err(|e| format!("could not write checks.toml: {e}"))?;
     Ok(backup)
 }
 

@@ -4,6 +4,8 @@ Checks live in `checks.toml` in the data folder (`%USERPROFILE%\Tools\argus`). O
 
 **Settings → Start from a preset** replaces `checks.toml` with a ready-made set: **Common**, or **Author's setup** (the checks argus was built around, many of which only make sense on that PC). The current file is first copied to `backups\checks-<date>-<time>.toml` in the data folder.
 
+**Settings → Backups → Restore…** lists those copies by date with how many checks each has, and puts the one you pick back as `checks.toml`, again backing up the current file first. Presets are fixed sets built into argus; a backup is your own file as it was, edits included.
+
 After editing, open **Settings → Your checks → Reload**, or restart argus. Checks are only read, never changed, unless you press a check's **Fix…** button and confirm.
 
 ## Layout of a check

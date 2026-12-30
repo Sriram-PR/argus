@@ -131,6 +131,7 @@ pub struct App {
     show_font_license: bool,
     output: Option<Output>,
     preset_confirm: Option<&'static str>,
+    backup_picker: bool,
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
     restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
@@ -177,6 +178,7 @@ impl App {
             show_font_license: false,
             output: None,
             preset_confirm: None,
+            backup_picker: false,
             tweak_states: None,
             restore_point: true,
             gpu_pick_job: None,
@@ -1147,6 +1149,14 @@ impl App {
                 let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
             }
         });
+        let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
+        if backup_count > 0 {
+            setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset or restore replaced it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
+                if text_button(ui, "Restore…").clicked() {
+                    self.backup_picker = true;
+                }
+            });
+        }
         setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
             for p in config::PRESETS.iter().rev() {
                 if text_button(ui, p.name).on_hover_text(p.description).clicked() {
@@ -1521,6 +1531,70 @@ impl App {
         }
     }
 
+    /// Lists the saved copies of checks.toml; picking one puts it back.
+    fn backup_dialog(&mut self, ctx: &egui::Context) {
+        if !self.backup_picker {
+            return;
+        }
+        let list = config::backups();
+        let mut restore: Option<std::path::PathBuf> = None;
+        let mut close = false;
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("backup-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new("Restore a backup").font(semibold(16.0)).color(FG));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new("Puts the chosen copy back as checks.toml. Your current file is backed up first, so you can come back to it.").color(DIM)).wrap());
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                for b in &list {
+                    ui.horizontal(|ui| {
+                        fixed(ui, 200.0, |ui| {
+                            ui.label(RichText::new(b.when.format("%d %b %Y %H:%M:%S").to_string()).color(FG));
+                        });
+                        match b.checks {
+                            Some(n) => {
+                                ui.label(RichText::new(format!("{n} check{}", if n == 1 { "" } else { "s" })).color(DIM));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if text_button(ui, "Restore").clicked() {
+                                        restore = Some(b.path.clone());
+                                    }
+                                });
+                            }
+                            None => {
+                                ui.label(RichText::new("can't be read as checks").color(SIGNAL));
+                            }
+                        }
+                    });
+                }
+            });
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Close", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if let Some(from) = restore {
+            let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.message = Some(match config::restore_backup(&from) {
+                Ok(backup) => {
+                    state::log("INFO", format!("Checks restored from backups\\{name}"));
+                    self.cfg = config::load();
+                    match backup {
+                        Some(b) => format!("Restored {name}. The file it replaced is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        None => format!("Restored {name}."),
+                    }
+                }
+                Err(e) => format!("Couldn't restore the backup: {e}"),
+            });
+            close = true;
+        }
+        if close {
+            self.backup_picker = false;
+        }
+    }
+
     /// Asks before a preset replaces checks.toml.
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
@@ -1729,6 +1803,7 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx);
         self.app_picker(&ctx);
         self.preset_dialog(&ctx);
+        self.backup_dialog(&ctx);
     }
 }
 
