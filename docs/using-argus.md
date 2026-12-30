@@ -42,7 +42,7 @@ Things that appeared since the last check:
 | New Store app installed | a Store app that wasn't there before |
 | Removed app downloaded / installed / added to the default apps | Windows brought back a Store app listed in `[watch]` |
 | Driver updated / New driver installed | a non-Microsoft driver changed version or appeared |
-| New service / New scheduled task | with the program it runs and who signed it; Windows' own, signed by Microsoft and inside the Windows folder or under `\Microsoft\`, are skipped |
+| New service / New scheduled task | with the program it runs and who signed it; Windows' own, signed by Microsoft and inside the Windows folder or under `\Microsoft\`, are skipped, and so are the tasks Windows creates under `\SoftLanding\` for its tips, which run no program |
 | Hardware error | Windows logged a hardware error (WHEA), such as a corrected CPU error |
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.

@@ -67,6 +67,8 @@ pub fn services() -> Vec<Item> {
 
 pub fn tasks(list: &[Task]) -> Vec<Item> {
     list.iter()
+        // Windows creates these per account for its tips and notifications, with new names over time; they run no program.
+        .filter(|t| !(t.path.to_ascii_lowercase().starts_with(r"\softlanding\") && program_path(&t.run).is_empty()))
         .map(|t| {
             let key = format!("{}{}", t.path, t.name);
             let exe = program_path(&t.run);
@@ -148,6 +150,14 @@ mod tests {
         assert!(program_path(r"System32\drivers\y.sys").to_ascii_lowercase().ends_with(r"\system32\drivers\y.sys"));
         assert_eq!(program_path(r"\??\C:\Foo\z.sys"), r"C:\Foo\z.sys");
         assert_eq!(program_path(""), "");
+    }
+
+    #[test]
+    fn windows_tip_tasks_skipped_unless_they_run_a_program() {
+        let t = |path: &str, run: &str| Task { path: path.into(), name: "T".into(), state: "Ready".into(), run: run.into() };
+        let items = tasks(&[t(r"\SoftLanding\S-1-5-21-1\", ""), t(r"\SoftLanding\S-1-5-21-1\", r"C:\Users\x\evil.exe"), t(r"\", "")]);
+        let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, [r"\SoftLanding\S-1-5-21-1\T", r"\T"]);
     }
 
     #[test]
