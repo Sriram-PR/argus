@@ -283,6 +283,10 @@ impl App {
                             s.tweak_undo.remove(&tid);
                         });
                         self.reload_state();
+                        // A watch on a setting you just undid would only report it as changed back.
+                        if config::remove_check(&format!("tweak-{tid}")).unwrap_or(false) {
+                            self.cfg = config::load();
+                        }
                     }
                     self.message = Some(match r {
                         Ok(_) => format!("{name}: done."),
@@ -1440,6 +1444,7 @@ impl App {
         let busy = self.actions.iter().any(|a| a.after == After::Optimize);
         let mut want: Option<Pending> = None;
         let mut watch: Option<&'static optimize::Tweak> = None;
+        let mut unwatch: Option<&'static optimize::Tweak> = None;
 
         ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(DIM)).wrap());
         for cat in optimize::Category::ALL {
@@ -1479,7 +1484,9 @@ impl App {
                     if *st == optimize::State::On {
                         ui.add_space(8.0);
                         if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
-                            ui.label(RichText::new("watched").color(DIM)).on_hover_text("argus tells you if Windows turns this back");
+                            if text_button(ui, "Unwatch").on_hover_text("Removes the check; the setting stays as it is").clicked() {
+                                unwatch = Some(t);
+                            }
                         } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if Windows turns this back").clicked() {
                             watch = Some(t);
                         }
@@ -1488,6 +1495,15 @@ impl App {
                     ui.label(RichText::new(label).color(color));
                 });
             }
+        }
+        if let Some(t) = unwatch {
+            self.message = Some(match config::remove_check(&format!("tweak-{}", t.id)) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    format!("Stopped watching: {}. The setting itself is unchanged.", t.name)
+                }
+                Err(e) => format!("Couldn't remove the check: {e}"),
+            });
         }
         if let Some(t) = watch {
             self.message = Some(match config::add_check(&optimize::check_toml(t)) {

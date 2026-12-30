@@ -159,6 +159,44 @@ pub fn add_check(check: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| e.to_string())
 }
 
+/// Removes the `[[check]]` with this id from checks.toml, leaving the rest of the file as written.
+pub fn remove_check(id: &str) -> Result<bool, String> {
+    let path = checks_file();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let (out, removed) = without_check(&text, id);
+    if removed {
+        parse(&out)?;
+        std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
+fn without_check(text: &str, id: &str) -> (String, bool) {
+    let target = format!("id = \"{id}\"");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<&str> = vec![];
+    let mut removed = false;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == "[[check]]" {
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+            if lines[i..end].iter().any(|l| l.trim() == target) {
+                removed = true;
+                i = end;
+                continue;
+            }
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    (s, removed)
+}
+
 pub fn load() -> Result<Config, String> {
     let path = checks_file();
     if !path.exists() {
@@ -197,6 +235,15 @@ mod tests {
             // A bad pattern here silently turns the removed-apps watcher off.
             regex::Regex::new(&cfg.watch.removed_store_apps).unwrap_or_else(|e| panic!("{} watch: {e}", p.id));
         }
+    }
+
+    #[test]
+    fn removing_a_check_leaves_the_others() {
+        let text = "# top\n[[check]]\nid = \"a\"\nname = \"A\"\n\n[[check]]\nid = \"tweak-x\"\nname = \"X\"\n\n[[check]]\nid = \"b\"\nname = \"B\"\n";
+        let (out, removed) = without_check(text, "tweak-x");
+        assert!(removed);
+        assert_eq!(out, "# top\n[[check]]\nid = \"a\"\nname = \"A\"\n\n[[check]]\nid = \"b\"\nname = \"B\"\n");
+        assert!(!without_check(text, "nope").1);
     }
 
     #[test]

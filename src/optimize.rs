@@ -268,7 +268,7 @@ pub fn undo_script(saved: &[Saved]) -> String {
         match &s.value {
             None => {
                 lines.push(format!("Remove-ItemProperty -LiteralPath {path} -Name {name} -ErrorAction SilentlyContinue"));
-                lines.push(format!("Write-Output {}", q(&format!("{} removed (it wasn't set before)", s.name))));
+                lines.push(format!("Write-Output {}", q(&format!("{}: back to not set, as it was", s.name))));
             }
             Some(v) => {
                 let (value, kind) = match v.kind {
@@ -281,7 +281,8 @@ pub fn undo_script(saved: &[Saved]) -> String {
                 };
                 lines.push(ensure_key(&s.path));
                 lines.push(format!("New-ItemProperty -LiteralPath {path} -Name {name} -Value {value} -PropertyType {kind} -Force | Out-Null"));
-                lines.push(format!("Write-Output {}", q(&format!("{} restored", s.name))));
+                let shown = if kind == "Binary" { "its previous value".to_string() } else { value.trim_matches('\'').to_string() };
+                lines.push(format!("Write-Output {}", q(&format!("{}: back to {shown}", s.name))));
             }
         }
     }
