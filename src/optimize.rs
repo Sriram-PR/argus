@@ -57,7 +57,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "transparency",
         category: Category::Responsiveness,
-        name: "Transparency effects off",
+        name: "Turn off transparency effects",
         detail: "Turns off the see-through effect in Start, the taskbar and Settings.",
         caution: "",
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", name: "EnableTransparency", value: Val::Dword(0) }],
@@ -65,7 +65,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "animations",
         category: Category::Responsiveness,
-        name: "Window and taskbar animations off",
+        name: "Turn off window and taskbar animations",
         detail: "Windows appear and minimise instantly, and the taskbar stops animating.",
         caution: "Takes full effect after you sign out and back in.",
         changes: &[
@@ -76,7 +76,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "end-task",
         category: Category::Responsiveness,
-        name: "End task on the taskbar",
+        name: "Add End task to the taskbar",
         detail: "Adds End task to a taskbar button's right-click menu, to close a stuck app without Task Manager.",
         caution: "",
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", name: "TaskbarEndTask", value: Val::Dword(1) }],
@@ -84,7 +84,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "widgets",
         category: Category::Background,
-        name: "Widgets off",
+        name: "Turn off Widgets",
         detail: "Turns off the Widgets board and its taskbar button, so its web host doesn't keep running.",
         caution: "Uses the Windows policy, which applies to every account on this PC.",
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Dsh", name: "AllowNewsAndInterests", value: Val::Dword(0) }],
@@ -92,7 +92,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "start-web",
         category: Category::Background,
-        name: "Web results in Start search off",
+        name: "Remove web results from Start search",
         detail: "Start search shows only apps, files and settings, without Bing results.",
         caution: "Takes effect after Explorer restarts or you sign in again.",
         changes: &[Change { path: r"HKCU\Software\Policies\Microsoft\Windows\Explorer", name: "DisableSearchBoxSuggestions", value: Val::Dword(1) }],
@@ -100,7 +100,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "background-apps",
         category: Category::Background,
-        name: "Store apps in the background off",
+        name: "Stop Store apps running in the background",
         detail: "Stops Microsoft Store apps from running in the background.",
         caution: "Store apps such as Phone Link or Mail stop updating until you open them.",
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", name: "GlobalUserDisabled", value: Val::Dword(1) }],
@@ -108,7 +108,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "update-sharing",
         category: Category::Background,
-        name: "Update sharing with other PCs off",
+        name: "Stop sharing updates with other PCs",
         detail: "Windows downloads updates only from Microsoft and doesn't upload them to other PCs.",
         caution: "",
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", name: "DODownloadMode", value: Val::Dword(0) }],
@@ -116,7 +116,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "advertising",
         category: Category::Privacy,
-        name: "Advertising ID and tailored experiences off",
+        name: "Turn off advertising ID and tailored experiences",
         detail: "Apps can't use an advertising ID to track you, and Windows doesn't use diagnostic data for tips and ads.",
         caution: "",
         changes: &[
@@ -127,7 +127,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "suggestions",
         category: Category::Privacy,
-        name: "Suggested apps and Start suggestions off",
+        name: "Turn off suggested apps and Start suggestions",
         detail: "Stops Windows installing promoted apps on its own and showing suggestions in Start.",
         caution: "",
         changes: &[
@@ -138,7 +138,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "telemetry",
         category: Category::Privacy,
-        name: "Diagnostic data: required only",
+        name: "Limit diagnostic data to required",
         detail: "Limits diagnostic data to the required level, the lowest Windows Home allows.",
         caution: "",
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", name: "AllowTelemetry", value: Val::Dword(1) }],
@@ -146,7 +146,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "activity",
         category: Category::Privacy,
-        name: "Activity history off",
+        name: "Turn off activity history",
         detail: "Windows stops recording and uploading the apps and files you use.",
         caution: "",
         changes: &[
@@ -157,7 +157,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "game-recording",
         category: Category::Gaming,
-        name: "Game Bar background recording off",
+        name: "Turn off Game Bar background recording",
         detail: "Stops Game Bar recording in the background and capturing clips during games.",
         caution: "",
         changes: &[
@@ -168,7 +168,7 @@ pub const TWEAKS: &[Tweak] = &[
     Tweak {
         id: "mouse-acceleration",
         category: Category::Gaming,
-        name: "Mouse acceleration off",
+        name: "Turn off mouse acceleration",
         detail: "Turns off Enhance pointer precision, so the pointer moves the same distance however fast you move the mouse.",
         caution: "Takes effect after you sign out and back in.",
         changes: &[

@@ -396,7 +396,9 @@ impl App {
                     self.start_check(&ctx);
                 }
                 ui.add_space(16.0);
-                ui.label(self.status_line());
+                let status = self.status_line();
+                let full = status.text().to_string();
+                ui.add(egui::Label::new(status).truncate()).on_hover_text(full);
             });
         });
     }
@@ -1447,9 +1449,9 @@ impl App {
                 let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
                 setting_row(ui, t.name, &desc, |ui| {
                     let (label, color) = match st {
-                        optimize::State::On => ("on", FG),
-                        optimize::State::Partly => ("partly on", SIGNAL),
-                        optimize::State::Off => ("off", DIM),
+                        optimize::State::On => ("applied", FG),
+                        optimize::State::Partly => ("partly applied", SIGNAL),
+                        optimize::State::Off => ("not applied", DIM),
                     };
                     if *st != optimize::State::Off && saved.is_some() {
                         if ui.add_enabled(!busy, flat_button("Undo…", false)).clicked() {
@@ -1464,7 +1466,7 @@ impl App {
                         }
                         ui.add_space(8.0);
                     }
-                    if *st != optimize::State::On && ui.add_enabled(!busy, flat_button("Turn on…", true)).clicked() {
+                    if *st != optimize::State::On && ui.add_enabled(!busy, flat_button("Apply…", true)).clicked() {
                         want = Some(Pending {
                             id: format!("tweak-apply-{}", t.id),
                             name: t.name.to_string(),
