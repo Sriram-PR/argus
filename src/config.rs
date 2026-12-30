@@ -146,6 +146,19 @@ pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
     Ok(backup)
 }
 
+/// Appends a check to checks.toml, refusing anything that would leave the file unreadable.
+pub fn add_check(check: &str) -> Result<(), String> {
+    let path = checks_file();
+    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push('\n');
+    text.push_str(check);
+    parse(&text)?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())
+}
+
 pub fn load() -> Result<Config, String> {
     let path = checks_file();
     if !path.exists() {

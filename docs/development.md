@@ -30,6 +30,8 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/game.rs` | game warnings: battery and VPN |
 | `src/awake.rs` | Keep awake |
 | `src/keys.rs` | Copilot key remap and `--keytest` |
+| `src/optimize.rs` | the Optimize tab's settings, their state, saved values and scripts |
+| `src/gpu.rs` | Graphics by power source |
 | `src/update.rs` | checking GitHub releases and installing an update |
 | `checks.default.toml` | the Common checks, copied to the data folder on first start |
 | `presets/` | other ready-made sets of checks, offered in Settings |

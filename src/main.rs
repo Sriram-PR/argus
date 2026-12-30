@@ -16,6 +16,7 @@ mod keys;
 mod leftovers;
 mod maint;
 mod notify;
+mod optimize;
 mod state;
 mod tray;
 mod ui;

@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, leftovers, maint, tray, update};
+use crate::{awake, checks, fix, leftovers, maint, optimize, tray, update};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -41,6 +41,7 @@ enum Tab {
     Checks,
     Findings,
     Maintenance,
+    Optimize,
     Cleanup,
     Log,
     Settings,
@@ -59,6 +60,7 @@ enum LogFilter {
 enum After {
     Recheck,
     RefreshMaint,
+    Optimize,
 }
 
 struct Pending {
@@ -129,6 +131,8 @@ pub struct App {
     show_font_license: bool,
     output: Option<Output>,
     preset_confirm: Option<&'static str>,
+    tweak_states: Option<(Instant, Vec<optimize::State>)>,
+    restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
     app_picker: bool,
@@ -173,6 +177,8 @@ impl App {
             show_font_license: false,
             output: None,
             preset_confirm: None,
+            tweak_states: None,
+            restore_point: true,
             gpu_pick_job: None,
             gpu_picked: None,
             app_picker: false,
@@ -270,6 +276,20 @@ impl App {
                     });
                     self.start_check(ctx);
                 }
+                After::Optimize => {
+                    if let Some(tid) = id.strip_prefix("tweak-undo-").filter(|_| r.is_ok()) {
+                        let tid = tid.to_string();
+                        let _ = state::update(|s| {
+                            s.tweak_undo.remove(&tid);
+                        });
+                        self.reload_state();
+                    }
+                    self.message = Some(match r {
+                        Ok(_) => format!("{name}: done."),
+                        Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                    });
+                    self.tweak_states = None;
+                }
                 After::RefreshMaint => {
                     let ok = r.is_ok();
                     let gone = r.as_ref().err().is_some_and(|e| e.contains("not in the Recycle Bin"));
@@ -363,7 +383,7 @@ impl App {
             ui.add_space(24.0);
             let nf = self.st.counts().2;
             let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Overview, "Overview".to_string()), (Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
+            for (t, label) in [(Tab::Overview, "Overview".to_string()), (Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Optimize, "Optimize".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
                 tab_link(ui, &mut self.tab, t, &label);
                 ui.add_space(14.0);
             }
@@ -1409,6 +1429,78 @@ impl App {
         }
     }
 
+    fn optimize_page(&mut self, ui: &mut egui::Ui) {
+        if self.tweak_states.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+            self.tweak_states = Some((Instant::now(), optimize::TWEAKS.iter().map(optimize::state).collect()));
+        }
+        let states = self.tweak_states.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+        let watched: Vec<String> = self.cfg.as_ref().map(|c| c.checks.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let mut want: Option<Pending> = None;
+        let mut watch: Option<&'static optimize::Tweak> = None;
+
+        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(DIM)).wrap());
+        for cat in optimize::Category::ALL {
+            settings_section(ui, cat.title());
+            for (t, st) in optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat) {
+                let saved = self.st.tweak_undo.get(t.id).cloned();
+                let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
+                setting_row(ui, t.name, &desc, |ui| {
+                    let (label, color) = match st {
+                        optimize::State::On => ("on", FG),
+                        optimize::State::Partly => ("partly on", SIGNAL),
+                        optimize::State::Off => ("off", DIM),
+                    };
+                    if *st != optimize::State::Off && saved.is_some() {
+                        if ui.add_enabled(!busy, flat_button("Undo…", false)).clicked() {
+                            want = Some(Pending {
+                                id: format!("tweak-undo-{}", t.id),
+                                name: format!("Undo: {}", t.name),
+                                kind: "MAINT",
+                                plan: fix::Plan { summary: "Puts back the values from before argus first changed them.".into(), action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() } },
+                                wait_minutes: 5,
+                                after: After::Optimize,
+                            });
+                        }
+                        ui.add_space(8.0);
+                    }
+                    if *st != optimize::State::On && ui.add_enabled(!busy, flat_button("Turn on…", true)).clicked() {
+                        want = Some(Pending {
+                            id: format!("tweak-apply-{}", t.id),
+                            name: t.name.to_string(),
+                            kind: "MAINT",
+                            plan: fix::Plan { summary: desc.clone(), action: fix::Action::Script { script: optimize::apply_script(t), admin: t.admin() } },
+                            wait_minutes: 5,
+                            after: After::Optimize,
+                        });
+                    }
+                    if *st == optimize::State::On {
+                        ui.add_space(8.0);
+                        if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
+                            ui.label(RichText::new("watched").color(DIM)).on_hover_text("argus tells you if Windows turns this back");
+                        } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if Windows turns this back").clicked() {
+                            watch = Some(t);
+                        }
+                    }
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(label).color(color));
+                });
+            }
+        }
+        if let Some(t) = watch {
+            self.message = Some(match config::add_check(&optimize::check_toml(t)) {
+                Ok(()) => {
+                    self.cfg = config::load();
+                    format!("Watching: {}. argus tells you if Windows turns it back.", t.name)
+                }
+                Err(e) => format!("Couldn't add the check: {e}"),
+            });
+        }
+        if want.is_some() {
+            self.pending = want;
+        }
+    }
+
     /// Asks before a preset replaces checks.toml.
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
@@ -1491,6 +1583,7 @@ impl App {
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.pending else { return };
+        let mut restore_point = self.restore_point;
         let mut close = false;
         let mut run = false;
         let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
@@ -1509,6 +1602,10 @@ impl App {
                 }
                 fix::Action::Script { script, admin } => {
                     ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).color(FG));
+                    if *admin && p.id.starts_with("tweak-apply-") {
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut restore_point, "Create a System Restore point first (Windows makes at most one a day)");
+                    }
                     ui.add_space(8.0);
                     egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
@@ -1530,8 +1627,24 @@ impl App {
                 }
             });
         });
+        self.restore_point = restore_point;
         if run {
-            let p = self.pending.take().unwrap();
+            let mut p = self.pending.take().unwrap();
+            if let Some(tid) = p.id.strip_prefix("tweak-apply-") {
+                // The first apply keeps the original values; applying again mustn't overwrite them with tweaked ones.
+                if let Some(t) = optimize::find(tid) {
+                    let saved = optimize::snapshot(t);
+                    let _ = state::update(|s| {
+                        s.tweak_undo.entry(t.id.to_string()).or_insert(saved);
+                    });
+                    self.reload_state();
+                }
+                if let fix::Action::Script { script, admin: true } = &mut p.plan.action {
+                    if restore_point {
+                        *script = format!("{}\n{script}", optimize::restore_point_script(&format!("argus: before {}", p.name)));
+                    }
+                }
+            }
             let (id, name, after) = (p.id.clone(), p.name.clone(), p.after);
             let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let (sink, repaint) = (lines.clone(), ctx.clone());
@@ -1585,6 +1698,7 @@ impl eframe::App for App {
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
                             Tab::Maintenance => self.maintenance_page(ui),
+                            Tab::Optimize => self.optimize_page(ui),
                             Tab::Cleanup => self.cleanup_page(ui),
                             _ => self.settings_page(ui),
                         }
@@ -1913,6 +2027,7 @@ pub fn run(tab: Option<&str>) {
     let tab = match tab {
         Some("findings") => Tab::Findings,
         Some("maintenance") => Tab::Maintenance,
+        Some("optimize") => Tab::Optimize,
         Some("cleanup") => Tab::Cleanup,
         Some("log") => Tab::Log,
         Some("settings") => Tab::Settings,

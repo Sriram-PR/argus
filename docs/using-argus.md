@@ -55,6 +55,16 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
 
+## Optimize
+
+Windows settings that make the PC lighter or more private, in four groups: Responsiveness, Background, Privacy and Gaming. Each shows whether it's **on**, **off** or **partly on** (some of its values set).
+
+- **Turn on…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
+- Before a setting is first turned on, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those and appears only when argus has them.
+- **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back.
+
+Keys are only created when missing; existing keys and their other values are left alone.
+
 ## Cleanup
 
 Opening the tab scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.

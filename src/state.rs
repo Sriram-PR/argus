@@ -89,6 +89,8 @@ pub struct AppState {
     pub update_notified: Option<String>,
     pub last_daily_log: Option<NaiveDate>,
     pub runs_since_heartbeat: u32,
+    /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
+    pub tweak_undo: std::collections::BTreeMap<String, Vec<crate::optimize::Saved>>,
 }
 
 impl AppState {
