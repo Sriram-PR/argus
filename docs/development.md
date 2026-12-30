@@ -31,7 +31,8 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/awake.rs` | Keep awake |
 | `src/keys.rs` | Copilot key remap and `--keytest` |
 | `src/update.rs` | checking GitHub releases and installing an update |
-| `checks.default.toml` | the bundled checks, copied to the data folder on first start |
+| `checks.default.toml` | the Common checks, copied to the data folder on first start |
+| `presets/` | other ready-made sets of checks, offered in Settings |
 | `build.rs` | the version, from the newest `vX.Y.Z` tag |
 
 Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value inherited from PowerShell 7 makes 5.1 load the wrong modules.

@@ -10,7 +10,7 @@ Windows 11 on x64. argus has only been tested on Windows 11 Home 25H2.
 2. Put it in a folder of your own, for example `%USERPROFILE%\Tools\argus`.
 3. Run it. A small dot appears in the tray.
 4. Click the dot to open the window, go to **Settings → Startup** and turn on **Start with Windows**.
-5. Replace the bundled checks with your own: see [Writing checks](checks.md).
+5. Adjust the checks to your PC: see [Writing checks](checks.md).
 
 To check a download yourself, compare its SHA-256 with the `argus.exe.sha256` file on the same release:
 
@@ -29,6 +29,7 @@ Everything argus keeps is in `%USERPROFILE%\Tools\argus`, wherever the exe itsel
 | `argus.log` | what changed and when; trimmed to the last 2,000 lines |
 | `fixes\` | every fix and maintenance script you confirmed, with its result |
 | `icon.png` | the icon notifications use |
+| `backups\` | your previous `checks.toml`, each time a preset replaced it |
 | `app-state.bad-*.json` | only if `app-state.json` couldn't be read: the unreadable copy, kept aside |
 | `keytest.log` | only after running `argus.exe --keytest` |
 

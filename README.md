@@ -22,9 +22,9 @@ Checking is read-only. argus changes nothing unless you press a button and confi
 
 1. Download `argus.exe` from [Releases](https://github.com/Sriram-PR/argus/releases) and put it in a folder of your own.
 2. Run it, click the tray dot, and turn on **Settings → Start with Windows**.
-3. Replace the bundled checks with your own ([how](docs/checks.md)).
+3. Adjust the checks to your PC ([how](docs/checks.md)).
 
-> The bundled checks are set up for the author's PC (Samsung Magician, FxSound, a Linux dual boot, OneDrive removed…). On another PC many will show "can't check" or "changed", and their Fix buttons would apply settings you never chose.
+> New installs start with a small **Common** set of checks. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 

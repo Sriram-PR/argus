@@ -1,6 +1,8 @@
 # Writing checks
 
-Checks live in `checks.toml` in the data folder (`%USERPROFILE%\Tools\argus`). On first start argus copies its bundled `checks.default.toml` there. The bundled checks are for the author's PC, so replace them with your own.
+Checks live in `checks.toml` in the data folder (`%USERPROFILE%\Tools\argus`). On first start argus copies its bundled **Common** set there: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording.
+
+**Settings → Start from a preset** replaces `checks.toml` with a ready-made set: **Common**, or **Author's setup** (the checks argus was built around, many of which only make sense on that PC). The current file is first copied to `backups\checks-<date>-<time>.toml` in the data folder.
 
 After editing, open **Settings → Your checks → Reload**, or restart argus. Checks are only read, never changed, unless you press a check's **Fix…** button and confirm.
 

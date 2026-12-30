@@ -128,6 +128,7 @@ pub struct App {
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
     output: Option<Output>,
+    preset_confirm: Option<&'static str>,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
     app_picker: bool,
@@ -171,6 +172,7 @@ impl App {
             update_job: None,
             show_font_license: false,
             output: None,
+            preset_confirm: None,
             gpu_pick_job: None,
             gpu_picked: None,
             app_picker: false,
@@ -1119,6 +1121,14 @@ impl App {
                 let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
             }
         });
+        setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
+            for p in config::PRESETS.iter().rev() {
+                if text_button(ui, p.name).on_hover_text(p.description).clicked() {
+                    self.preset_confirm = Some(p.id);
+                }
+                ui.add_space(14.0);
+            }
+        });
         if reload {
             self.cfg = config::load();
             self.message = Some(match &self.cfg {
@@ -1399,6 +1409,47 @@ impl App {
         }
     }
 
+    /// Asks before a preset replaces checks.toml.
+    fn preset_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
+        let (mut apply, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("preset-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new(format!("Use the {} checks?", p.name)).font(semibold(16.0)).color(FG));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(p.description).color(DIM)).wrap());
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml. The current file is copied to the backups folder first, so you can go back to it.").color(FG)).wrap());
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Replace", true)).clicked() {
+                    apply = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if apply {
+            self.message = Some(match config::apply_preset(p.id) {
+                Ok(backup) => {
+                    state::log("INFO", format!("Checks replaced with the {} preset", p.name));
+                    self.cfg = config::load();
+                    match backup {
+                        Some(b) => format!("Now using the {} checks. The previous file is in backups\\{}.", p.name, b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        None => format!("Now using the {} checks.", p.name),
+                    }
+                }
+                Err(e) => format!("Couldn't switch checks: {e}"),
+            });
+        }
+        if apply || close {
+            self.preset_confirm = None;
+        }
+    }
+
     /// The running script's output, newest line at the bottom.
     fn output_panel(&mut self, ui: &mut egui::Ui) {
         let Some(o) = &self.output else { return };
@@ -1543,6 +1594,7 @@ impl eframe::App for App {
         });
         self.confirm_dialog(&ctx);
         self.app_picker(&ctx);
+        self.preset_dialog(&ctx);
     }
 }
 

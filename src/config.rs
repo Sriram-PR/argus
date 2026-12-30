@@ -3,6 +3,29 @@ use std::path::PathBuf;
 
 pub const DEFAULT_CHECKS: &str = include_str!("../checks.default.toml");
 
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub toml: &'static str,
+}
+
+/// Ready-made sets of checks. The first is what a new install starts with.
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "common",
+        name: "Common",
+        description: "A small safe set for any PC: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording.",
+        toml: DEFAULT_CHECKS,
+    },
+    Preset {
+        id: "author",
+        name: "Author's setup",
+        description: "The checks argus was built around: OneDrive removed, update policies, startup apps, Samsung Magician, FxSound and a Linux dual boot. Many only make sense on that PC.",
+        toml: include_str!("../presets/author.toml"),
+    },
+];
+
 pub fn data_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
     home.join("Tools").join("argus")
@@ -11,6 +34,7 @@ pub fn checks_file() -> PathBuf { data_dir().join("checks.toml") }
 pub fn log_file() -> PathBuf { data_dir().join("argus.log") }
 pub fn state_file() -> PathBuf { data_dir().join("app-state.json") }
 pub fn fixes_dir() -> PathBuf { data_dir().join("fixes") }
+pub fn backups_dir() -> PathBuf { data_dir().join("backups") }
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Config {
@@ -103,6 +127,25 @@ impl Kind {
     }
 }
 
+/// Replaces checks.toml with a preset, first copying the current file to backups\checks-<time>.toml.
+/// Returns the backup's path, if there was a file to back up.
+pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
+    let preset = PRESETS.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown preset '{id}'"))?;
+    parse(preset.toml)?;
+    let path = checks_file();
+    let backup = if path.exists() {
+        std::fs::create_dir_all(backups_dir()).map_err(|e| e.to_string())?;
+        let to = backups_dir().join(format!("checks-{}.toml", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        std::fs::copy(&path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
+        Some(to)
+    } else {
+        None
+    };
+    std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, preset.toml).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(backup)
+}
+
 pub fn load() -> Result<Config, String> {
     let path = checks_file();
     if !path.exists() {
@@ -130,14 +173,17 @@ mod tests {
 
     #[test]
     fn bundled_checks_load_with_valid_patterns() {
-        let cfg = parse(DEFAULT_CHECKS).unwrap();
-        assert!(!cfg.checks.is_empty());
-        for c in &cfg.checks {
-            if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {
-                regex::Regex::new(pattern).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        for p in PRESETS {
+            let cfg = parse(p.toml).unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            assert!(!cfg.checks.is_empty(), "{} is empty", p.id);
+            for c in &cfg.checks {
+                if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {
+                    regex::Regex::new(pattern).unwrap_or_else(|e| panic!("{} / {}: {e}", p.id, c.id));
+                }
             }
+            // A bad pattern here silently turns the removed-apps watcher off.
+            regex::Regex::new(&cfg.watch.removed_store_apps).unwrap_or_else(|e| panic!("{} watch: {e}", p.id));
         }
-        regex::Regex::new(&cfg.watch.removed_store_apps).unwrap();
     }
 
     #[test]
