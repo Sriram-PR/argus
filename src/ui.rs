@@ -784,7 +784,7 @@ impl App {
                 }
             });
         }
-        ui.label(RichText::new("Checks keep HAGS on and Game Bar recording off; turning HAGS on or off needs a restart.").color(DIM).size(12.5));
+        ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(DIM).size(12.5));
 
         separator(ui);
         let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);

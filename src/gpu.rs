@@ -49,7 +49,7 @@ fn with_preference(value: &str, pref: Option<u8>) -> String {
     parts.iter().map(|p| format!("{p};")).collect()
 }
 
-/// Sets every listed app to the NVIDIA GPU when plugged in and the integrated one on battery.
+/// Sets every listed app to the discrete GPU when plugged in and the integrated one on battery.
 /// Returns the names of apps whose setting changed.
 pub fn apply(entries: &[String], plugged_in: bool) -> Vec<String> {
     let pref = if plugged_in { HIGH_PERFORMANCE } else { POWER_SAVING };
