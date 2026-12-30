@@ -211,7 +211,12 @@ pub struct Saved {
     pub path: String,
     pub name: String,
     pub value: Option<SavedValue>,
+    /// Whether the key was there; if argus created it, Undo deletes it again once it's empty.
+    #[serde(default = "yes")]
+    pub key_existed: bool,
 }
+
+fn yes() -> bool { true }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedValue {
@@ -227,6 +232,7 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
             path: c.path.to_string(),
             name: c.name.to_string(),
             value: checks::open_key(c.path).and_then(|k| k.get_raw_value(c.name).ok()).map(|v| SavedValue { kind: v.vtype as u32, bytes: v.bytes.into_owned() }),
+            key_existed: checks::open_key(c.path).is_some(),
         })
         .collect()
 }
@@ -285,6 +291,12 @@ pub fn undo_script(saved: &[Saved]) -> String {
                 lines.push(format!("Write-Output {}", q(&format!("{}: back to {shown}", s.name))));
             }
         }
+    }
+    let mut created: Vec<&str> = saved.iter().filter(|s| !s.key_existed).map(|s| s.path.as_str()).collect();
+    created.dedup();
+    for path in created {
+        let p = q(&ps_path(path));
+        lines.push(format!("$k = Get-Item -LiteralPath {p} -ErrorAction SilentlyContinue\nif ($k -and $k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {{ Remove-Item -LiteralPath {p}; Write-Output {} }}", q(&format!("Removed the empty key argus had created: {path}"))));
     }
     lines.join("\n")
 }
@@ -363,15 +375,22 @@ mod tests {
         assert_eq!(key.get_value::<u32, _>("Num").unwrap(), 7);
         assert!(key.get_value::<String, _>("New").is_err(), "a value that didn't exist is removed again");
         assert_eq!(key.get_value::<String, _>("Keep").unwrap(), "other value");
+        let fresh: &'static str = Box::leak(format!(r"HKCU\{sub}\Fresh").into_boxed_str());
+        let t2: &'static Tweak = Box::leak(Box::new(Tweak { id: "t2", category: Category::Privacy, name: "t2", detail: "", caution: "", changes: Box::leak(Box::new([Change { path: fresh, name: "V", value: Val::Dword(1) }])) }));
+        let saved2 = snapshot(t2);
+        ps(&apply_script(t2));
+        assert!(key.open_subkey("Fresh").is_ok());
+        ps(&undo_script(&saved2));
+        assert!(key.open_subkey("Fresh").is_err(), "a key argus created is removed again");
         let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&sub);
     }
 
     #[test]
     fn undo_puts_back_each_previous_value() {
         let saved = vec![
-            Saved { path: r"HKCU\A".into(), name: "Gone".into(), value: None },
-            Saved { path: r"HKCU\A".into(), name: "Num".into(), value: Some(SavedValue { kind: 4, bytes: 2u32.to_le_bytes().to_vec() }) },
-            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: "it's\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect() }) },
+            Saved { path: r"HKCU\A".into(), name: "Gone".into(), value: None, key_existed: true },
+            Saved { path: r"HKCU\A".into(), name: "Num".into(), value: Some(SavedValue { kind: 4, bytes: 2u32.to_le_bytes().to_vec() }), key_existed: true },
+            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: "it's\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect() }), key_existed: true },
         ];
         let s = undo_script(&saved);
         assert!(s.contains("Remove-ItemProperty -LiteralPath 'HKCU:\\A' -Name 'Gone'"), "{s}");

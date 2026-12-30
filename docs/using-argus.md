@@ -60,7 +60,7 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 Windows settings that make the PC lighter or more private, in four groups: Responsiveness, Background, Privacy and Gaming. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
 
 - **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
-- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those and appears only when argus has them.
+- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
 - **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
 
 Keys are only created when missing; existing keys and their other values are left alone.

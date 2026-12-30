@@ -1500,6 +1500,7 @@ impl App {
             self.message = Some(match config::remove_check(&format!("tweak-{}", t.id)) {
                 Ok(_) => {
                     self.cfg = config::load();
+                    state::log("INFO", format!("Optimize: stopped watching {}", t.name));
                     format!("Stopped watching: {}. The setting itself is unchanged.", t.name)
                 }
                 Err(e) => format!("Couldn't remove the check: {e}"),
@@ -1509,6 +1510,7 @@ impl App {
             self.message = Some(match config::add_check(&optimize::check_toml(t)) {
                 Ok(()) => {
                     self.cfg = config::load();
+                    state::log("INFO", format!("Optimize: watching {}", t.name));
                     format!("Watching: {}. argus tells you if Windows turns it back.", t.name)
                 }
                 Err(e) => format!("Couldn't add the check: {e}"),
