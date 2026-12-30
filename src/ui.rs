@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, leftovers, maint, optimize, tray, update};
+use crate::{awake, checks, fix, leftovers, maint, optimize, startup, tray, update};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -81,6 +81,22 @@ struct Running {
 
 type Job<T> = Option<Receiver<Result<T, String>>>;
 
+/// The Add check dialog's choices so far.
+#[derive(Default)]
+struct AddCheck {
+    registry: bool,
+    search: String,
+    services: Option<Result<Vec<checks::ServiceInfo>, String>>,
+    service: Option<checks::ServiceInfo>,
+    start: String,
+    path: String,
+    value: String,
+    /// What the registry value holds now: None until read, Some(None) if it isn't set.
+    current: Option<Option<checks::RegVal>>,
+    expected: String,
+    name: String,
+}
+
 /// What the latest confirmed script printed, shown while it runs and until dismissed.
 struct Output {
     name: String,
@@ -133,6 +149,9 @@ pub struct App {
     preset_confirm: Option<&'static str>,
     backup_picker: bool,
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
+    startup: Option<(Instant, Vec<startup::Entry>)>,
+    add_check: Option<AddCheck>,
+    services_job: Job<Vec<checks::ServiceInfo>>,
     restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
@@ -180,6 +199,9 @@ impl App {
             preset_confirm: None,
             backup_picker: false,
             tweak_states: None,
+            startup: None,
+            add_check: None,
+            services_job: None,
             restore_point: true,
             gpu_pick_job: None,
             gpu_picked: None,
@@ -295,6 +317,7 @@ impl App {
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.tweak_states = None;
+                    self.startup = None;
                 }
                 After::RefreshMaint => {
                     let ok = r.is_ok();
@@ -338,6 +361,14 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.drivers = r.ok();
                 self.drivers_job = None;
+            }
+        }
+        if let Some(rx) = &self.services_job {
+            if let Ok(r) = rx.try_recv() {
+                if let Some(a) = &mut self.add_check {
+                    a.services = Some(r);
+                }
+                self.services_job = None;
             }
         }
         if let Some(rx) = &self.apps_job {
@@ -566,7 +597,14 @@ impl App {
             ui.add_space(8.0);
         }
 
-        filter_box(ui, &mut self.search, "Filter checks…");
+        ui.horizontal(|ui| {
+            filter_box(ui, &mut self.search, "Filter checks…");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Add check…", false)).clicked() {
+                    self.add_check = Some(AddCheck { start: "Disabled".into(), ..Default::default() });
+                }
+            });
+        });
         separator(ui);
 
         let q = self.search.to_lowercase();
@@ -1445,6 +1483,74 @@ impl App {
         }
     }
 
+    /// Apps set to start with Windows, with on/off and a watch for the ones you turned off.
+    fn startup_section(&mut self, ui: &mut egui::Ui, want: &mut Option<Pending>) {
+        if self.startup.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+            self.startup = Some((Instant::now(), startup::list()));
+        }
+        let list = self.startup.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+        let watched: Vec<String> = self.cfg.as_ref().map(|c| c.checks.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let mut watch: Option<startup::Entry> = None;
+        let mut unwatch: Option<startup::Entry> = None;
+        settings_section(ui, "Startup apps");
+        if list.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Nothing is set to start with Windows.").color(DIM));
+        }
+        for e in &list {
+            let desc = format!("{}  ·  for {}", e.command, e.for_whom());
+            setting_row(ui, &e.name, &desc, |ui| {
+                let label = if e.enabled { "Turn off…" } else { "Turn on…" };
+                if ui.add_enabled(!busy, flat_button(label, false)).clicked() {
+                    *want = Some(Pending {
+                        id: format!("startup-{}", startup::slug(&e.name)),
+                        name: format!("{} {} at startup", if e.enabled { "Turn off" } else { "Turn on" }, e.name),
+                        kind: "MAINT",
+                        plan: fix::Plan {
+                            summary: format!("{} starts with Windows {}. The app and its startup entry stay; only the on/off switch Task Manager uses changes.", e.name, if e.enabled { "no longer" } else { "again" }),
+                            action: fix::Action::Script { script: startup::switch_script(e, !e.enabled), admin: e.admin() },
+                        },
+                        wait_minutes: 2,
+                        after: After::Optimize,
+                    });
+                }
+                if !e.enabled {
+                    ui.add_space(8.0);
+                    if watched.contains(&e.check_id()) {
+                        if text_button(ui, "Unwatch").on_hover_text("Removes the check; the app stays off").clicked() {
+                            unwatch = Some(e.clone());
+                        }
+                    } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if it turns back on").clicked() {
+                        watch = Some(e.clone());
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { FG } else { DIM }));
+            });
+        }
+        if let Some(e) = watch {
+            self.message = Some(match config::add_check_table(e.check()) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Startup: watching {}", e.name));
+                    format!("Watching: {}. argus tells you if it turns back on.", e.name)
+                }
+                Err(err) => format!("Couldn't add the check: {err}"),
+            });
+        }
+        if let Some(e) = unwatch {
+            self.message = Some(match config::remove_check(&e.check_id()) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Startup: stopped watching {}", e.name));
+                    format!("Stopped watching: {}.", e.name)
+                }
+                Err(err) => format!("Couldn't remove the check: {err}"),
+            });
+        }
+    }
+
     fn optimize_page(&mut self, ui: &mut egui::Ui) {
         if self.tweak_states.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
             self.tweak_states = Some((Instant::now(), optimize::TWEAKS.iter().map(optimize::state).collect()));
@@ -1456,6 +1562,8 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
+        self.startup_section(ui, &mut want);
+        ui.add_space(10.0);
         ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(DIM)).wrap());
         for cat in optimize::Category::ALL {
             settings_section(ui, cat.title());
@@ -1592,6 +1700,168 @@ impl App {
         }
         if close {
             self.backup_picker = false;
+        }
+    }
+
+    /// Builds a check from a service or a registry value, so nobody has to write TOML by hand.
+    fn add_check_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut a) = self.add_check.take() else { return };
+        if !a.registry && a.services.is_none() && self.services_job.is_none() {
+            self.services_job = Some(spawn_job(ctx, checks::service_list));
+        }
+        let (mut add, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("add-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.label(RichText::new("Add a check").font(semibold(16.0)).color(FG));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(DIM)).wrap());
+            ui.add_space(10.0);
+            if let Some(r) = segmented(ui, &[("A service", false), ("A registry value", true)], Some(a.registry)) {
+                a.registry = r;
+                a.name.clear();
+            }
+            ui.add_space(10.0);
+            if !a.registry {
+                filter_box(ui, &mut a.search, "Filter services…");
+                let q = a.search.to_lowercase();
+                egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| match &a.services {
+                    None => {
+                        ui.label(RichText::new("Reading services…").color(DIM));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(format!("Couldn't read services: {e}")).color(SIGNAL));
+                    }
+                    Some(Ok(list)) => {
+                        let mut pick = None;
+                        for sv in list.iter().filter(|s| q.is_empty() || s.display.to_lowercase().contains(&q) || s.name.to_lowercase().contains(&q)).take(200) {
+                            let sel = a.service.as_ref().is_some_and(|x| x.name == sv.name);
+                            let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", sv.display, sv.name, sv.start)).color(if sel { FG } else { DIM })).sense(Sense::click()));
+                            if r.clicked() {
+                                pick = Some(sv.clone());
+                            }
+                        }
+                        if let Some(p) = pick {
+                            a.start = if ["Automatic", "Manual", "Disabled"].contains(&p.start.as_str()) { p.start.clone() } else { "Manual".into() };
+                            a.name = format!("{} stays {}", p.display, a.start.to_lowercase());
+                            a.service = Some(p);
+                        }
+                    }
+                });
+                if let Some(sv) = &a.service {
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{} should start:", sv.display)).color(FG));
+                        let cur: &'static str = match a.start.as_str() {
+                            "Automatic" => "Automatic",
+                            "Manual" => "Manual",
+                            _ => "Disabled",
+                        };
+                        if let Some(v) = segmented(ui, &[("Automatic", "Automatic"), ("Manual", "Manual"), ("Disabled", "Disabled")], Some(cur)) {
+                            a.start = v.into();
+                            a.name = format!("{} stays {}", sv.display, v.to_lowercase());
+                        }
+                    });
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    fixed(ui, 90.0, |ui| {
+                        ui.label(RichText::new("Key").color(DIM));
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut a.path).hint_text(r"HKCU\Software\…").desired_width(480.0));
+                });
+                ui.horizontal(|ui| {
+                    fixed(ui, 90.0, |ui| {
+                        ui.label(RichText::new("Value").color(DIM));
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(300.0));
+                    if text_button(ui, "Read").clicked() {
+                        let cur = checks::reg_read(a.path.trim(), a.value.trim());
+                        a.expected = cur.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                        a.name = match &cur {
+                            Some(v) => format!("{} stays {v}", a.value.trim()),
+                            None => format!("{} stays unset", a.value.trim()),
+                        };
+                        a.current = Some(cur);
+                    }
+                });
+                match &a.current {
+                    None => {
+                        ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(DIM).size(12.5));
+                    }
+                    Some(None) => {
+                        ui.label(RichText::new("Not set now: the check will report it if it appears.").color(FG));
+                    }
+                    Some(Some(checks::RegVal::Bin(_))) => {
+                        ui.label(RichText::new("This value is binary data, which checks can't compare.").color(SIGNAL));
+                    }
+                    Some(Some(_)) => {
+                        ui.horizontal(|ui| {
+                            fixed(ui, 90.0, |ui| {
+                                ui.label(RichText::new("Should be").color(DIM));
+                            });
+                            ui.add(egui::TextEdit::singleline(&mut a.expected).desired_width(300.0));
+                        });
+                    }
+                }
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                fixed(ui, 90.0, |ui| {
+                    ui.label(RichText::new("Name").color(DIM));
+                });
+                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(480.0));
+            });
+            let ready = !a.name.trim().is_empty() && if a.registry { matches!(a.current, Some(None)) || matches!(a.current, Some(Some(checks::RegVal::Int(_) | checks::RegVal::Text(_)))) } else { a.service.is_some() };
+            ui.add_space(16.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(ready, flat_button("Add", true)).clicked() {
+                    add = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if add {
+            let mut t = toml::Table::new();
+            t.insert("id".into(), format!("my-{}", startup::slug(&a.name)).into());
+            t.insert("name".into(), a.name.trim().into());
+            t.insert("group".into(), "My checks".into());
+            if let Some(sv) = a.service.as_ref().filter(|_| !a.registry) {
+                t.insert("kind".into(), "service".into());
+                t.insert("service".into(), sv.name.clone().into());
+                t.insert("start".into(), a.start.clone().into());
+            } else {
+                t.insert("path".into(), a.path.trim().into());
+                t.insert("value".into(), a.value.trim().into());
+                match &a.current {
+                    Some(None) => {
+                        t.insert("kind".into(), "registry_absent".into());
+                    }
+                    Some(Some(checks::RegVal::Int(_))) if a.expected.trim().parse::<i64>().is_ok() => {
+                        t.insert("kind".into(), "registry".into());
+                        t.insert("expected".into(), a.expected.trim().parse::<i64>().unwrap().into());
+                    }
+                    _ => {
+                        t.insert("kind".into(), "registry".into());
+                        t.insert("expected".into(), a.expected.clone().into());
+                    }
+                }
+            }
+            self.message = Some(match config::add_check_table(t) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Added check: {}", a.name.trim()));
+                    format!("Added check: {}. It runs with the next check.", a.name.trim())
+                }
+                Err(e) => format!("Couldn't add the check: {e}"),
+            });
+            close = true;
+        }
+        if !close {
+            self.add_check = Some(a);
         }
     }
 
@@ -1804,6 +2074,7 @@ impl eframe::App for App {
         self.app_picker(&ctx);
         self.preset_dialog(&ctx);
         self.backup_dialog(&ctx);
+        self.add_check_dialog(&ctx);
     }
 }
 

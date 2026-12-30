@@ -22,6 +22,7 @@ argus only changes something when you ask it to:
 | **Restore** in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
 | **Update…** | downloads, verifies and swaps the exe | no |
 | **Apply…** / **Undo…** in Optimize | sets the registry values shown in the confirm dialog; Undo restores the values saved before the first change | for settings under `HKLM` |
+| **Turn off…** / **Turn on…** in Startup apps | sets the entry's on/off value under `StartupApproved`, as Task Manager does | for entries for all users |
 | Apps in **Graphics by power source** | sets each app's GPU choice under `HKCU`, again whenever the power source changes | no |
 
 Admin steps go through the normal Windows admin prompt; argus never stores or asks for a password. Every script you confirm is saved with its result in the `fixes` folder, and each run is written to the log.

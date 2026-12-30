@@ -11,7 +11,7 @@ pub struct Item {
 }
 
 /// Per-user services get a random suffix (CDPUserSvc_1a2b3) that changes between sign-ins.
-fn base_service_name(name: &str) -> String {
+pub fn base_service_name(name: &str) -> String {
     Regex::new(r"_[0-9a-fA-F]{4,8}$").unwrap().replace(name, "").to_string()
 }
 

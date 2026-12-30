@@ -32,6 +32,8 @@ Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*
 
 Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
+**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*.
+
 ## Findings
 
 Things that appeared since the last check:
@@ -61,7 +63,9 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 ## Optimize
 
-Windows settings that make the PC lighter or more private, in four groups: Responsiveness, Background, Privacy and Gaming. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
+**Startup apps** at the top lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off…** and **Turn on…** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
+
+Below that are Windows settings that make the PC lighter or more private, in four groups: Responsiveness, Background, Privacy and Gaming. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
 
 - **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
 - Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.

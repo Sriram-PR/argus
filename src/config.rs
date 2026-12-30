@@ -276,6 +276,17 @@ fn without_check(text: &str, id: &str) -> (String, bool) {
     (s, removed)
 }
 
+/// Adds a check built as a table, renaming its id if it's taken. Returns the id it was added under.
+pub fn add_check_table(mut check: toml::Table) -> Result<String, String> {
+    let taken: Vec<String> = load().map(|c| c.checks.into_iter().map(|c| c.id).collect()).unwrap_or_default();
+    let base = check.get("id").and_then(|v| v.as_str()).unwrap_or("check").to_string();
+    let id = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|i| !taken.contains(i)).unwrap();
+    check.insert("id".into(), id.clone().into());
+    let text = toml::to_string(&toml::Table::from_iter([("check".to_string(), toml::Value::Array(vec![check.into()]))])).map_err(|e| e.to_string())?;
+    add_check(&text)?;
+    Ok(id)
+}
+
 pub fn load() -> Result<Config, String> {
     let path = checks_file();
     if !path.exists() {

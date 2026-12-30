@@ -77,7 +77,7 @@ fn matches_expected(v: &RegVal, e: &Expected) -> bool {
 }
 
 /// StartupApproved: first byte even = enabled, odd = disabled, missing = enabled.
-fn approved_enabled(approved_path: &str, name: &str) -> bool {
+pub fn approved_enabled(approved_path: &str, name: &str) -> bool {
     match reg_read(approved_path, name) {
         Some(RegVal::Bin(b)) if !b.is_empty() => b[0] % 2 == 0,
         _ => true,
@@ -160,6 +160,24 @@ fn enabled_startup() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+#[derive(serde::Deserialize, Clone)]
+pub struct ServiceInfo {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Display")]
+    pub display: String,
+    #[serde(rename = "Start")]
+    pub start: String,
+}
+
+/// Installed services with their display names, for picking one to watch.
+pub fn service_list() -> Result<Vec<ServiceInfo>, String> {
+    let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\nConvertTo-Json -Compress -InputObject @(Get-Service | Sort-Object DisplayName | ForEach-Object { @{ Name = $_.Name; Display = $_.DisplayName; Start = \"$($_.StartType)\" } })";
+    let list: Vec<ServiceInfo> = crate::maint::powershell_json(script, std::time::Duration::from_secs(60))?;
+    // Per-user copies (AarSvc_a2089) get a new suffix each sign-in, so a check on one would soon point at nothing.
+    Ok(list.into_iter().filter(|s| crate::autoruns::base_service_name(&s.name) == s.name).collect())
 }
 
 fn service_start(name: &str) -> Option<String> {

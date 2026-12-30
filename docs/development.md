@@ -31,6 +31,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/awake.rs` | Keep awake |
 | `src/keys.rs` | Copilot key remap and `--keytest` |
 | `src/optimize.rs` | the Optimize tab's settings, their state, saved values and scripts |
+| `src/startup.rs` | the Startup apps list and switching entries on or off |
 | `src/gpu.rs` | Graphics by power source |
 | `src/update.rs` | checking GitHub releases and installing an update |
 | `checks.default.toml` | the Common checks, copied to the data folder on first start |
