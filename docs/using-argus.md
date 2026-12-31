@@ -8,7 +8,7 @@ Removing a check, stopping or restarting a watch, skipping an app update and dis
 
 ## Tray
 
-The dot is grey before the first check, light when everything is as you set it, and orange when something changed back or there's a new finding.
+The square is grey before the first check, white when everything is as you set it, and red when something changed back, couldn't be checked, or there's a new finding.
 
 Right-click for **Open argus**, **Check now**, **Open data folder**, **Keep awake**, **Copilot key as Right Ctrl** and **Quit (stop watching)**.
 
@@ -28,7 +28,7 @@ Turn them off in **Settings → Notifications**.
 
 ## Home
 
-The window opens here, with the sections in a sidebar on the left. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
+The window opens here, with the sections in a sidebar on the left. It opens at the size it had when you last closed it. **(?)** at the top right of every section opens that part of this guide on GitHub, for the version you're running, and an **(i)** beside a heading explains it when you hover over it. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
 
 ## Checks
 
@@ -111,6 +111,6 @@ Keys are only created when missing; existing keys and their other values are lef
 
 ## Settings
 
-Check timing, gaming, graphics per app, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
+**Appearance → Theme** switches the window's colours: **Ink** (the default, near-black with red), **Ember** (warm greys with amber), **Harbor** (cool blue-greys) or **Paper** (light). Then check timing, gaming, graphics per app, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
 
 **Your setup → Export…** saves your checks, which ones are muted and your settings (graphics per app included) to one `.json` file. **Import…** loads such a file, on another PC or after reinstalling Windows. It shows what's in the file and asks before replacing anything, and it backs up the current `checks.toml` first. What argus has learned about the PC itself, like findings and the known apps and drivers, isn't in the file. App paths in Graphics per app only work where the app is installed in the same place.

@@ -10,15 +10,44 @@ pub const WINDOW_MUTEX: &str = "Local\\argus-window";
 pub const TITLE: &str = "argus";
 
 // Three greys for everything, plus one signal colour reserved for problems.
-const BG: Color32 = Color32::from_rgb(12, 12, 13);
-const PANEL: Color32 = Color32::from_rgb(17, 17, 18);
-const HOVER: Color32 = Color32::from_rgb(25, 25, 27);
-const FG: Color32 = Color32::from_rgb(238, 238, 236);
-const DIM: Color32 = Color32::from_rgb(138, 138, 142);
-const FAINT: Color32 = Color32::from_rgb(74, 74, 78);
-/// Only for button and input outlines; sections are separated by space, not lines.
-const LINE: Color32 = Color32::from_rgb(42, 42, 45);
-const SIGNAL: Color32 = Color32::from_rgb(255, 69, 46);
+/// A colour scheme for the window. Sections are separated by space, not lines; `line` is only for
+/// button and input outlines.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: Color32,
+    pub panel: Color32,
+    pub hover: Color32,
+    pub fg: Color32,
+    pub dim: Color32,
+    pub faint: Color32,
+    pub line: Color32,
+    pub signal: Color32,
+    pub dark: bool,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
+
+/// Settings → Appearance, by id and name. The first is the default.
+pub const THEMES: [(&str, &str, Palette); 4] = [
+    ("ink", "Ink", Palette { bg: rgb(12, 12, 13), panel: rgb(17, 17, 18), hover: rgb(25, 25, 27), fg: rgb(238, 238, 236), dim: rgb(138, 138, 142), faint: rgb(74, 74, 78), line: rgb(42, 42, 45), signal: rgb(255, 69, 46), dark: true }),
+    ("ember", "Ember", Palette { bg: rgb(18, 17, 16), panel: rgb(24, 22, 20), hover: rgb(34, 31, 28), fg: rgb(236, 230, 220), dim: rgb(149, 141, 130), faint: rgb(90, 84, 76), line: rgb(52, 48, 43), signal: rgb(255, 176, 32), dark: true }),
+    ("harbor", "Harbor", Palette { bg: rgb(14, 17, 22), panel: rgb(19, 23, 30), hover: rgb(28, 34, 44), fg: rgb(230, 235, 242), dim: rgb(135, 146, 162), faint: rgb(80, 90, 104), line: rgb(40, 48, 60), signal: rgb(255, 90, 78), dark: true }),
+    ("paper", "Paper", Palette { bg: rgb(243, 241, 236), panel: rgb(233, 230, 223), hover: rgb(222, 218, 210), fg: rgb(20, 20, 20), dim: rgb(100, 97, 91), faint: rgb(165, 161, 152), line: rgb(196, 192, 184), signal: rgb(206, 50, 24), dark: false }),
+];
+
+static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn set_theme(id: &str) { THEME.store(THEMES.iter().position(|t| t.0 == id).unwrap_or(0), std::sync::atomic::Ordering::Relaxed); }
+
+fn pal() -> Palette { THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed)].2 }
+fn bg() -> Color32 { pal().bg }
+fn panel() -> Color32 { pal().panel }
+fn hover() -> Color32 { pal().hover }
+fn fg() -> Color32 { pal().fg }
+fn dim() -> Color32 { pal().dim }
+fn faint() -> Color32 { pal().faint }
+fn line() -> Color32 { pal().line }
+fn signal() -> Color32 { pal().signal }
 
 const ROW_H: f32 = 28.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
@@ -70,6 +99,12 @@ enum Tab {
 }
 
 impl Tab {
+    /// This section of the guide, for the version that's running; builds after the tag use main.
+    fn help_url(self) -> String {
+        let at = if crate::update::BUILD.is_empty() { format!("v{}", crate::update::CURRENT) } else { "main".into() };
+        format!("https://github.com/Sriram-PR/argus/blob/{at}/docs/using-argus.md#{}", self.title().to_lowercase())
+    }
+
     fn title(self) -> &'static str {
         match self {
             Tab::Home => "Home",
@@ -202,6 +237,8 @@ pub struct App {
     show_watched_apps: bool,
     /// Shown while the message it belongs to is.
     undo: Option<(String, Undo)>,
+    size: [f32; 2],
+    maximized: bool,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -229,6 +266,7 @@ pub struct App {
 
 impl App {
     fn new(ctx: &egui::Context, tab: Tab) -> Self {
+        set_theme(&state::load().settings.theme);
         setup_style(ctx);
         App {
             cfg: config::load(),
@@ -267,6 +305,8 @@ impl App {
             app_updates_job: None,
             show_watched_apps: false,
             undo: None,
+            size: [1200.0, 820.0],
+            maximized: false,
             show_credits: false,
             update: None,
             update_job: None,
@@ -657,10 +697,12 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            let (mark, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-            ui.painter().rect_filled(mark, CornerRadius::ZERO, SIGNAL);
+            let title = ui.painter().layout_no_wrap(TITLE.to_string(), semibold(18.0), fg());
+            // The mark is centred on the name's height, so the two sit on one line.
+            let (row, _) = ui.allocate_exact_size(Vec2::new(10.0, title.size().y), Sense::hover());
+            ui.painter().rect_filled(egui::Rect::from_center_size(row.center(), Vec2::splat(10.0)), CornerRadius::ZERO, signal());
             ui.add_space(4.0);
-            ui.label(RichText::new(TITLE).font(semibold(18.0)).color(FG));
+            ui.label(RichText::new(TITLE).font(semibold(18.0)).color(fg()));
         });
         ui.add_space(26.0);
         let nf = self.st.counts().2;
@@ -679,18 +721,23 @@ impl App {
                 self.tab = t;
             }
         }
+        // Below the nav when there's room; in a short window only Check now, so nothing overlaps.
+        let roomy = ui.available_height() > 150.0;
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(6.0);
             let w = ui.available_width() - 20.0;
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 if self.running.is_some() {
-                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("Checking…").color(DIM)));
+                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("Checking…").color(dim())));
                 } else if ui.add_sized(Vec2::new(w, 30.0), flat_button("Check now", false)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_check(&ctx);
                 }
             });
+            if !roomy {
+                return;
+            }
             ui.add_space(12.0);
             let (ch, cc, _) = self.st.counts();
             let problems = ch + cc;
@@ -703,13 +750,13 @@ impl App {
             for text in [next, format!("Checked {last}")] {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(dim())).wrap());
                 });
             }
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                let (color, text) = if problems > 0 { (SIGNAL, format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (FG, "All clear".into()) };
+                let (color, text) = if problems > 0 { (signal(), format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (fg(), "All clear".into()) };
                 ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::ZERO, color);
                 ui.label(RichText::new(text).size(12.5).color(color));
             });
@@ -738,21 +785,21 @@ impl App {
             .map(|c| c.checks.iter().filter(|c| !self.st.is_muted(&c.id)).filter_map(|c| self.st.result(&c.id).filter(|r| r.status != Status::Ok).map(|r| (c.clone(), r.clone()))).collect())
             .unwrap_or_default();
         let (headline, color) = match (self.st.last_run, problems.len()) {
-            (None, _) => ("Not checked yet.".to_string(), FG),
-            (_, 0) => ("All clear.".to_string(), FG),
-            (_, n) => (format!("{n} problem{}.", if n == 1 { "" } else { "s" }), SIGNAL),
+            (None, _) => ("Not checked yet.".to_string(), fg()),
+            (_, 0) => ("All clear.".to_string(), fg()),
+            (_, n) => (format!("{n} problem{}.", if n == 1 { "" } else { "s" }), signal()),
         };
         ui.label(RichText::new(headline).font(semibold(52.0)).color(color));
         ui.add_space(6.0);
         if problems.is_empty() {
             let line = if self.st.last_run.is_some() { format!("All {total} checks are as you set them.") } else { format!("{total} checks will run shortly.") };
-            ui.label(RichText::new(line).size(15.0).color(FG));
+            ui.label(RichText::new(line).size(15.0).color(fg()));
         }
         let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
         for (c, r) in problems.iter().take(3) {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&c.name).size(15.0).color(FG));
-                ui.label(RichText::new(&r.detail).color(DIM));
+                ui.label(RichText::new(&c.name).size(15.0).color(fg()));
+                ui.label(RichText::new(&r.detail).color(dim()));
                 ui.add_space(8.0);
                 if r.status == Status::Changed {
                     if let Some(plan) = fix::plan(c, r) {
@@ -772,9 +819,9 @@ impl App {
 
         ui.add_space(28.0);
         ui.horizontal(|ui| {
-            group_heading(ui, "Check runs");
+            heading_info(ui, "Check runs", "One tick per check run in the last 7 days. Tall and red when a run found a problem; hover a tick for its time.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("last 7 days").size(12.0).color(FAINT));
+                ui.label(RichText::new("last 7 days").size(12.0).color(faint()));
             });
         });
         timeline(ui, &self.st.runs, now);
@@ -793,7 +840,7 @@ impl App {
         let healthy = self.st.disk_health.values().filter(|h| h.eq_ignore_ascii_case("healthy")).count();
         let disks = self.st.disk_health.len();
         let hw = match &self.hardware {
-            Some(Ok(n)) => format!("{n} corrected hardware error{} in 30 days", if *n == 1 { "" } else { "s" }),
+            Some(Ok(n)) => format!("{n} corrected error{} in 30 days", if *n == 1 { "" } else { "s" }),
             _ => String::new(),
         };
         let figs = [
@@ -817,7 +864,11 @@ impl App {
                 }
                 None => Fig { value: "?".into(), unit: "", label: "free on C:".into(), note: "can't read the drive".into(), bad: false, tab: Tab::System },
             },
-            Fig { value: starting.len().to_string(), unit: "", label: "start with Windows".into(), note: if starting.is_empty() { format!("{off} turned off") } else { starting.join(", ") }, bad: false, tab: Tab::Apps },
+            Fig { value: starting.len().to_string(), unit: "", label: "start with Windows".into(), note: match starting.len() {
+                    0 => format!("{off} turned off"),
+                    1..=3 => starting.join(", "),
+                    n => format!("{} and {} more", starting[..2].join(", "), n - 2),
+                }, bad: false, tab: Tab::Apps },
             Fig {
                 value: if plugged { "dGPU" } else { "iGPU" }.into(),
                 unit: "",
@@ -890,13 +941,13 @@ impl App {
                 let r = self.st.result(&c.id).unwrap();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&c.name).color(SIGNAL));
-                        ui.add(egui::Label::new(RichText::new(&r.detail).color(FG)).wrap());
+                        ui.label(RichText::new(&c.name).color(signal()));
+                        ui.add(egui::Label::new(RichText::new(&r.detail).color(fg())).wrap());
                         let mut sub = format!("since {}", r.since.format("%d %b %H:%M"));
                         if !c.note.is_empty() {
                             sub = format!("{sub}  ·  {}", c.note);
                         }
-                        ui.add(egui::Label::new(RichText::new(sub).color(DIM).size(12.5)).wrap());
+                        ui.add(egui::Label::new(RichText::new(sub).color(dim()).size(12.5)).wrap());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if text_button(ui, "Mute").clicked() {
@@ -961,15 +1012,16 @@ impl App {
             if fine && q.is_empty() {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                row.label(RichText::new(g.to_uppercase()).size(11.5).color(DIM).extra_letter_spacing(1.2));
-                row.add_space(12.0);
-                row.label(RichText::new(if gone.is_empty() { format!("{} fine", items.len()) } else { format!("{} fine  ·  {} removed", items.len(), gone.len()) }).color(DIM));
+                fixed(&mut row, 170.0, |ui| {
+                    ui.label(RichText::new(g.to_uppercase()).size(11.5).color(dim()).extra_letter_spacing(1.2));
+                });
+                row.label(RichText::new(if gone.is_empty() { format!("{} fine", items.len()) } else { format!("{} fine  ·  {} removed", items.len(), gone.len()) }).color(dim()));
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { FG } else { DIM }));
+                    ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { fg() } else { dim() }));
                 });
                 if resp.clicked() {
                     if open {
@@ -988,28 +1040,28 @@ impl App {
                 let res = self.st.result(&c.id);
                 let muted = self.st.is_muted(&c.id);
                 let (status, status_col) = match (muted, res.map(|r| r.status)) {
-                    (true, _) => ("muted", FG),
-                    (_, None) => ("pending", DIM),
-                    (_, Some(Status::Ok)) => ("ok", DIM),
-                    (_, Some(Status::Changed)) => ("changed", SIGNAL),
-                    (_, Some(Status::CantCheck)) => ("can't check", SIGNAL),
+                    (true, _) => ("muted", fg()),
+                    (_, None) => ("pending", dim()),
+                    (_, Some(Status::Ok)) => ("ok", dim()),
+                    (_, Some(Status::Changed)) => ("changed", signal()),
+                    (_, Some(Status::CantCheck)) => ("can't check", signal()),
                 };
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                 // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
                 let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                 }
                 // A child UI drawn into the row's already-reserved rect, so the row isn't laid out twice.
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                 let name_w = (w * 0.42).max(200.0);
                 let detail_w = (w - name_w - 190.0).max(80.0);
                 fixed(&mut row, name_w, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&c.name).color(if muted { DIM } else { FG })).truncate());
+                    ui.add(egui::Label::new(RichText::new(&c.name).color(if muted { dim() } else { fg() })).truncate());
                 });
                 fixed(&mut row, detail_w, |ui| {
                     let detail = res.map(|r| r.detail.as_str()).filter(|d| *d != "as expected").unwrap_or("");
-                    ui.add(egui::Label::new(RichText::new(detail).color(DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(detail).color(dim())).truncate());
                 });
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(status).color(status_col));
@@ -1037,9 +1089,9 @@ impl App {
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                 let name_w = (w * 0.42).max(200.0);
                 fixed(&mut row, name_w, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&r.name).color(DIM).strikethrough()).truncate()).on_hover_text(&r.toml);
+                    ui.add(egui::Label::new(RichText::new(&r.name).color(dim()).strikethrough()).truncate()).on_hover_text(&r.toml);
                 });
-                row.label(RichText::new(r.time.format("removed %d %b %H:%M").to_string()).color(DIM).size(12.5));
+                row.label(RichText::new(r.time.format("removed %d %b %H:%M").to_string()).color(dim()).size(12.5));
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if text_button(ui, "Forget").on_hover_text("Stop showing it here").clicked() {
                         forget = Some(r.clone());
@@ -1086,7 +1138,7 @@ impl App {
             group_heading(ui, "Defender");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.info_job.is_some() {
-                    ui.label(RichText::new("reading…").color(DIM));
+                    ui.label(RichText::new("reading…").color(dim()));
                 } else if text_button(ui, "Refresh").clicked() {
                     self.refresh_info(&ctx);
                 }
@@ -1094,10 +1146,10 @@ impl App {
         });
         match &self.info {
             None => {
-                ui.label(RichText::new("reading…").color(DIM));
+                ui.label(RichText::new("reading…").color(dim()));
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(e).color(SIGNAL));
+                ui.label(RichText::new(e).color(signal()));
             }
             Some(Ok(info)) => match (&info.defender, &info.defender_error) {
                 (Some(d), _) => {
@@ -1112,7 +1164,7 @@ impl App {
                     });
                 }
                 (None, e) => {
-                    ui.label(RichText::new(format!("Can't read Defender: {}", e.as_deref().unwrap_or("unknown error"))).color(SIGNAL));
+                    ui.label(RichText::new(format!("Can't read Defender: {}", e.as_deref().unwrap_or("unknown error"))).color(signal()));
                 }
             },
         }
@@ -1124,14 +1176,14 @@ impl App {
                 ("defs", "Update definitions", maint::definitions_script(), 30),
             ] {
                 if self.is_running(id) {
-                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(DIM));
+                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(dim()));
                 } else if ui.add(flat_button(label, false)).clicked() {
                     want = Some(script(id, label, s, false, wait));
                 }
                 ui.add_space(4.0);
             }
         });
-        ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(DIM).size(12.5));
+        ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
 
         separator(ui);
         ui.horizontal(|ui| {
@@ -1158,23 +1210,31 @@ impl App {
 
         separator(ui);
         let mut want_restore: Option<Pending> = None;
+        let restore_buttons = |ui: &mut egui::Ui, want: &mut Option<Pending>, running_list: bool, running_create: bool| {
+            if text_button(ui, "Open System Restore").on_hover_text("Windows' own tool for going back to a restore point").clicked() {
+                let _ = std::process::Command::new("rstrui.exe").spawn();
+            }
+            ui.add_space(12.0);
+            if !running_create && text_button(ui, "Create one now…").clicked() {
+                *want = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
+            }
+            ui.add_space(12.0);
+            if !running_list && text_button(ui, "Show restore points…").clicked() {
+                *want = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
+            }
+        };
+        let (running_list, running_create) = (self.is_running("restore-list"), self.is_running("restore-create"));
+        let narrow = ui.available_width() < 760.0;
         ui.horizontal(|ui| {
             group_heading(ui, "System Restore");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Open System Restore").on_hover_text("Windows' own tool for going back to a restore point").clicked() {
-                    let _ = std::process::Command::new("rstrui.exe").spawn();
-                }
-                ui.add_space(12.0);
-                if !self.is_running("restore-create") && text_button(ui, "Create one now…").clicked() {
-                    want_restore = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
-                }
-                ui.add_space(12.0);
-                if !self.is_running("restore-list") && text_button(ui, "Show restore points…").clicked() {
-                    want_restore = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
-                }
-            });
+            if !narrow {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| restore_buttons(ui, &mut want_restore, running_list, running_create));
+            }
         });
-        ui.label(RichText::new("Restore points let Windows go back to an earlier state. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(DIM).size(12.5));
+        if narrow {
+            ui.horizontal(|ui| restore_buttons(ui, &mut want_restore, running_list, running_create));
+        }
+        ui.label(RichText::new("Restore points let Windows go back to an earlier state. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
         if want_restore.is_some() {
             self.pending = want_restore;
         }
@@ -1184,7 +1244,7 @@ impl App {
             ui.vertical(|ui| {
                 kv(ui, "Hardware errors, last 30 days", &n.to_string(), false);
             });
-            ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(DIM).size(12.5));
+            ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(dim()).size(12.5));
         }
 
         separator(ui);
@@ -1192,7 +1252,7 @@ impl App {
         for g in maint::gaming() {
             ui.horizontal(|ui| {
                 fixed(ui, LABEL_W, |ui| {
-                    ui.label(RichText::new(g.name).color(DIM));
+                    ui.label(RichText::new(g.name).color(dim()));
                 });
                 fixed(ui, 60.0, |ui| {
                     ui.label(RichText::new(match g.on {
@@ -1206,7 +1266,7 @@ impl App {
                 }
             });
         }
-        ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(DIM).size(12.5));
+        ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(dim()).size(12.5));
 
         separator(ui);
         let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);
@@ -1220,7 +1280,7 @@ impl App {
         });
         match &self.drivers {
             Some(list) if list.is_empty() => {
-                ui.label(RichText::new("Can't read the driver list.").color(SIGNAL));
+                ui.label(RichText::new("Can't read the driver list.").color(signal()));
             }
             Some(list) => {
                 {
@@ -1232,30 +1292,30 @@ impl App {
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                         if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                         fixed(&mut row, class_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(dim())).truncate());
                         });
                         fixed(&mut row, name_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&d.name).color(FG)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&d.name).color(fg())).truncate());
                         });
                         fixed(&mut row, provider_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&d.provider).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(&d.provider).color(dim())).truncate());
                         });
                         fixed(&mut row, version_w, |ui| {
-                            ui.label(RichText::new(&d.version).color(FG));
+                            ui.label(RichText::new(&d.version).color(fg()));
                         });
                         fixed(&mut row, date_w, |ui| {
-                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(DIM));
+                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(dim()));
                         });
                         resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
                     }
                 }
             }
             None => {
-                ui.label(RichText::new("reading…").color(DIM));
+                ui.label(RichText::new("reading…").color(dim()));
             }
         }
 
@@ -1290,11 +1350,11 @@ impl App {
                 ),
             };
             fixed(ui, (ui.available_width() - 140.0).max(100.0), |ui| {
-                ui.add(egui::Label::new(RichText::new(summary).color(DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(summary).color(dim())).truncate());
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.leftovers_job.is_some() {
-                    ui.label(RichText::new("scanning…").color(DIM));
+                    ui.label(RichText::new("scanning…").color(dim()));
                 } else if ui.add(flat_button(if self.leftovers.is_some() { "Scan again" } else { "Scan" }, false)).clicked() {
                     self.scan_leftovers(&ctx);
                 }
@@ -1309,23 +1369,23 @@ impl App {
                 for l in list {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                     if ui.rect_contains_pointer(rect) {
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                     }
                     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                     let shown = l.path.display().to_string();
                     fixed(&mut row, path_w, |ui| {
-                        ui.add(egui::Label::new(RichText::new(&shown).color(FG)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&shown).color(fg())).truncate());
                     });
                     fixed(&mut row, size_w, |ui| {
-                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(FG));
+                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(fg()));
                     });
                     fixed(&mut row, date_w, |ui| {
-                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(DIM));
+                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(dim()));
                     });
                     let id = format!("leftover-{shown}");
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.is_running(&id) {
-                            ui.label(RichText::new("deleting…").color(DIM));
+                            ui.label(RichText::new("deleting…").color(dim()));
                             return;
                         }
                         if text_button(ui, "Delete…").clicked() {
@@ -1350,15 +1410,15 @@ impl App {
         if !self.st.deleted_leftovers.is_empty() {
             separator(ui);
             group_heading(ui, "Recently deleted");
-            ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(DIM).size(12.5));
+            ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(dim()).size(12.5));
             ui.add_space(4.0);
             for p in self.st.deleted_leftovers.clone() {
                 let id = format!("restore-{p}");
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&p).color(FG)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.is_running(&id) {
-                            ui.label(RichText::new("restoring…").color(DIM));
+                            ui.label(RichText::new("restoring…").color(dim()));
                         } else if text_button(ui, "Restore").clicked() {
                             let path = std::path::PathBuf::from(&p);
                             let mut a = script(&id, &format!("Restore {p}"), leftovers::restore_script(&path), leftovers::needs_admin(&path), 10);
@@ -1384,7 +1444,7 @@ impl App {
             let mut unignore: Option<String> = None;
             for p in &self.st.ignored_leftovers {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(p).color(FG)).truncate());
+                    ui.add(egui::Label::new(RichText::new(p).color(fg())).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if text_button(ui, "Unignore").clicked() {
                             unignore = Some(p.clone());
@@ -1414,17 +1474,17 @@ impl App {
             self.temp_job = Some(spawn_job(&ctx, || Ok(temp::sizes())));
         }
         group_heading(ui, "Temporary files");
-        ui.label(RichText::new("Only files that haven't changed for a day are deleted, so nothing an open app is using goes. Files in use are skipped.").color(DIM).size(12.5));
+        ui.label(RichText::new("Only files that haven't changed for a day are deleted, so nothing an open app is using goes. Files in use are skipped.").color(dim()).size(12.5));
         ui.add_space(4.0);
         let mb = |b: u64| leftovers::human_size(b);
         match &self.temp_sizes {
             None => {
-                ui.label(RichText::new("Measuring…").color(DIM));
+                ui.label(RichText::new("Measuring…").color(dim()));
             }
             Some(t) => {
                 let busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Your temp folder  ·  {}", mb(t.user))).color(FG));
+                    ui.label(RichText::new(format!("Your temp folder  ·  {}", mb(t.user))).color(fg()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !busy && text_button(ui, "Clean…").clicked() {
                             let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
@@ -1435,8 +1495,8 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Windows' own temporary files").color(FG));
-                    ui.label(RichText::new("needs admin").color(DIM).size(12.5));
+                    ui.label(RichText::new("Windows' own temporary files").color(fg()));
+                    ui.label(RichText::new("needs admin").color(dim()).size(12.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !busy && text_button(ui, "Clean…").clicked() {
                             let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
@@ -1447,8 +1507,8 @@ impl App {
                 });
                 let windows = t.windows.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
                 let updates = t.updates.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
-                ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(DIM));
-                ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(DIM));
+                ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(dim()));
+                ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(dim()));
             }
         }
 
@@ -1460,7 +1520,7 @@ impl App {
     fn findings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             fixed(ui, (ui.available_width() - 300.0).max(100.0), |ui| {
-                ui.add(egui::Label::new(RichText::new("New apps, drivers, services, scheduled tasks and hardware errors, and removed apps Windows brought back.").color(DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new("New apps, drivers, services, scheduled tasks and hardware errors, and removed apps Windows brought back.").color(dim())).truncate());
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Dismiss all").clicked() {
@@ -1484,11 +1544,11 @@ impl App {
             for r in shown_reports {
                 ui.horizontal_top(|ui| {
                     fixed_top(ui, time_w, |ui| {
-                        ui.label(RichText::new(r.installed.format("%d %b %H:%M").to_string()).color(DIM));
+                        ui.label(RichText::new(r.installed.format("%d %b %H:%M").to_string()).color(dim()));
                     });
                     fixed_top(ui, text_w, |ui| {
                         ui.vertical(|ui| {
-                            ui.add(egui::Label::new(RichText::new(crate::checks::report_title(r)).color(FG)).wrap());
+                            ui.add(egui::Label::new(RichText::new(crate::checks::report_title(r)).color(fg())).wrap());
                             let status = if !r.done {
                                 "watching for changes until the next restart".to_string()
                             } else if r.found.is_empty() {
@@ -1496,9 +1556,9 @@ impl App {
                             } else {
                                 format!("found after it ({}):", r.found.len())
                             };
-                            ui.label(RichText::new(status).color(if r.done && !r.found.is_empty() { SIGNAL } else { DIM }).size(12.5));
+                            ui.label(RichText::new(status).color(if r.done && !r.found.is_empty() { signal() } else { dim() }).size(12.5));
                             for f in &r.found {
-                                ui.add(egui::Label::new(RichText::new(format!("·  {}", f.split(", runs ").next().unwrap_or(f))).color(DIM).size(12.5)).wrap());
+                                ui.add(egui::Label::new(RichText::new(format!("·  {}", f.split(", runs ").next().unwrap_or(f))).color(dim()).size(12.5)).wrap());
                             }
                         });
                     });
@@ -1534,13 +1594,13 @@ impl App {
             };
             ui.horizontal_top(|ui| {
                 fixed_top(ui, time_w, |ui| {
-                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(DIM));
+                    ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(dim()));
                 });
                 fixed_top(ui, text_w, |ui| {
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&head).color(if f.dismissed { DIM } else { FG })).wrap());
+                        ui.add(egui::Label::new(RichText::new(&head).color(if f.dismissed { dim() } else { fg() })).wrap());
                         if !detail.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&detail).color(DIM).size(12.5)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&detail).color(dim()).size(12.5)).wrap());
                         }
                         if !f.dismissed && head.starts_with("PC woke itself") && text_button(ui, "Turn off wake timers…").clicked() {
                             want = Some(Pending {
@@ -1571,7 +1631,7 @@ impl App {
             ui.add_space(10.0);
         }
         if !any {
-            ui.label(RichText::new("Nothing new.").color(DIM));
+            ui.label(RichText::new("Nothing new.").color(dim()));
         }
         if want.is_some() {
             self.pending = want;
@@ -1592,7 +1652,7 @@ impl App {
         ui.horizontal(|ui| {
             for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
                 let sel = self.log_filter == f;
-                if ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM }).underline_if(sel)).sense(Sense::click())).clicked() {
+                if ui.add(egui::Label::new(RichText::new(label).color(if sel { fg() } else { dim() }).underline_if(sel)).sense(Sense::click())).clicked() {
                     self.log_filter = f;
                 }
                 ui.add_space(10.0);
@@ -1600,6 +1660,8 @@ impl App {
             ui.add_space(10.0);
             filter_box(ui, &mut self.log_search, "Filter log…");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Lines up with the (?) above, which leaves room for the other pages' scroll bar.
+                ui.add_space(14.0);
                 if text_button(ui, "Open file").clicked() {
                     let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
                 }
@@ -1633,12 +1695,12 @@ impl App {
             for (l, n) in shown {
                 let kind = l.get(18..29).unwrap_or("").trim();
                 let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
-                let color = if problem { SIGNAL } else if matches!(kind, "OK" | "INFO") { DIM } else { FG };
+                let color = if problem { signal() } else if matches!(kind, "OK" | "INFO") { dim() } else { fg() };
                 let (prefix, text) = if l.len() > 29 && l.is_char_boundary(29) { l.split_at(29) } else { (l.as_str(), "") };
                 let text = if n > 1 { format!("{text}  ×{n}") } else { text.to_string() };
                 ui.horizontal_top(|ui| {
                     fixed_top(ui, prefix_w, |ui| {
-                        ui.label(RichText::new(prefix.trim_end()).monospace().color(if problem { SIGNAL } else { DIM }));
+                        ui.label(RichText::new(prefix.trim_end()).monospace().color(if problem { signal() } else { dim() }));
                     });
                     fixed_top(ui, text_w, |ui| {
                         ui.add(egui::Label::new(RichText::new(text).monospace().color(color)).wrap());
@@ -1652,6 +1714,18 @@ impl App {
         let mut s = self.st.settings.clone();
         let mut changed = false;
         let now = Time::now();
+
+        settings_section(ui, "Appearance");
+        setting_row(ui, "Theme", "Ink is argus's own look. Ember is warmer, Harbor is cool like Windows, Paper is light.", |ui| {
+            let opts: Vec<(&str, &'static str)> = THEMES.iter().map(|t| (t.1, t.0)).collect();
+            let current = THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.0).unwrap_or(THEMES[0].0);
+            if let Some(id) = segmented(ui, &opts, Some(current)) {
+                s.theme = id.to_string();
+                set_theme(id);
+                apply_visuals(ui.ctx());
+                changed = true;
+            }
+        });
 
         settings_section(ui, "Checks");
         setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
@@ -1691,7 +1765,7 @@ impl App {
         }
         setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
             if self.import_job.is_some() || self.export_job.is_some() {
-                ui.label(RichText::new("waiting for the file dialog…").color(DIM));
+                ui.label(RichText::new("waiting for the file dialog…").color(dim()));
                 return;
             }
             if text_button(ui, "Import…").clicked() {
@@ -1732,7 +1806,7 @@ impl App {
         settings_section(ui, "Graphics per app");
         setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
             if self.gpu_pick_job.is_some() {
-                ui.label(RichText::new("choosing…").color(DIM));
+                ui.label(RichText::new("choosing…").color(dim()));
             } else if ui.add(flat_button("Choose app…", false)).clicked() {
                 self.app_picker = true;
                 self.app_search.clear();
@@ -1876,7 +1950,7 @@ impl App {
             if let Some(Ok(Some(r))) = &self.update {
                 ui.add_space(10.0);
                 if self.is_running("update") {
-                    ui.label(RichText::new("updating…").color(DIM));
+                    ui.label(RichText::new("updating…").color(dim()));
                 } else if ui.add(flat_button("Update…", true)).clicked() {
                     if let Some(script) = update::install_script(r) {
                         want = Some(Pending {
@@ -1911,29 +1985,29 @@ impl App {
             });
         });
         if !self.show_credits {
-            ui.label(RichText::new("argus is under the Apache License 2.0. It uses the IBM Plex typeface and about 160 open-source Rust libraries.").color(DIM).size(12.5));
+            ui.label(RichText::new("argus is under the Apache License 2.0. It uses the IBM Plex typeface and about 160 open-source Rust libraries.").color(dim()).size(12.5));
             return;
         }
-        ui.label(RichText::new("argus: Apache License 2.0.").color(FG));
-        ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(FG));
+        ui.label(RichText::new("argus: Apache License 2.0.").color(fg()));
+        ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(fg()));
         ui.horizontal(|ui| {
             if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {
                 self.show_font_license = !self.show_font_license;
             }
         });
         if self.show_font_license {
-            egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+            egui::Frame::new().stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(10)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(FONT_LICENSE).monospace().color(DIM).size(12.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(FONT_LICENSE).monospace().color(dim()).size(12.0)).wrap());
                 });
             });
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("Built with these Rust libraries:").color(FG));
+        ui.label(RichText::new("Built with these Rust libraries:").color(fg()));
         egui::Grid::new("credits").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
             for (name, what, license) in CREDITS {
-                ui.label(RichText::new(*name).color(FG));
-                ui.label(RichText::new(format!("{what}  ·  {license}")).color(DIM));
+                ui.label(RichText::new(*name).color(fg()));
+                ui.label(RichText::new(format!("{what}  ·  {license}")).color(dim()));
                 ui.end_row();
             }
         });
@@ -1941,7 +2015,7 @@ impl App {
         ui.add(
             egui::Label::new(
                 RichText::new("These pull in about 150 smaller libraries, all under permissive licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, Unlicense). Run cargo tree in the source folder for the full list.")
-                    .color(DIM)
+                    .color(dim())
                     .size(12.5),
             )
             .wrap(),
@@ -1957,20 +2031,20 @@ impl App {
         let mut pick: Option<String> = None;
         let mut browse = false;
         let mut close = false;
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("app-picker")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(620.0);
-            ui.label(RichText::new("Choose an app").font(semibold(16.0)).color(FG));
+            ui.label(RichText::new("Choose an app").font(semibold(16.0)).color(fg()));
             ui.add_space(10.0);
             filter_box(ui, &mut self.app_search, "Filter apps…");
             ui.add_space(8.0);
             let q = self.app_search.to_lowercase();
             egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| match &self.apps {
                 None => {
-                    ui.label(RichText::new("Reading the Start menu…").color(DIM));
+                    ui.label(RichText::new("Reading the Start menu…").color(dim()));
                 }
                 Some(Err(e)) => {
-                    ui.label(RichText::new(format!("Couldn't read the Start menu: {e}")).color(SIGNAL));
+                    ui.label(RichText::new(format!("Couldn't read the Start menu: {e}")).color(signal()));
                 }
                 Some(Ok(apps)) => {
                     let w = ui.available_width();
@@ -1978,12 +2052,12 @@ impl App {
                         let added = listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), if added { Sense::hover() } else { Sense::click() });
                         if resp.hovered() && !added {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))).layout(Layout::top_down(Align::Min)));
-                        row.label(RichText::new(&a.name).color(if added { DIM } else { FG }));
-                        row.add(egui::Label::new(RichText::new(if added { format!("added  ·  {}", a.path) } else { a.path.clone() }).color(DIM).size(12.0)).truncate());
+                        row.label(RichText::new(&a.name).color(if added { dim() } else { fg() }));
+                        row.add(egui::Label::new(RichText::new(if added { format!("added  ·  {}", a.path) } else { a.path.clone() }).color(dim()).size(12.0)).truncate());
                         if resp.clicked() && !added {
                             pick = Some(a.path.clone());
                         }
@@ -2027,10 +2101,12 @@ impl App {
         settings_section(ui, "Startup apps");
         if list.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("Nothing is set to start with Windows.").color(DIM));
+            ui.label(RichText::new("Nothing is set to start with Windows.").color(dim()));
         }
         for e in &list {
-            let desc = format!("{}  ·  for {}", e.source(), e.for_whom());
+            let src = e.source();
+            let program = std::path::Path::new(&src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(src.clone());
+            let desc = format!("{program}  ·  for {}", e.for_whom());
             let watcher = self.cfg.as_ref().ok().and_then(|c| e.watched_by(c));
             setting_row(ui, e.label(), &desc, |ui| {
                 let label = if e.enabled { "Turn off…" } else { "Turn on…" };
@@ -2058,7 +2134,7 @@ impl App {
                     }
                 }
                 ui.add_space(12.0);
-                ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { FG } else { DIM }));
+                ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { fg() } else { dim() }));
             });
         }
         if let Some(e) = watch {
@@ -2103,9 +2179,9 @@ impl App {
             group_heading(ui, "App updates");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.app_updates_job.is_some() {
-                    ui.label(RichText::new("checking…").color(DIM));
+                    ui.label(RichText::new("checking…").color(dim()));
                 } else if busy {
-                    ui.label(RichText::new("updating…").color(DIM));
+                    ui.label(RichText::new("updating…").color(dim()));
                 } else {
                     if let Some(Ok(list)) = &self.app_updates {
                         let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
@@ -2122,13 +2198,13 @@ impl App {
         });
         match &self.app_updates {
             None => {
-                ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(DIM).size(12.5));
+                ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(dim()).size(12.5));
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(e).color(SIGNAL));
+                ui.label(RichText::new(e).color(signal()));
             }
             Some(Ok(list)) if list.is_empty() => {
-                ui.label(RichText::new("Everything winget knows about is up to date.").color(DIM));
+                ui.label(RichText::new("Everything winget knows about is up to date.").color(dim()));
             }
             Some(Ok(list)) => {
                 let w = ui.available_width();
@@ -2138,16 +2214,16 @@ impl App {
                 let mut toggle_skip: Option<String> = None;
                 for u in list {
                     let skipped = skip_list.contains(&u.id);
-                    let col = if skipped { DIM } else { FG };
+                    let col = if skipped { dim() } else { fg() };
                     ui.horizontal(|ui| {
                         fixed(ui, name_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
                         });
                         fixed(ui, ver_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(dim())).truncate());
                         });
                         fixed(ui, src_w, |ui| {
-                            ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(DIM).size(12.5));
+                            ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(dim()).size(12.5));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if skipped {
@@ -2197,7 +2273,7 @@ impl App {
             group_heading(ui, "Preinstalled apps");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.is_running("remove-apps") {
-                    ui.label(RichText::new("removing…").color(DIM));
+                    ui.label(RichText::new("removing…").color(dim()));
                 } else if !self.remove_pick.is_empty() && ui.add(flat_button(&format!("Remove {}…", self.remove_pick.len()), true)).clicked() {
                     let names: Vec<String> = match &self.store_apps {
                         Some(Ok(installed)) => apps::present(installed).into_iter().filter(|(p, _)| self.remove_pick.contains(p.label)).flat_map(|(_, n)| n).collect(),
@@ -2211,17 +2287,17 @@ impl App {
                 }
             });
         });
-        ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(DIM).size(12.5));
+        ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(dim()).size(12.5));
         ui.add_space(6.0);
         let mut unwatch: Vec<String> = vec![];
         let mut rewatch: Vec<String> = vec![];
         let mut used: Vec<String> = vec![];
         match &self.store_apps {
             None => {
-                ui.label(RichText::new("Listing apps…").color(DIM));
+                ui.label(RichText::new("Listing apps…").color(dim()));
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(SIGNAL));
+                ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(signal()));
             }
             Some(Ok(installed)) => {
                 let mut any = false;
@@ -2237,14 +2313,14 @@ impl App {
                     ui.horizontal(|ui| {
                         if !inst.is_empty() {
                             let mut on = self.remove_pick.contains(p.label);
-                            if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
+                            if ui.checkbox(&mut on, RichText::new(p.label).color(fg())).changed() {
                                 if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
                             }
-                            ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(DIM).size(12.5)).truncate());
+                            ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(dim()).size(12.5)).truncate());
                             return;
                         }
-                        ui.add(egui::Label::new(RichText::new(p.label).color(DIM)).truncate());
-                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(DIM).size(12.5));
+                        ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
+                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if w_parts.is_empty() {
                                 if text_button(ui, "Watch again").clicked() {
@@ -2262,7 +2338,7 @@ impl App {
                     });
                 }
                 if !any {
-                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
+                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(dim()));
                 }
             }
         }
@@ -2272,7 +2348,7 @@ impl App {
         if !others.is_empty() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Other removed apps argus watches ({})", others.iter().filter(|o| o.1).count())).color(DIM));
+                ui.label(RichText::new(format!("Other removed apps argus watches ({})", others.iter().filter(|o| o.1).count())).color(dim()));
                 if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
                     self.show_watched_apps = !self.show_watched_apps;
                 }
@@ -2281,9 +2357,9 @@ impl App {
                 for (part, on) in &others {
                     let plain = part.replace('\\', "");
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&plain).color(if *on { FG } else { DIM })).truncate()).on_hover_text(part);
+                        ui.add(egui::Label::new(RichText::new(&plain).color(if *on { fg() } else { dim() })).truncate()).on_hover_text(part);
                         if !on {
-                            ui.label(RichText::new("not watched").color(DIM).size(12.5));
+                            ui.label(RichText::new("not watched").color(dim()).size(12.5));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if *on {
@@ -2325,7 +2401,7 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
-        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(DIM)).wrap());
+        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(dim())).wrap());
         for cat in optimize::Category::ALL {
             settings_section(ui, cat.title());
             for (t, st) in optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat) {
@@ -2333,9 +2409,9 @@ impl App {
                 let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
                 setting_row(ui, t.name, &desc, |ui| {
                     let (label, color) = match st {
-                        optimize::State::On => ("applied", FG),
-                        optimize::State::Partly => ("partly applied", SIGNAL),
-                        optimize::State::Off => ("not applied", DIM),
+                        optimize::State::On => ("applied", fg()),
+                        optimize::State::Partly => ("partly applied", signal()),
+                        optimize::State::Off => ("not applied", dim()),
                     };
                     if *st != optimize::State::Off && saved.is_some() {
                         if ui.add_enabled(!busy, flat_button("Undo…", false)).clicked() {
@@ -2408,22 +2484,22 @@ impl App {
         let list = config::backups();
         let mut restore: Option<std::path::PathBuf> = None;
         let mut close = false;
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("backup-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new("Restore a backup").font(semibold(16.0)).color(FG));
+            ui.label(RichText::new("Restore a backup").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("Puts the chosen copy back as checks.toml. Your current file is backed up first, so you can come back to it.").color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("Puts the chosen copy back as checks.toml. Your current file is backed up first, so you can come back to it.").color(dim())).wrap());
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                 for b in &list {
                     ui.horizontal(|ui| {
                         fixed(ui, 200.0, |ui| {
-                            ui.label(RichText::new(b.when.format("%d %b %Y %H:%M:%S").to_string()).color(FG));
+                            ui.label(RichText::new(b.when.format("%d %b %Y %H:%M:%S").to_string()).color(fg()));
                         });
                         match b.checks {
                             Some(n) => {
-                                ui.label(RichText::new(format!("{n} check{}", if n == 1 { "" } else { "s" })).color(DIM));
+                                ui.label(RichText::new(format!("{n} check{}", if n == 1 { "" } else { "s" })).color(dim()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if text_button(ui, "Restore").clicked() {
                                         restore = Some(b.path.clone());
@@ -2431,7 +2507,7 @@ impl App {
                                 });
                             }
                             None => {
-                                ui.label(RichText::new("can't be read as checks").color(SIGNAL));
+                                ui.label(RichText::new("can't be read as checks").color(signal()));
                             }
                         }
                     });
@@ -2471,12 +2547,12 @@ impl App {
             self.services_job = Some(spawn_job(ctx, checks::service_list));
         }
         let (mut add, mut close) = (false, false);
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("add-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(620.0);
-            ui.label(RichText::new("Add a check").font(semibold(16.0)).color(FG));
+            ui.label(RichText::new("Add a check").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(dim())).wrap());
             ui.add_space(10.0);
             if let Some(r) = segmented(ui, &[("A service", false), ("A registry value", true)], Some(a.registry)) {
                 a.registry = r;
@@ -2488,16 +2564,16 @@ impl App {
                 let q = a.search.to_lowercase();
                 egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| match &a.services {
                     None => {
-                        ui.label(RichText::new("Reading services…").color(DIM));
+                        ui.label(RichText::new("Reading services…").color(dim()));
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(format!("Couldn't read services: {e}")).color(SIGNAL));
+                        ui.label(RichText::new(format!("Couldn't read services: {e}")).color(signal()));
                     }
                     Some(Ok(list)) => {
                         let mut pick = None;
                         for sv in list.iter().filter(|s| q.is_empty() || s.display.to_lowercase().contains(&q) || s.name.to_lowercase().contains(&q)).take(200) {
                             let sel = a.service.as_ref().is_some_and(|x| x.name == sv.name);
-                            let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", sv.display, sv.name, sv.start)).color(if sel { FG } else { DIM })).sense(Sense::click()));
+                            let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", sv.display, sv.name, sv.start)).color(if sel { fg() } else { dim() })).sense(Sense::click()));
                             if r.clicked() {
                                 pick = Some(sv.clone());
                             }
@@ -2512,7 +2588,7 @@ impl App {
                 if let Some(sv) = &a.service {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{} should start:", sv.display)).color(FG));
+                        ui.label(RichText::new(format!("{} should start:", sv.display)).color(fg()));
                         let cur: &'static str = match a.start.as_str() {
                             "Automatic" => "Automatic",
                             "Manual" => "Manual",
@@ -2527,13 +2603,13 @@ impl App {
             } else {
                 ui.horizontal(|ui| {
                     fixed(ui, 90.0, |ui| {
-                        ui.label(RichText::new("Key").color(DIM));
+                        ui.label(RichText::new("Key").color(dim()));
                     });
                     ui.add(egui::TextEdit::singleline(&mut a.path).hint_text(r"HKCU\Software\…").desired_width(480.0));
                 });
                 ui.horizontal(|ui| {
                     fixed(ui, 90.0, |ui| {
-                        ui.label(RichText::new("Value").color(DIM));
+                        ui.label(RichText::new("Value").color(dim()));
                     });
                     ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(300.0));
                     if text_button(ui, "Read").clicked() {
@@ -2548,18 +2624,18 @@ impl App {
                 });
                 match &a.current {
                     None => {
-                        ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(DIM).size(12.5));
+                        ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(dim()).size(12.5));
                     }
                     Some(None) => {
-                        ui.label(RichText::new("Not set now: the check will report it if it appears.").color(FG));
+                        ui.label(RichText::new("Not set now: the check will report it if it appears.").color(fg()));
                     }
                     Some(Some(checks::RegVal::Bin(_))) => {
-                        ui.label(RichText::new("This value is binary data, which checks can't compare.").color(SIGNAL));
+                        ui.label(RichText::new("This value is binary data, which checks can't compare.").color(signal()));
                     }
                     Some(Some(_)) => {
                         ui.horizontal(|ui| {
                             fixed(ui, 90.0, |ui| {
-                                ui.label(RichText::new("Should be").color(DIM));
+                                ui.label(RichText::new("Should be").color(dim()));
                             });
                             ui.add(egui::TextEdit::singleline(&mut a.expected).desired_width(300.0));
                         });
@@ -2569,7 +2645,7 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 fixed(ui, 90.0, |ui| {
-                    ui.label(RichText::new("Name").color(DIM));
+                    ui.label(RichText::new("Name").color(dim()));
                 });
                 ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(480.0));
             });
@@ -2630,12 +2706,12 @@ impl App {
     fn remove_dialog(&mut self, ctx: &egui::Context) {
         let Some((id, name)) = self.remove_confirm.clone() else { return };
         let (mut remove, mut close) = (false, false);
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("remove-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new(format!("Remove \"{name}\"?")).font(semibold(16.0)).color(FG));
+            ui.label(RichText::new(format!("Remove \"{name}\"?")).font(semibold(16.0)).color(fg()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.").color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.").color(dim())).wrap());
             ui.add_space(18.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(flat_button("Remove", true)).clicked() {
@@ -2685,32 +2761,32 @@ impl App {
         }
         let (mut preset, mut startup, mut notify) = self.welcome;
         let mut start = false;
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(28));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(28));
         egui::Modal::new(egui::Id::unique("welcome")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.label(RichText::new("Welcome to argus").font(semibold(20.0)).color(FG));
+            ui.label(RichText::new("Welcome to argus").font(semibold(20.0)).color(fg()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("argus checks the Windows settings you care about and tells you when Windows changes them back, or brings back apps you removed. It only reads; nothing changes unless you confirm it.").color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new("argus checks the Windows settings you care about and tells you when Windows changes them back, or brings back apps you removed. It only reads; nothing changes unless you confirm it.").color(dim())).wrap());
             ui.add_space(16.0);
             group_heading(ui, "Start with these checks");
             for p in config::PRESETS {
                 ui.add_space(4.0);
-                ui.radio_value(&mut preset, p.id, RichText::new(p.name).color(FG));
+                ui.radio_value(&mut preset, p.id, RichText::new(p.name).color(fg()));
                 ui.indent(p.id, |ui| {
-                    ui.add(egui::Label::new(RichText::new(p.description).color(DIM).size(12.5)).wrap());
+                    ui.add(egui::Label::new(RichText::new(p.description).color(dim()).size(12.5)).wrap());
                 });
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("You can switch later in Settings, edit them, or add your own on the Checks tab.").color(DIM).size(12.5));
+            ui.label(RichText::new("You can switch later in Settings, edit them, or add your own on the Checks tab.").color(dim()).size(12.5));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 toggle(ui, &mut startup);
-                ui.label(RichText::new("Start with Windows, so checks run on their own").color(FG));
+                ui.label(RichText::new("Start with Windows, so checks run on their own").color(fg()));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 toggle(ui, &mut notify);
-                ui.label(RichText::new("Notifications when something changes").color(FG));
+                ui.label(RichText::new("Notifications when something changes").color(fg()));
             });
             ui.add_space(20.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2751,15 +2827,15 @@ impl App {
     fn import_dialog(&mut self, ctx: &egui::Context) {
         let Some((path, setup)) = &self.import_confirm else { return };
         let (mut apply, mut close) = (false, false);
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("import-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new("Import this setup?").font(semibold(16.0)).color(FG));
+            ui.label(RichText::new("Import this setup?").font(semibold(16.0)).color(fg()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(path).color(DIM)).wrap());
-            ui.add(egui::Label::new(RichText::new(setup.summary()).color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(path).color(dim())).wrap());
+            ui.add(egui::Label::new(RichText::new(setup.summary()).color(dim())).wrap());
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml, muted checks and settings. The current checks.toml is copied to the backups folder first.").color(FG)).wrap());
+            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml, muted checks and settings. The current checks.toml is copied to the backups folder first.").color(fg())).wrap());
             ui.add_space(18.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(flat_button("Import", true)).clicked() {
@@ -2794,14 +2870,14 @@ impl App {
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
         let (mut apply, mut close) = (false, false);
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("preset-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new(format!("Use the {} checks?", p.name)).font(semibold(16.0)).color(FG));
+            ui.label(RichText::new(format!("Use the {} checks?", p.name)).font(semibold(16.0)).color(fg()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(p.description).color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(p.description).color(dim())).wrap());
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml. The current file is copied to the backups folder first, so you can go back to it.").color(FG)).wrap());
+            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml. The current file is copied to the backups folder first, so you can go back to it.").color(fg())).wrap());
             ui.add_space(18.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(flat_button("Replace", true)).clicked() {
@@ -2839,14 +2915,14 @@ impl App {
             return;
         }
         let mut close = false;
-        egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (state, color) = match o.done {
-                    None => ("running…", DIM),
-                    Some(true) => ("finished", DIM),
-                    Some(false) => ("failed", SIGNAL),
+                    None => ("running…", dim()),
+                    Some(true) => ("finished", dim()),
+                    Some(false) => ("failed", signal()),
                 };
-                ui.label(RichText::new(&o.name).color(FG));
+                ui.label(RichText::new(&o.name).color(fg()));
                 ui.label(RichText::new(state).color(color));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if o.done.is_some() && text_button(ui, "×").on_hover_text("Close").clicked() {
@@ -2855,11 +2931,11 @@ impl App {
                 });
             });
             if lines.is_empty() {
-                ui.label(RichText::new("No output yet.").color(DIM).size(12.5));
+                ui.label(RichText::new("No output yet.").color(dim()).size(12.5));
             } else {
                 egui::ScrollArea::vertical().max_height(150.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                     for l in &lines {
-                        ui.add(egui::Label::new(RichText::new(l).monospace().color(DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(l).monospace().color(dim())).wrap());
                     }
                 });
             }
@@ -2875,28 +2951,28 @@ impl App {
         let mut restore_point = self.restore_point;
         let mut close = false;
         let mut run = false;
-        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("fix-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(620.0);
-            ui.label(RichText::new(&p.name).font(semibold(16.0)).color(FG));
+            ui.label(RichText::new(&p.name).font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
             if !p.plan.summary.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&p.plan.summary).color(DIM)).wrap());
+                ui.add(egui::Label::new(RichText::new(&p.plan.summary).color(dim())).wrap());
             }
 
             ui.add_space(14.0);
             match &p.plan.action {
                 fix::Action::Open { target } => {
-                    ui.label(RichText::new(format!("Opens {target}. You make the change.")).color(FG));
+                    ui.label(RichText::new(format!("Opens {target}. You make the change.")).color(fg()));
                 }
                 fix::Action::Script { script, admin } => {
-                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).color(FG));
+                    ui.label(RichText::new(if *admin { "Runs as administrator (Windows will ask)." } else { "Runs as you." }).color(fg()));
                     if *admin && p.id.starts_with("tweak-apply-") {
                         ui.add_space(6.0);
                         ui.checkbox(&mut restore_point, "Create a System Restore point first (Windows makes at most one a day)");
                     }
                     ui.add_space(8.0);
-                    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::Frame::new().stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(10)).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                             let mut text = script.clone();
                             ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
@@ -2956,20 +3032,45 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let (size, maximized) = (self.size, self.maximized);
+        let _ = state::update(|s| {
+            s.window_size = Some(size);
+            s.window_maximized = maximized;
+        });
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
-        egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
+        ctx.input(|i| {
+            let v = i.viewport();
+            if let Some(m) = v.maximized {
+                self.maximized = m;
+            }
+            if let (Some(r), false) = (v.inner_rect, self.maximized) {
+                self.size = [r.width(), r.height()];
+            }
+        });
+        egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel()).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
             self.sidebar(ui);
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
-            ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(FG));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(14.0);
+                    if circle_button(ui, "?", 13.0).on_hover_text(format!("Help for {}: opens the guide on GitHub", self.tab.title())).clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(self.tab.help_url()).spawn();
+                    }
+                });
+            });
             ui.add_space(14.0);
             if let Some(msg) = self.message.clone() {
                 let mut do_undo = false;
                 let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).color(FG));
+                    ui.label(RichText::new(msg).color(fg()));
                     if can_undo {
                         ui.add_space(12.0);
                         if text_button(ui, "Undo").clicked() {
@@ -2991,7 +3092,7 @@ impl eframe::App for App {
             }
             self.output_panel(ui);
             if let Err(e) = &self.cfg {
-                ui.label(RichText::new(format!("checks.toml: {e}")).color(SIGNAL));
+                ui.label(RichText::new(format!("checks.toml: {e}")).color(signal()));
                 ui.add_space(8.0);
             }
             match self.tab {
@@ -3040,11 +3141,12 @@ fn separator(ui: &mut egui::Ui) {
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
-    ui.horizontal(|ui| {
-        fixed(ui, LABEL_W, |ui| {
-            ui.label(RichText::new(key).color(DIM));
+    let key_w = LABEL_W.min(ui.available_width() * 0.4);
+    ui.horizontal_top(|ui| {
+        fixed_top(ui, key_w, |ui| {
+            ui.add(egui::Label::new(RichText::new(key).color(dim())).wrap());
         });
-        ui.label(RichText::new(value).color(if bad { SIGNAL } else { FG }));
+        ui.add(egui::Label::new(RichText::new(value).color(if bad { signal() } else { fg() })).wrap());
     });
 }
 
@@ -3087,13 +3189,23 @@ fn settings_section(ui: &mut egui::Ui, title: &str) {
 /// A setting: title and explanation on the left, its control on the right.
 fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
     let w = ui.available_width();
-    let control_w = 440.0;
     ui.add_space(10.0);
+    if w < 760.0 {
+        // Too narrow for side by side: the control goes under its text instead of over it.
+        ui.label(RichText::new(title).color(fg()));
+        ui.add(egui::Label::new(RichText::new(desc).color(dim()).size(12.5)).wrap());
+        ui.add_space(4.0);
+        ui.horizontal(control);
+        ui.add_space(8.0);
+        return;
+    }
+    // The control gets what it needs up to 420 px; the text takes the rest, so it doesn't wrap early.
+    let control_w = (w * 0.42).min(420.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(Vec2::new((w - control_w).max(240.0), 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width((w - control_w).max(240.0));
-            ui.label(RichText::new(title).color(FG));
-            ui.add(egui::Label::new(RichText::new(desc).color(DIM).size(12.5)).wrap());
+            ui.label(RichText::new(title).color(fg()));
+            ui.add(egui::Label::new(RichText::new(desc).color(dim()).size(12.5)).wrap());
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
@@ -3113,11 +3225,11 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let radius = CornerRadius::same(11);
     let knob_x = if *on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     if *on {
-        p.rect_filled(rect, radius, FG);
-        p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, BG);
+        p.rect_filled(rect, radius, fg());
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, bg());
     } else {
-        p.rect_stroke(rect, radius, Stroke::new(1.0, if resp.hovered() { FG } else { DIM }), egui::StrokeKind::Inside);
-        p.circle_filled(egui::pos2(knob_x, rect.center().y), 6.0, if resp.hovered() { FG } else { DIM });
+        p.rect_stroke(rect, radius, Stroke::new(1.0, if resp.hovered() { fg() } else { dim() }), egui::StrokeKind::Inside);
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), 6.0, if resp.hovered() { fg() } else { dim() });
     }
     resp.clicked()
 }
@@ -3125,7 +3237,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
 /// A row of choices with the selected one highlighted. Returns the newly picked value.
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], selected: Option<T>) -> Option<T> {
     let mut picked = None;
-    egui::Frame::new().stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(2)).show(ui, |ui| {
+    egui::Frame::new().stroke(Stroke::new(1.0, line())).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.horizontal(|ui| {
             // Inside a right-to-left row the cells are placed from the right, so feed them reversed.
@@ -3133,17 +3245,17 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
             let order: Vec<&(&str, T)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
             for (label, value) in order {
                 let sel = selected == Some(*value);
-                let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), FG);
+                let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), fg());
                 let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(22.0, 10.0), Sense::click());
                 if sel {
-                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(54, 54, 54));
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), line());
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(30, 30, 30));
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), hover());
                 }
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let color = if sel || resp.hovered() { FG } else { DIM };
+                let color = if sel || resp.hovered() { fg() } else { dim() };
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, FontId::proportional(13.5), color);
                 if resp.clicked() && !sel {
                     picked = Some(*value);
@@ -3164,7 +3276,7 @@ fn short_ago(now: Time, t: Time) -> String {
 }
 
 fn group_heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(12.5).color(DIM).extra_letter_spacing(1.2));
+    ui.label(RichText::new(text.to_uppercase()).size(12.5).color(dim()).extra_letter_spacing(1.2));
     ui.add_space(2.0);
 }
 
@@ -3177,9 +3289,9 @@ fn fixed(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
 
 fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
     ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(text).hint_text(RichText::new(hint).color(DIM)).desired_width(220.0).frame(egui::Frame::NONE));
+        let r = ui.add(egui::TextEdit::singleline(text).hint_text(RichText::new(hint).color(dim())).desired_width(220.0).frame(egui::Frame::NONE));
         let y = r.rect.bottom() + 2.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, if r.has_focus() { DIM } else { LINE }));
+        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, if r.has_focus() { dim() } else { line() }));
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
             r.request_focus();
         }
@@ -3198,19 +3310,19 @@ fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
 
 
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let r = ui.add(egui::Label::new(RichText::new(label).color(FG)).sense(Sense::click()));
+    let r = ui.add(egui::Label::new(RichText::new(label).color(fg())).sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let y = r.rect.bottom() + 1.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, DIM));
+        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.0, dim()));
     }
     r
 }
 
 fn flat_button(label: &str, primary: bool) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).color(if primary { BG } else { FG }))
-        .fill(if primary { FG } else { BG })
-        .stroke(Stroke::new(1.0, if primary { FG } else { LINE }))
+    egui::Button::new(RichText::new(label).color(if primary { bg() } else { fg() }))
+        .fill(if primary { fg() } else { bg() })
+        .stroke(Stroke::new(1.0, if primary { fg() } else { line() }))
         .corner_radius(CornerRadius::same(2))
         .min_size(Vec2::new(72.0, 28.0))
 }
@@ -3245,30 +3357,7 @@ fn setup_style(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name("icons".into()), icon_fam);
     ctx.set_fonts(fonts);
 
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = BG;
-    v.extreme_bg_color = BG;
-    v.faint_bg_color = BG;
-    v.override_text_color = Some(FG);
-    v.hyperlink_color = FG;
-    v.selection.bg_fill = Color32::from_rgb(60, 60, 64);
-    v.selection.stroke = Stroke::new(1.0, FG);
-    v.window_corner_radius = CornerRadius::ZERO;
-    v.window_shadow = egui::Shadow::NONE;
-    v.popup_shadow = egui::Shadow::NONE;
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = CornerRadius::same(2);
-        w.bg_fill = HOVER;
-        w.weak_bg_fill = BG;
-        w.bg_stroke = Stroke::new(1.0, LINE);
-        w.fg_stroke = Stroke::new(1.0, FG);
-        w.expansion = 0.0;
-    }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, DIM);
-    v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    ctx.set_visuals(v);
+    apply_visuals(ctx);
 
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
@@ -3319,11 +3408,14 @@ pub fn run(tab: Option<&str>) {
         focus_existing();
         return;
     };
+    let st = state::load();
+    let size = st.window_size.filter(|s| s[0] >= 760.0 && s[1] >= 480.0).unwrap_or([1200.0, 820.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
-            .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([720.0, 420.0])
+            .with_inner_size(size)
+            .with_maximized(st.window_maximized)
+            .with_min_inner_size([760.0, 480.0])
             .with_icon(egui::IconData { rgba: tray::icon_rgba(tray::light_for(&state::load()), 64), width: 64, height: 64 }),
         ..Default::default()
     };
@@ -3386,15 +3478,15 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Opti
     let hovered = resp.hovered();
     let p = ui.painter();
     if selected || hovered {
-        p.rect_filled(rect, CornerRadius::same(2), HOVER);
+        p.rect_filled(rect, CornerRadius::same(2), hover());
     }
     if selected {
-        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, FG);
+        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, fg());
     }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let color = if selected || hovered { FG } else { DIM };
+    let color = if selected || hovered { fg() } else { dim() };
     let mut x = rect.left() + 14.0;
     if *ICONS.get().unwrap_or(&false) {
         p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
@@ -3402,7 +3494,7 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Opti
     }
     p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
     if let Some(b) = badge {
-        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, FontId::proportional(12.0), SIGNAL);
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, FontId::proportional(12.0), signal());
     }
     resp.clicked()
 }
@@ -3418,16 +3510,20 @@ struct Fig {
 }
 
 fn figure(ui: &mut egui::Ui, f: &Fig) -> bool {
+    ui.with_layout(Layout::top_down(Align::Min), |ui| figure_inner(ui, f)).inner
+}
+
+fn figure_inner(ui: &mut egui::Ui, f: &Fig) -> bool {
     let top = ui.cursor().min;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { SIGNAL } else { FG }));
+        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { signal() } else { fg() }));
         if !f.unit.is_empty() {
-            ui.label(RichText::new(f.unit).size(14.0).color(DIM));
+            ui.label(RichText::new(f.unit).size(14.0).color(dim()));
         }
     });
-    ui.add(egui::Label::new(RichText::new(&f.label).size(13.5).color(FG)).truncate());
-    ui.add(egui::Label::new(RichText::new(&f.note).size(12.0).color(DIM)).truncate());
+    ui.add(egui::Label::new(RichText::new(&f.label).size(13.5).color(fg())).wrap());
+    ui.add(egui::Label::new(RichText::new(&f.note).size(12.0).color(dim())).wrap());
     let rect = egui::Rect::from_min_max(top, egui::pos2(top.x + ui.available_width(), ui.cursor().min.y));
     let resp = ui.interact(rect, ui.scope_id().with(("fig", &f.label)), Sense::click());
     if resp.hovered() {
@@ -3448,16 +3544,16 @@ fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
     for d in 0..7 {
         let day = now - crate::time::Dur::days(6 - d);
         let x = strip.left() + w * d as f32 / 7.0;
-        p.text(egui::pos2(x, strip.bottom() + 6.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), DIM);
+        p.text(egui::pos2(x, strip.bottom() + 6.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), dim());
     }
     let recent: Vec<&state::Run> = runs.iter().filter(|r| r.time >= start).collect();
     for r in &recent {
         let x = x_of(r.time);
-        let (h, c) = if r.problems > 0 { (strip.height(), SIGNAL) } else { (strip.height() * 0.55, DIM) };
+        let (h, c) = if r.problems > 0 { (strip.height(), signal()) } else { (strip.height() * 0.55, dim()) };
         p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() - h)], Stroke::new(1.5, c));
     }
     if recent.is_empty() {
-        p.text(strip.left_center(), egui::Align2::LEFT_CENTER, "Runs appear here from the next check.", FontId::proportional(13.0), DIM);
+        p.text(strip.left_center(), egui::Align2::LEFT_CENTER, "Runs appear here from the next check.", FontId::proportional(13.0), dim());
     }
     if let Some(pos) = resp.hover_pos() {
         if let Some(r) = recent.iter().min_by_key(|r| (x_of(r.time) - pos.x).abs() as i32).filter(|r| (x_of(r.time) - pos.x).abs() < 6.0) {
@@ -3465,4 +3561,58 @@ fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
             resp.on_hover_text(format!("{}  ·  {what}", r.time.format("%a %d %b %H:%M")));
         }
     }
+}
+
+/// A small round button with one character, like the (?) beside page titles.
+fn circle_button(ui: &mut egui::Ui, c: &str, size: f32) -> egui::Response {
+    let d = size * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
+    let color = if resp.hovered() { fg() } else { dim() };
+    ui.painter().circle_stroke(rect.center(), d / 2.0 - 1.0, Stroke::new(1.3, color));
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, c, semibold(size), color);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// A section heading with an (i) that explains the section on hover.
+fn heading_info(ui: &mut egui::Ui, text: &str, tip: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text.to_uppercase()).size(12.5).color(dim()).extra_letter_spacing(1.2));
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        let color = if resp.hovered() { fg() } else { dim() };
+        ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.1, color));
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "i", FontId::proportional(11.0), color);
+        resp.on_hover_text(tip);
+    });
+    ui.add_space(2.0);
+}
+
+/// Colours for egui's own widgets, from the current theme.
+fn apply_visuals(ctx: &egui::Context) {
+    let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = bg();
+    v.window_fill = bg();
+    v.extreme_bg_color = bg();
+    v.faint_bg_color = bg();
+    v.override_text_color = Some(fg());
+    v.hyperlink_color = fg();
+    v.selection.bg_fill = line();
+    v.selection.stroke = Stroke::new(1.0, fg());
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = CornerRadius::same(2);
+        w.bg_fill = hover();
+        w.weak_bg_fill = bg();
+        w.bg_stroke = Stroke::new(1.0, line());
+        w.fg_stroke = Stroke::new(1.0, fg());
+        w.expansion = 0.0;
+    }
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, dim());
+    v.widgets.hovered.weak_bg_fill = hover();
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
+    ctx.set_visuals(v);
 }

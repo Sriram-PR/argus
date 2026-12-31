@@ -25,24 +25,24 @@ pub fn light_for(s: &state::AppState) -> Light {
     }
 }
 
+/// A square, like the mark in the window: grey before the first check, white when all is fine,
+/// red when something changed back, couldn't be checked, or is new.
 pub fn icon_rgba(light: Light, size: u32) -> Vec<u8> {
     let (r, g, b) = match light {
-        Light::Grey => (110, 110, 110),
-        Light::Green => (215, 215, 215),
-        Light::Amber => (232, 98, 72),
-        Light::Red => (232, 98, 72),
+        Light::Grey => (110, 110, 112),
+        Light::Green => (238, 238, 236),
+        Light::Amber | Light::Red => (255, 69, 46),
     };
     let mut px = Vec::with_capacity((size * size * 4) as usize);
-    let c = (size as f32 - 1.0) / 2.0;
-    let rad = size as f32 / 2.0 - 1.0;
+    // A one-pixel margin and a dark edge keep the square visible on light taskbars.
+    let (lo, hi) = (1.0, size as f32 - 1.0);
     for y in 0..size {
         for x in 0..size {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let a = (rad - d + 0.5).clamp(0.0, 1.0);
-            // Dark ring so the dot keeps its edge on light taskbars.
-            let ring = d > rad - 3.0 && d < rad - 1.5;
-            let (pr, pg, pb) = if ring { (18, 18, 18) } else { (r, g, b) };
-            px.extend_from_slice(&[pr, pg, pb, (a * 255.0) as u8]);
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let inside = fx > lo && fx < hi && fy > lo && fy < hi;
+            let edge = inside && (fx < lo + 1.5 || fx > hi - 1.5 || fy < lo + 1.5 || fy > hi - 1.5);
+            let (pr, pg, pb, a) = if !inside { (0, 0, 0, 0) } else if edge { (18, 18, 18, 255) } else { (r, g, b, 255) };
+            px.extend_from_slice(&[pr, pg, pb, a]);
         }
     }
     px

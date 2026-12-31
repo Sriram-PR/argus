@@ -78,6 +78,8 @@ pub struct Settings {
     pub gpu_always_integrated: Vec<String>,
     /// winget ids App updates leaves out, Update all included.
     pub winget_skip: Vec<String>,
+    /// The window's colour theme, by id (see `ui::THEMES`).
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -98,6 +100,7 @@ impl Default for Settings {
             gpu_always_discrete: vec![],
             gpu_always_integrated: vec![],
             winget_skip: vec![],
+            theme: "ink".into(),
         }
     }
 }
@@ -138,6 +141,9 @@ pub struct AppState {
     /// Removed apps you stopped watching, as they were written in the pattern, so they can be watched again.
     pub unwatched_apps: Vec<String>,
     pub runs: Vec<Run>,
+    /// The window's size and whether it was maximised when last closed, to open the same way.
+    pub window_size: Option<[f32; 2]>,
+    pub window_maximized: bool,
 }
 
 impl AppState {
