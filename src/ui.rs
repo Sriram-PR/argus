@@ -1230,8 +1230,8 @@ impl App {
             changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(200.0)).changed();
         });
 
-        settings_section(ui, "Graphics by power source");
-        setting_row(ui, "Add an app", "Selected apps use the discrete GPU when plugged in and the integrated GPU on battery. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
+        settings_section(ui, "Graphics per app");
+        setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always the discrete GPU. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
             if self.gpu_pick_job.is_some() {
                 ui.label(RichText::new("choosing…").color(DIM));
             } else if ui.add(flat_button("Choose app…", false)).clicked() {
@@ -1245,8 +1245,8 @@ impl App {
         });
         if let Some(path) = self.gpu_picked.take() {
             if !s.gpu_by_power.contains(&path) {
-                crate::gpu::apply(std::slice::from_ref(&path), !crate::game::on_battery());
-                state::log("INFO", format!("Graphics by power source: added {}", crate::gpu::display_name(&path)));
+                crate::gpu::apply(std::slice::from_ref(&path), &[], !crate::game::on_battery());
+                state::log("INFO", format!("Graphics: added {}", crate::gpu::display_name(&path)));
                 s.gpu_by_power.push(path);
                 changed = true;
             }
@@ -1255,22 +1255,38 @@ impl App {
             ui.add_space(16.0);
             group_heading(ui, "Selected apps");
             let mut remove: Option<String> = None;
+            let mut mode: Option<(String, bool)> = None;
             for entry in &s.gpu_by_power {
                 let desc = match crate::gpu::targets(entry).len() {
                     0 => format!("{entry}  ·  not found"),
                     1 => entry.clone(),
                     _ => format!("{entry}  ·  covers updates"),
                 };
+                let always = s.gpu_always_discrete.contains(entry);
                 setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
                     if text_button(ui, "Remove").clicked() {
                         remove = Some(entry.clone());
                     }
+                    ui.add_space(14.0);
+                    if let Some(v) = segmented(ui, &[("By power source", false), ("Always discrete", true)], Some(always)) {
+                        mode = Some((entry.clone(), v));
+                    }
                 });
+            }
+            if let Some((entry, always)) = mode {
+                s.gpu_always_discrete.retain(|e| *e != entry);
+                if always {
+                    s.gpu_always_discrete.push(entry.clone());
+                }
+                crate::gpu::apply(std::slice::from_ref(&entry), &s.gpu_always_discrete, !crate::game::on_battery());
+                state::log("INFO", format!("Graphics: {} now uses {}", crate::gpu::display_name(&entry), if always { "the discrete GPU always" } else { "the GPU for the power source" }));
+                changed = true;
             }
             if let Some(entry) = remove {
                 crate::gpu::clear(&entry);
                 s.gpu_by_power.retain(|e| *e != entry);
-                state::log("INFO", format!("Graphics by power source: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
+                s.gpu_always_discrete.retain(|e| *e != entry);
+                state::log("INFO", format!("Graphics: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
                 changed = true;
             }
         }
@@ -1424,7 +1440,7 @@ impl App {
         );
     }
 
-    /// Start-menu apps to add to Graphics by power source, with Browse for anything else.
+    /// Start-menu apps to add to Graphics per app, with Browse for anything else.
     fn app_picker(&mut self, ctx: &egui::Context) {
         if !self.app_picker {
             return;

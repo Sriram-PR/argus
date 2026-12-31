@@ -44,6 +44,8 @@ pub struct Settings {
     pub vpn_words: String,
     /// Apps that use the high-performance GPU when plugged in and the power-saving one on battery.
     pub gpu_by_power: Vec<String>,
+    /// Of those, the apps that use the discrete GPU on battery too.
+    pub gpu_always_discrete: Vec<String>,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             game_warnings: true,
             vpn_words: "vpn, wireguard".into(),
             gpu_by_power: vec![],
+            gpu_always_discrete: vec![],
         }
     }
 }

@@ -49,13 +49,14 @@ fn with_preference(value: &str, pref: Option<u8>) -> String {
     parts.iter().map(|p| format!("{p};")).collect()
 }
 
-/// Sets every listed app to the discrete GPU when plugged in and the integrated one on battery.
-/// Returns the names of apps whose setting changed.
-pub fn apply(entries: &[String], plugged_in: bool) -> Vec<String> {
-    let pref = if plugged_in { HIGH_PERFORMANCE } else { POWER_SAVING };
+/// Sets each listed app's GPU: always the discrete one for apps in `always_discrete`, otherwise the discrete
+/// GPU when plugged in and the integrated one on battery. Returns each app whose setting changed, with the GPU it got.
+pub fn apply(entries: &[String], always_discrete: &[String], plugged_in: bool) -> Vec<(String, &'static str)> {
     let Ok((key, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY) else { return vec![] };
     let mut changed = vec![];
     for entry in entries {
+        let discrete = plugged_in || always_discrete.contains(entry);
+        let pref = if discrete { HIGH_PERFORMANCE } else { POWER_SAVING };
         let mut any = false;
         for exe in targets(entry) {
             let name = exe.display().to_string();
@@ -66,7 +67,7 @@ pub fn apply(entries: &[String], plugged_in: bool) -> Vec<String> {
             }
         }
         if any {
-            changed.push(display_name(entry));
+            changed.push((display_name(entry), if discrete { "discrete" } else { "integrated" }));
         }
     }
     changed

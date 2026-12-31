@@ -15,11 +15,11 @@ Every 5 seconds the tray app checks whether a full-screen game has just started.
 
 Windows holds notifications back while a game is full screen, so each warning also plays the system alert sound, which isn't held. Each warning shows at most once every 30 minutes, so alt-tabbing doesn't repeat it.
 
-## Graphics by power source
+## Graphics per app
 
-**Settings → Graphics by power source** lists the apps you select, under **Selected apps**. They use the discrete GPU when the PC is plugged in and the integrated GPU on battery. **Choose app…** lists the apps in your Start menu, with a filter; **Browse for another app…** picks any other exe. **Remove** hands an app back to Windows' own choice.
+**Settings → Graphics per app** lists the apps you select, under **Selected apps**. Each is set to **By power source**, using the discrete GPU when the PC is plugged in and the integrated GPU on battery, or **Always discrete**, for a game you want on the discrete GPU even on battery. **Choose app…** lists the apps in your Start menu, with a filter; **Browse for another app…** picks any other exe. **Remove** hands an app back to Windows' own choice.
 
-argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you restart it; if a selected app is open when you plug in or unplug, one notification says so.
+argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you restart it; if an app set by power source is open when you plug in or unplug, one notification says so.
 
 Some apps, Discord among them, install each version in its own `app-x.y.z` folder, and Windows keeps the choice per exe path. For those, argus covers every version folder and checks again every minute, so an update doesn't undo it.
 
