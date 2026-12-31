@@ -24,7 +24,7 @@ Each notification is one line, shown under argus's own name. Clicking one opens 
 - a newer release is available,
 - about once a month, to say argus is still running.
 
-Turn them off in **Settings → Notifications**.
+Turn them off in **Settings → General**.
 
 ## Home
 
@@ -115,6 +115,6 @@ Keys are only created when missing; existing keys and their other values are lef
 
 ## Settings
 
-**Appearance → Theme** switches the window's colours: **Ink** (the default, near-black with red), **Ember** (warm greys with amber), **Harbor** (cool blue-greys) or **Paper** (light). Then check timing, gaming, graphics per app, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
+**Appearance → Theme** switches the window's colours: **Ink** (the default, near-black with red), **Ember** (warm greys with amber), **Harbor** (cool blue-greys) or **Paper** (light). Each group is one line showing its current values; click it to open it. The groups are Appearance, Checks (timing, your `checks.toml`, backups, your setup and presets), Gaming, Graphics per app, Keep awake, General (notifications, Start with Windows and the Copilot key), Updates, and Credits & licences. If the tray app isn't running, a line at the top says so, with **Start it**. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
 
 **Your setup → Export** saves your checks, which ones are muted and your settings (graphics per app included) to one `.json` file. **Import** loads such a file, on another PC or after reinstalling Windows. It shows what's in the file and asks before replacing anything, and it backs up the current `checks.toml` first. What argus has learned about the PC itself, like findings and the known apps and drivers, isn't in the file. App paths in Graphics per app only work where the app is installed in the same place.

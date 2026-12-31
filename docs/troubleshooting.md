@@ -6,11 +6,11 @@ argus couldn't read what the check looks at. Usually the thing is gone: a startu
 
 ## A check keeps saying "changed" after I changed the setting on purpose
 
-The check still expects the old value. Edit it in `checks.toml` and reload (Settings → Your checks → Reload), or mute it.
+The check still expects the old value. Edit it in `checks.toml` and reload (Settings → Checks → Your checks → Reload), or mute it.
 
 ## "Automatic checks off (tray app closed)"
 
-The window works on its own, but checks on a timer, notifications, game warnings, Keep awake and the Copilot key all need the tray app. Start it from **Settings → Startup**, or by running `argus.exe` with no arguments.
+The window works on its own, but checks on a timer, notifications, game warnings, Keep awake and the Copilot key all need the tray app. Start it from **Settings** (Start it, at the top), or turn on **Start with Windows** in **Settings → General**, or by running `argus.exe` with no arguments.
 
 ## Replacing argus.exe fails
 

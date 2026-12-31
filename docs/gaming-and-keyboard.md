@@ -29,7 +29,7 @@ From the tray menu or **Settings → Keep awake**: keep the PC awake until you t
 
 ## Copilot key as Right Ctrl
 
-Some laptops have a Copilot key instead of a Right Ctrl. That key sends Win+Shift+F23. With **Settings → Keyboard → Copilot key as Right Ctrl** on, the tray app watches for F23. While the key is held, it releases the Win and Shift the key pressed and holds Right Ctrl instead. It ignores the Win and Shift releases the key sends at the end, so Start doesn't open and nothing stays held. Every other key passes through untouched.
+Some laptops have a Copilot key instead of a Right Ctrl. That key sends Win+Shift+F23. With **Settings → General → Copilot key as Right Ctrl** on, the tray app watches for F23. While the key is held, it releases the Win and Shift the key pressed and holds Right Ctrl instead. It ignores the Win and Shift releases the key sends at the end, so Start doesn't open and nothing stays held. Every other key passes through untouched.
 
 ### Finding out what a key sends
 

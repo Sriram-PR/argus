@@ -246,7 +246,6 @@ pub struct App {
     /// Which one-line sections are opened, by key.
     open_sections: std::collections::HashSet<String>,
     show_all_leftovers: bool,
-    show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
@@ -316,7 +315,6 @@ impl App {
             maximized: false,
             open_sections: Default::default(),
             show_all_leftovers: false,
-            show_credits: false,
             update: None,
             update_job: None,
             show_font_license: false,
@@ -1753,107 +1751,120 @@ impl App {
         let mut changed = false;
         let now = Time::now();
 
-        settings_section(ui, "Appearance");
-        setting_row(ui, "Theme", "Ink is argus's own look. Ember is warmer, Harbor is cool like Windows, Paper is light.", |ui| {
-            let opts: Vec<(&str, &'static str)> = THEMES.iter().map(|t| (t.1, t.0)).collect();
-            let current = THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.0).unwrap_or(THEMES[0].0);
-            if let Some(id) = segmented(ui, &opts, Some(current)) {
-                s.theme = id.to_string();
-                set_theme(id);
-                apply_visuals(ui.ctx());
-                changed = true;
-            }
-        });
-
-        settings_section(ui, "Checks");
-        setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
-            if let Some(v) = segmented(ui, &[("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("6 h", 360)], Some(s.interval_minutes)) {
-                s.interval_minutes = v;
-                changed = true;
-            }
-        });
-        setting_row(ui, "First check after sign-in", "A short wait so signing in isn't slowed down.", |ui| {
-            if let Some(v) = segmented(ui, &[("now", 0), ("30 s", 30), ("2 min", 120), ("5 min", 300)], Some(s.first_check_delay_seconds)) {
-                s.first_check_delay_seconds = v;
-                changed = true;
-            }
-        });
-        let data = config::data_dir().display().to_string();
-        let mut reload = false;
-        setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
-            if text_button(ui, "Open folder").clicked() {
-                let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
-            }
-            ui.add_space(14.0);
-            if text_button(ui, "Reload").clicked() {
-                reload = true;
-            }
-            ui.add_space(14.0);
-            if text_button(ui, "Edit").clicked() {
-                let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
-            }
-        });
-        let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
-        if backup_count > 0 {
-            setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
-                if text_button(ui, "Restore").clicked() {
-                    self.backup_picker = true;
+        if !state::SingleInstance::is_running(tray::TRAY_MUTEX) {
+            setting_row(ui, "The tray app isn't running", "Automatic checks are off until it starts.", |ui| {
+                if ui.add(flat_button("Start it", false)).clicked() {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
                 }
             });
+            ui.add_space(10.0);
         }
-        setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
-            if self.import_job.is_some() || self.export_job.is_some() {
-                ui.label(RichText::new("waiting for the file dialog…").color(dim()));
-                return;
-            }
-            if text_button(ui, "Import").clicked() {
-                self.import_job = Some(spawn_job(ui.ctx(), setup::pick_file));
-            }
-            ui.add_space(14.0);
-            if text_button(ui, "Export").clicked() {
-                self.export_job = Some(spawn_job(ui.ctx(), setup::export_to_file));
-            }
-        });
-        setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
-            for p in config::PRESETS.iter().rev() {
-                if text_button(ui, p.name).on_hover_text(p.description).clicked() {
-                    self.preset_confirm = Some(p.id);
-                }
-                ui.add_space(14.0);
-            }
-        });
-        if reload {
-            self.cfg = config::load();
-            self.message = Some(match &self.cfg {
-                Ok(c) => format!("Loaded {} checks.", c.checks.len()),
-                Err(e) => e.clone(),
+
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-appearance", "Appearance", &format!("{} theme", THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.1).unwrap_or(THEMES[0].1)), dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Theme", "Ink is argus's own look. Ember is warmer, Harbor is cool like Windows, Paper is light.", |ui| {
+                    let opts: Vec<(&str, &'static str)> = THEMES.iter().map(|t| (t.1, t.0)).collect();
+                    let current = THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.0).unwrap_or(THEMES[0].0);
+                    if let Some(id) = segmented(ui, &opts, Some(current)) {
+                        s.theme = id.to_string();
+                        set_theme(id);
+                        apply_visuals(ui.ctx());
+                        changed = true;
+                    }
+                });
             });
         }
 
-        settings_section(ui, "Gaming");
-        setting_row(ui, "Postpone checks during games", "Waits while a full-screen game runs, so nothing can cause a hitch.", |ui| {
-            changed |= toggle(ui, &mut s.defer_while_gaming);
-        });
-        setting_row(ui, "Game warnings", "A sound and a notification when a game starts on battery or with a VPN connected.", |ui| {
-            changed |= toggle(ui, &mut s.game_warnings);
-        });
-        setting_row(ui, "VPN adapter words", "Looked for in network adapter names, comma-separated.", |ui| {
-            changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(200.0)).changed();
-        });
-
-        settings_section(ui, "Graphics per app");
-        setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
-            if self.gpu_pick_job.is_some() {
-                ui.label(RichText::new("choosing…").color(dim()));
-            } else if ui.add(flat_button("Choose app", false)).clicked() {
-                self.app_picker = true;
-                self.app_search.clear();
-                if self.apps.is_none() && self.apps_job.is_none() {
-                    let ctx = ui.ctx().clone();
-                    self.apps_job = Some(spawn_job(&ctx, crate::gpu::start_menu_apps));
+        let every = if s.interval_minutes % 60 == 0 { format!("{} h", s.interval_minutes / 60) } else { format!("{} min", s.interval_minutes) };
+        let n_checks = self.cfg.as_ref().map(|c| c.checks.len()).unwrap_or(0);
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-checks", "Checks", &format!("{n_checks} checks  ·  every {every}"), dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
+                    if let Some(v) = segmented(ui, &[("15 min", 15), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("6 h", 360)], Some(s.interval_minutes)) {
+                        s.interval_minutes = v;
+                        changed = true;
+                    }
+                });
+                setting_row(ui, "First check after sign-in", "A short wait so signing in isn't slowed down.", |ui| {
+                    if let Some(v) = segmented(ui, &[("now", 0), ("30 s", 30), ("2 min", 120), ("5 min", 300)], Some(s.first_check_delay_seconds)) {
+                        s.first_check_delay_seconds = v;
+                        changed = true;
+                    }
+                });
+                let data = config::data_dir().display().to_string();
+                let mut reload = false;
+                setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
+                    if text_button(ui, "Open folder").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
+                    }
+                    ui.add_space(14.0);
+                    if text_button(ui, "Reload").clicked() {
+                        reload = true;
+                    }
+                    ui.add_space(14.0);
+                    if text_button(ui, "Edit").clicked() {
+                        let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
+                    }
+                });
+                let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
+                if backup_count > 0 {
+                    setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
+                        if text_button(ui, "Restore").clicked() {
+                            self.backup_picker = true;
+                        }
+                    });
                 }
-            }
-        });
+                setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
+                    if self.import_job.is_some() || self.export_job.is_some() {
+                        ui.label(RichText::new("waiting for the file dialog…").color(dim()));
+                        return;
+                    }
+                    if text_button(ui, "Import").clicked() {
+                        self.import_job = Some(spawn_job(ui.ctx(), setup::pick_file));
+                    }
+                    ui.add_space(14.0);
+                    if text_button(ui, "Export").clicked() {
+                        self.export_job = Some(spawn_job(ui.ctx(), setup::export_to_file));
+                    }
+                });
+                setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
+                    for p in config::PRESETS.iter().rev() {
+                        if text_button(ui, p.name).on_hover_text(p.description).clicked() {
+                            self.preset_confirm = Some(p.id);
+                        }
+                        ui.add_space(14.0);
+                    }
+                });
+                if reload {
+                    self.cfg = config::load();
+                    self.message = Some(match &self.cfg {
+                        Ok(c) => format!("Loaded {} checks.", c.checks.len()),
+                        Err(e) => e.clone(),
+                    });
+                }
+            });
+        }
+
+        let onoff = |b: bool| if b { "on" } else { "off" };
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-gaming", "Gaming", &format!("Postpone during games {}  ·  game warnings {}", onoff(s.defer_while_gaming), onoff(s.game_warnings)), dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Postpone checks during games", "Waits while a full-screen game runs, so nothing can cause a hitch.", |ui| {
+                    changed |= toggle(ui, &mut s.defer_while_gaming);
+                });
+                setting_row(ui, "Game warnings", "A sound and a notification when a game starts on battery or with a VPN connected.", |ui| {
+                    changed |= toggle(ui, &mut s.game_warnings);
+                });
+                setting_row(ui, "VPN adapter words", "Looked for in network adapter names, comma-separated.", |ui| {
+                    changed |= ui.add(egui::TextEdit::singleline(&mut s.vpn_words).desired_width(200.0)).changed();
+                });
+            });
+        }
+
         if let Some(path) = self.gpu_picked.take() {
             if !s.gpu_by_power.contains(&path) {
                 crate::gpu::apply(std::slice::from_ref(&path), &[], &[], !crate::game::on_battery());
@@ -1862,56 +1873,73 @@ impl App {
                 changed = true;
             }
         }
-        if !s.gpu_by_power.is_empty() {
-            ui.add_space(16.0);
-            group_heading(ui, "Selected apps");
-            let mut remove: Option<String> = None;
-            let mut mode: Option<(String, u8)> = None;
-            for entry in &s.gpu_by_power {
-                let desc = match crate::gpu::targets(entry).len() {
-                    0 => format!("{entry}  ·  not found"),
-                    1 => entry.clone(),
-                    _ => format!("{entry}  ·  covers updates"),
-                };
-                let current = if s.gpu_always_discrete.contains(entry) { 1 } else if s.gpu_always_integrated.contains(entry) { 2 } else { 0 };
-                setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
-                    if text_button(ui, "Remove").clicked() {
-                        remove = Some(entry.clone());
-                    }
-                    ui.add_space(14.0);
-                    if let Some(v) = segmented(ui, &[("By power source", 0u8), ("Always discrete", 1), ("Always integrated", 2)], Some(current)) {
-                        mode = Some((entry.clone(), v));
+        let n_gpu = s.gpu_by_power.len();
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-graphics", "Graphics per app", &if n_gpu == 0 { "No apps chosen: Windows decides".to_string() } else { format!("{n_gpu} app{} chosen", if n_gpu == 1 { "" } else { "s" }) }, dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
+                    if self.gpu_pick_job.is_some() {
+                        ui.label(RichText::new("choosing…").color(dim()));
+                    } else if ui.add(flat_button("Choose app", false)).clicked() {
+                        self.app_picker = true;
+                        self.app_search.clear();
+                        if self.apps.is_none() && self.apps_job.is_none() {
+                            let ctx = ui.ctx().clone();
+                            self.apps_job = Some(spawn_job(&ctx, crate::gpu::start_menu_apps));
+                        }
                     }
                 });
-            }
-            if let Some((entry, m)) = mode {
-                s.gpu_always_discrete.retain(|e| *e != entry);
-                s.gpu_always_integrated.retain(|e| *e != entry);
-                match m {
-                    1 => s.gpu_always_discrete.push(entry.clone()),
-                    2 => s.gpu_always_integrated.push(entry.clone()),
-                    _ => {}
+                if !s.gpu_by_power.is_empty() {
+                    ui.add_space(16.0);
+                    group_heading(ui, "Selected apps");
+                    let mut remove: Option<String> = None;
+                    let mut mode: Option<(String, u8)> = None;
+                    for entry in &s.gpu_by_power {
+                        let desc = match crate::gpu::targets(entry).len() {
+                            0 => format!("{entry}  ·  not found"),
+                            1 => entry.clone(),
+                            _ => format!("{entry}  ·  covers updates"),
+                        };
+                        let current = if s.gpu_always_discrete.contains(entry) { 1 } else if s.gpu_always_integrated.contains(entry) { 2 } else { 0 };
+                        setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
+                            if text_button(ui, "Remove").clicked() {
+                                remove = Some(entry.clone());
+                            }
+                            ui.add_space(14.0);
+                            if let Some(v) = segmented(ui, &[("By power source", 0u8), ("Always discrete", 1), ("Always integrated", 2)], Some(current)) {
+                                mode = Some((entry.clone(), v));
+                            }
+                        });
+                    }
+                    if let Some((entry, m)) = mode {
+                        s.gpu_always_discrete.retain(|e| *e != entry);
+                        s.gpu_always_integrated.retain(|e| *e != entry);
+                        match m {
+                            1 => s.gpu_always_discrete.push(entry.clone()),
+                            2 => s.gpu_always_integrated.push(entry.clone()),
+                            _ => {}
+                        }
+                        crate::gpu::apply(std::slice::from_ref(&entry), &s.gpu_always_discrete, &s.gpu_always_integrated, !crate::game::on_battery());
+                        let what = match m {
+                            1 => "the discrete GPU always",
+                            2 => "the integrated GPU always",
+                            _ => "the GPU for the power source",
+                        };
+                        state::log("INFO", format!("Graphics: {} now uses {what}", crate::gpu::display_name(&entry)));
+                        changed = true;
+                    }
+                    if let Some(entry) = remove {
+                        crate::gpu::clear(&entry);
+                        s.gpu_by_power.retain(|e| *e != entry);
+                        s.gpu_always_discrete.retain(|e| *e != entry);
+                        s.gpu_always_integrated.retain(|e| *e != entry);
+                        state::log("INFO", format!("Graphics: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
+                        changed = true;
+                    }
                 }
-                crate::gpu::apply(std::slice::from_ref(&entry), &s.gpu_always_discrete, &s.gpu_always_integrated, !crate::game::on_battery());
-                let what = match m {
-                    1 => "the discrete GPU always",
-                    2 => "the integrated GPU always",
-                    _ => "the GPU for the power source",
-                };
-                state::log("INFO", format!("Graphics: {} now uses {what}", crate::gpu::display_name(&entry)));
-                changed = true;
-            }
-            if let Some(entry) = remove {
-                crate::gpu::clear(&entry);
-                s.gpu_by_power.retain(|e| *e != entry);
-                s.gpu_always_discrete.retain(|e| *e != entry);
-                s.gpu_always_integrated.retain(|e| *e != entry);
-                state::log("INFO", format!("Graphics: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
-                changed = true;
-            }
+            });
         }
 
-        settings_section(ui, "Keep awake");
         let on = awake::wanted(&s, now) != awake::Want::Off;
         let current = if !on {
             Some(-1)
@@ -1922,45 +1950,43 @@ impl App {
         };
         let status = if on { awake::describe(&s, now) } else { "Off: the PC sleeps as usual.".into() };
         let status = format!("{}{}", status[..1].to_uppercase(), &status[1..]);
-        setting_row(ui, "Keep the PC awake", &status, |ui| {
-            if let Some(v) = segmented(ui, &[("Off", -1i64), ("On", 0), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("4 h", 240)], current) {
-                s.awake = v >= 0;
-                s.awake_until = (v > 0).then(|| now + Dur::minutes(v));
-                s.awake_minutes = v.max(0) as u32;
-                changed = true;
-            }
-        });
-        setting_row(ui, "Keep the screen on too", "Only while the PC is kept awake.", |ui| {
-            changed |= toggle(ui, &mut s.awake_screen);
-        });
-
-        settings_section(ui, "Notifications");
-        setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
-            changed |= toggle(ui, &mut s.notifications);
-        });
-
-        settings_section(ui, "Keyboard");
-        setting_row(ui, "Copilot key as Right Ctrl", "Holds Right Ctrl while the Copilot key is down.", |ui| {
-            changed |= toggle(ui, &mut s.remap_copilot);
-        });
-
-        settings_section(ui, "Startup");
-        let mut startup = self.startup_enabled;
-        setting_row(ui, "Start with Windows", "Runs the tray app when you sign in, so checks happen on their own.", |ui| {
-            if toggle(ui, &mut startup) {
-                if let Err(e) = set_startup_entry(startup) {
-                    self.message = Some(e);
-                }
-                self.startup_enabled = startup_entry_enabled();
-            }
-        });
-        if !state::SingleInstance::is_running(tray::TRAY_MUTEX) {
-            setting_row(ui, "The tray app isn't running", "Automatic checks are off until it starts.", |ui| {
-                if ui.add(flat_button("Start it", false)).clicked() {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).spawn();
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-awake", "Keep awake", &status, if on { fg() } else { dim() }, None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Keep the PC awake", &status, |ui| {
+                    if let Some(v) = segmented(ui, &[("Off", -1i64), ("On", 0), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("4 h", 240)], current) {
+                        s.awake = v >= 0;
+                        s.awake_until = (v > 0).then(|| now + Dur::minutes(v));
+                        s.awake_minutes = v.max(0) as u32;
+                        changed = true;
                     }
-                }
+                });
+                setting_row(ui, "Keep the screen on too", "Only while the PC is kept awake.", |ui| {
+                    changed |= toggle(ui, &mut s.awake_screen);
+                });
+            });
+        }
+
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-general", "General", &format!("Notifications {}  ·  start with Windows {}  ·  Copilot key as Right Ctrl {}", onoff(s.notifications), onoff(self.startup_enabled), onoff(s.remap_copilot)), dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
+                    changed |= toggle(ui, &mut s.notifications);
+                });
+
+                setting_row(ui, "Copilot key as Right Ctrl", "Holds Right Ctrl while the Copilot key is down.", |ui| {
+                    changed |= toggle(ui, &mut s.remap_copilot);
+                });
+
+                let mut startup = self.startup_enabled;
+                setting_row(ui, "Start with Windows", "Runs the tray app when you sign in, so checks happen on their own.", |ui| {
+                    if toggle(ui, &mut startup) {
+                        if let Err(e) = set_startup_entry(startup) {
+                            self.message = Some(e);
+                        }
+                        self.startup_enabled = startup_entry_enabled();
+                    }
+                });
             });
         }
 
@@ -1971,7 +1997,6 @@ impl App {
             self.st_mtime = state::modified_time();
         }
 
-        settings_section(ui, "Updates");
         let mut want: Option<Pending> = None;
         let update_note = match (&self.update_job, &self.update) {
             (Some(_), _) => "Checking…".to_string(),
@@ -1980,50 +2005,53 @@ impl App {
             (_, Some(Err(e))) => format!("Couldn't check: {e}"),
             _ => "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.".to_string(),
         };
-        setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), &update_note, |ui| {
-            if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
-                let ctx = ui.ctx().clone();
-                self.update_job = Some(spawn_job(&ctx, update::check));
-            }
-            if let Some(Ok(Some(r))) = &self.update {
-                ui.add_space(10.0);
-                if self.is_running("update") {
-                    ui.label(RichText::new("updating…").color(dim()));
-                } else if ui.add(flat_button("Update", true)).clicked() {
-                    if let Some(script) = update::install_script(r) {
-                        want = Some(Pending {
-                            id: "update".into(),
-                            name: format!("Update argus to v{}", r.version),
-                            kind: "MAINT",
-                            plan: fix::Plan {
-                                summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
-                                action: fix::Action::Script { script, admin: false },
-                            },
-                            wait_minutes: 5,
-                            after: After::RefreshMaint,
-                        });
+        let checking = self.update_job.is_some();
+        let (open, act) = section_row(ui, &mut self.open_sections, "set-updates", "Updates", &format!("argus v{}  ·  {}", update::CURRENT, if self.update.is_none() && !checking { "not checked yet" } else { update_note.trim_end_matches('.') }), if matches!(self.update, Some(Ok(Some(_)))) { fg() } else { dim() }, (!checking).then_some("Check"));
+        if act {
+            let ctx = ui.ctx().clone();
+            self.update_job = Some(spawn_job(&ctx, update::check));
+            self.open_sections.insert("set-updates".into());
+        }
+        if open {
+            section_body(ui, |ui| {
+                setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), &update_note, |ui| {
+                    if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.update_job = Some(spawn_job(&ctx, update::check));
                     }
-                }
-                ui.add_space(10.0);
-                if text_button(ui, "Release notes").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
-                }
-            }
-        });        if want.is_some() {
+                    if let Some(Ok(Some(r))) = &self.update {
+                        ui.add_space(10.0);
+                        if self.is_running("update") {
+                            ui.label(RichText::new("updating…").color(dim()));
+                        } else if ui.add(flat_button("Update", true)).clicked() {
+                            if let Some(script) = update::install_script(r) {
+                                want = Some(Pending {
+                                    id: "update".into(),
+                                    name: format!("Update argus to v{}", r.version),
+                                    kind: "MAINT",
+                                    plan: fix::Plan {
+                                        summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
+                                        action: fix::Action::Script { script, admin: false },
+                                    },
+                                    wait_minutes: 5,
+                                    after: After::RefreshMaint,
+                                });
+                            }
+                        }
+                        ui.add_space(10.0);
+                        if text_button(ui, "Release notes").clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
+                        }
+                    }
+                });
+            });
+        }
+        if want.is_some() {
             self.pending = want;
         }
 
-        separator(ui);
-        ui.horizontal(|ui| {
-            group_heading(ui, "Credits & licences");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, if self.show_credits { "hide" } else { "show" }).clicked() {
-                    self.show_credits = !self.show_credits;
-                }
-            });
-        });
-        if !self.show_credits {
-            ui.label(RichText::new("argus is under the Apache License 2.0. It uses the IBM Plex typeface and about 160 open-source Rust libraries.").color(dim()).size(12.5));
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-credits", "Credits & licences", "Apache License 2.0  ·  IBM Plex typeface  ·  about 160 Rust libraries", dim(), None);
+        if !open {
             return;
         }
         ui.label(RichText::new("argus: Apache License 2.0.").color(fg()));
@@ -3309,11 +3337,6 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
     }
 }
 
-
-fn settings_section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(26.0);
-    group_heading(ui, title);
-}
 
 /// A setting: title and explanation on the left, its control on the right.
 fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
