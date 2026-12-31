@@ -43,7 +43,8 @@ Things that appeared since the last check:
 | New app set to start with Windows | a new startup entry |
 | New Store app installed | a Store app that wasn't there before |
 | Removed app downloaded / installed / added to the default apps | Windows brought back a Store app listed in `[watch]` |
-| Driver updated / New driver installed | a non-Microsoft driver changed version or appeared |
+| Driver updated / rolled back / New driver installed | a non-Microsoft driver changed version or appeared |
+| Driver removed or replaced by a Microsoft one | a non-Microsoft driver is gone, usually swapped for a Microsoft driver by Windows Update |
 | New service / New scheduled task | with the program it runs and who signed it; Windows' own, signed by Microsoft and inside the Windows folder or under `\Microsoft\`, are skipped, and so are the tasks Windows creates under `\SoftLanding\` for its tips, which run no program |
 | Hardware error | Windows logged a hardware error (WHEA), such as a corrected CPU error |
 | Blue screen | the stop code, named for common ones (for example `0x133 DPC_WATCHDOG_VIOLATION`) |

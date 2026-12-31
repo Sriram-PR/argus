@@ -257,6 +257,30 @@ fn stop_code_name(code: u32) -> Option<&'static str> {
 fn local_time(t: &str) -> String { DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default() }
 
 /// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
+fn version_parts(v: &str) -> Vec<u64> {
+    v.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
+}
+
+/// Drivers not from Microsoft, by name. One that disappears was usually swapped for a Microsoft driver
+/// by Windows Update, since unplugged devices keep their entry.
+pub fn driver_findings(before: &std::collections::BTreeMap<String, String>, now: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let mut out = vec![];
+    for (name, ver) in now {
+        match before.get(name) {
+            Some(old) if old != ver && version_parts(ver) < version_parts(old) => out.push(format!("Driver rolled back: {name} {old} → {ver}")),
+            Some(old) if old != ver => out.push(format!("Driver updated: {name} {old} → {ver}")),
+            None => out.push(format!("New driver installed: {name} {ver}")),
+            _ => {}
+        }
+    }
+    for (name, old) in before {
+        if !now.contains_key(name) {
+            out.push(format!("Driver removed or replaced by a Microsoft one: {name} {old}"));
+        }
+    }
+    out
+}
+
 pub fn disk_findings(before: &std::collections::BTreeMap<String, String>, now: &[crate::maint::Disk]) -> Vec<String> {
     now.iter()
         .filter_map(|d| before.get(&d.name).filter(|was| **was != d.health).map(|was| format!("Disk health changed: {} is now {} (was {was})", d.name, d.health)))
@@ -641,14 +665,8 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     for d in crate::maint::drivers() {
         drivers_now.insert(d.name, d.version);
     }
-    if !prev.known_drivers.is_empty() {
-        for (name, ver) in &drivers_now {
-            match prev.known_drivers.get(name) {
-                Some(old) if old != ver => findings.push(format!("Driver updated: {name} {old} → {ver}")),
-                None => findings.push(format!("New driver installed: {name} {ver}")),
-                _ => {}
-            }
-        }
+    if !prev.known_drivers.is_empty() && !drivers_now.is_empty() {
+        findings.extend(driver_findings(&prev.known_drivers, &drivers_now));
     }
     let disks_now = snap.as_ref().ok().and_then(|s| s.disks.clone());
     if let Some(disks) = &disks_now {
@@ -810,7 +828,20 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crash_findings, disk_findings, whea_line, Crash};
+    use super::{crash_findings, disk_findings, driver_findings, whea_line, Crash};
+
+    #[test]
+    fn driver_changes() {
+        let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        let before = m(&[("GPU", "32.0.15.6094"), ("Audio", "6.0.9.1"), ("Pad", "1.2")]);
+        let now = m(&[("GPU", "32.0.15.6109"), ("Audio", "6.0.8.9"), ("Wifi", "23.1")]);
+        assert_eq!(driver_findings(&before, &now), vec![
+            "Driver rolled back: Audio 6.0.9.1 → 6.0.8.9",
+            "Driver updated: GPU 32.0.15.6094 → 32.0.15.6109",
+            "New driver installed: Wifi 23.1",
+            "Driver removed or replaced by a Microsoft one: Pad 1.2",
+        ]);
+    }
 
     #[test]
     fn disk_health_changes_are_reported() {
