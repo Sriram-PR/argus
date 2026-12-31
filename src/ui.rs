@@ -1056,9 +1056,38 @@ impl App {
             });
         });
         separator(ui);
+        let (time_w, action_w) = (110.0, 80.0);
+        if !self.st.update_reports.is_empty() {
+            group_heading(ui, "After Windows updates");
+            let text_w = (ui.available_width() - time_w - ui.spacing().item_spacing.x).max(200.0);
+            for r in self.st.update_reports.iter().rev().take(5) {
+                ui.horizontal_top(|ui| {
+                    fixed_top(ui, time_w, |ui| {
+                        ui.label(RichText::new(r.installed.format("%d %b %H:%M").to_string()).color(DIM));
+                    });
+                    fixed_top(ui, text_w, |ui| {
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(crate::checks::report_title(r)).color(FG)).wrap());
+                            let status = if !r.done {
+                                "watching for changes until the next restart".to_string()
+                            } else if r.found.is_empty() {
+                                "nothing argus watches changed".to_string()
+                            } else {
+                                format!("found after it ({}):", r.found.len())
+                            };
+                            ui.label(RichText::new(status).color(if r.done && !r.found.is_empty() { SIGNAL } else { DIM }).size(12.5));
+                            for f in &r.found {
+                                ui.add(egui::Label::new(RichText::new(format!("·  {}", f.split(", runs ").next().unwrap_or(f))).color(DIM).size(12.5)).wrap());
+                            }
+                        });
+                    });
+                });
+                ui.add_space(10.0);
+            }
+            group_heading(ui, "Findings");
+        }
         let mut dismiss: Option<usize> = None;
         let mut any = false;
-        let (time_w, action_w) = (110.0, 80.0);
         let text_w = (ui.available_width() - time_w - action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
         for (i, f) in self.st.findings.iter().enumerate() {
             if f.dismissed && !self.show_dismissed {

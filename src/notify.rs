@@ -89,6 +89,9 @@ pub fn for_outcome(o: &Outcome) {
     } else if o.remind {
         toast(&format!("argus: {} still changed", o.open_issues.len()), &summary(&o.open_issues), "checks");
     }
+    if !o.update_reports.is_empty() {
+        toast("Windows Update report", &summary(&o.update_reports), "findings");
+    }
     if let Some(text) = &o.pause_notice {
         toast("Windows Update", text, "maintenance");
     }

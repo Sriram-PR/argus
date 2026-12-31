@@ -28,6 +28,17 @@ pub struct Finding {
     pub dismissed: bool,
 }
 
+/// Windows updates installed close together, and what argus found after them until the next restart.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct UpdateReport {
+    pub installed: DateTime<Local>,
+    pub titles: Vec<String>,
+    #[serde(default)]
+    pub found: Vec<String>,
+    #[serde(default)]
+    pub done: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -102,6 +113,7 @@ pub struct AppState {
     pub disk_health: std::collections::BTreeMap<String, String>,
     /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
     pub tweak_undo: std::collections::BTreeMap<String, Vec<crate::optimize::Saved>>,
+    pub update_reports: Vec<UpdateReport>,
 }
 
 impl AppState {

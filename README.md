@@ -10,6 +10,7 @@ Windows switches things back without telling you: a startup entry here, a reinst
 
 - **Watches your settings:** registry values, startup apps, services, scheduled tasks, removed apps, disk space and more, each defined in `checks.toml`.
 - **Reports what's new:** new startup apps, Store apps, drivers, services and scheduled tasks (with who signed them), and hardware errors Windows logs.
+- **Reports what changed after each Windows update:** everything above that turned up between the install and the next restart, in one list.
 - **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, gaming settings, drivers.
 - **Finds leftovers:** folders left behind by apps you removed, with delete to the Recycle Bin and restore.
 - **Extras:** Keep awake, game warnings for battery or VPN, and the Copilot key as Right Ctrl.

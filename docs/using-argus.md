@@ -55,6 +55,8 @@ Things that appeared since the last check:
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 
+**After Windows updates** lists the last 5 Windows updates (Defender's signature updates and Store app updates are left out). Updates installed within 3 hours of each other count as one. Each lists the check changes and findings above that argus found after the install, up to the first check after the next restart, or for an hour when no restart is needed. When the list isn't empty, a notification says how many there were. They were found after the update, which doesn't prove the update caused them.
+
 ## Maintenance
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.

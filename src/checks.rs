@@ -1,5 +1,5 @@
 use crate::config::{Check, Config, Expected, Kind};
-use crate::state::{self, CheckResult, Finding, Status};
+use crate::state::{self, CheckResult, Finding, Status, UpdateReport};
 use chrono::{DateTime, Local};
 use regex::Regex;
 use serde::Deserialize;
@@ -215,6 +215,7 @@ pub struct Snapshot {
     pub whea: Option<Vec<Event>>,
     pub crashes: Option<Vec<Crash>>,
     pub disks: Option<Vec<crate::maint::Disk>>,
+    pub updates: Option<Vec<Event>>,
 }
 
 /// A blue screen, unexpected shutdown, graphics driver reset or app crash from the event logs.
@@ -257,6 +258,65 @@ fn stop_code_name(code: u32) -> Option<&'static str> {
 fn local_time(t: &str) -> String { DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default() }
 
 /// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
+/// Defender's signature updates arrive several times a day and Store app updates are listed by product id;
+/// neither is the kind of update this report is for.
+fn worth_reporting(title: &str) -> bool {
+    let store_id = title.len() > 13 && title.as_bytes()[12] == b'-' && title[..12].bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    !store_id && !title.contains("Security Intelligence Update")
+}
+
+/// Adds installed updates to the open report when they came within 3 hours of it, else starts a new one.
+pub fn file_updates(reports: &mut Vec<UpdateReport>, updates: &[(DateTime<Local>, String)]) {
+    for (time, title) in updates {
+        match reports.last_mut() {
+            Some(r) if !r.done && (*time - r.installed).num_minutes().abs() <= 180 => {
+                if !r.titles.contains(title) {
+                    r.titles.push(title.clone());
+                }
+            }
+            _ => reports.push(UpdateReport { installed: *time, titles: vec![title.clone()], found: vec![], done: false }),
+        }
+    }
+    let excess = reports.len().saturating_sub(20);
+    reports.drain(..excess);
+}
+
+/// Adds this run's changes to open reports and closes those that have seen a restart since the install,
+/// or that needed none, or are 3 days old. Returns the ones closed now.
+pub fn close_reports(reports: &mut [UpdateReport], changes: &[String], booted: DateTime<Local>, restart_pending: bool, now: DateTime<Local>) -> Vec<UpdateReport> {
+    let mut closed = vec![];
+    for r in reports.iter_mut().filter(|r| !r.done) {
+        for c in changes {
+            if !r.found.contains(c) {
+                r.found.push(c.clone());
+            }
+        }
+        let age = now - r.installed;
+        if booted > r.installed || (!restart_pending && age.num_minutes() >= 60) || age.num_days() >= 3 {
+            r.done = true;
+            closed.push(r.clone());
+        }
+    }
+    closed
+}
+
+pub fn report_title(r: &UpdateReport) -> String {
+    match r.titles.len() {
+        0 => "Windows update".into(),
+        1 => r.titles[0].clone(),
+        n => format!("{} and {} more", r.titles[0], n - 1),
+    }
+}
+
+fn booted_at(now: DateTime<Local>) -> DateTime<Local> {
+    let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    now - chrono::Duration::milliseconds(ms as i64)
+}
+
+fn restart_pending() -> bool {
+    RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired").is_ok()
+}
+
 fn version_parts(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
@@ -401,6 +461,10 @@ try {
   $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41,1001,4101; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Microsoft-Windows-Kernel-Power','Microsoft-Windows-WER-SystemErrorReporting','Display' })
   $app = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.crashes = @(@($sys) + @($app) | Sort-Object TimeCreated | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Source = $_.ProviderName; Id = $_.Id; Data = @($_.Properties | Select-Object -First 8 | ForEach-Object { "$($_.Value)" }); Msg = (($_.Message -split "`n")[0]).Trim() } })
+} catch { }
+try {
+  $wu = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19; StartTime = $since } -ErrorAction SilentlyContinue)
+  $r.updates = @($wu | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = "$($_.Properties[0].Value)" } })
 } catch { }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -616,6 +680,7 @@ pub struct Outcome {
     pub open_issues: Vec<String>,
     pub heartbeat: Option<(u32, usize)>,
     pub remind: bool,
+    pub update_reports: Vec<String>,
 }
 
 pub fn run(cfg: &Config) -> Result<Outcome, String> {
@@ -668,19 +733,6 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     if !prev.known_drivers.is_empty() && !drivers_now.is_empty() {
         findings.extend(driver_findings(&prev.known_drivers, &drivers_now));
     }
-    let disks_now = snap.as_ref().ok().and_then(|s| s.disks.clone());
-    if let Some(disks) = &disks_now {
-        findings.extend(disk_findings(&prev.disk_health, disks));
-    }
-    if let Some(crashes) = snap.as_ref().ok().and_then(|s| s.crashes.as_ref()) {
-        findings.extend(crash_findings(crashes));
-    }
-    if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
-        for e in whea {
-            let when = DateTime::parse_from_rfc3339(&e.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
-            findings.push(format!("{} ({when})", whea_line(&e.msg)));
-        }
-    }
     let services_now = crate::autoruns::services();
     if !prev.known_services.is_empty() {
         findings.extend(crate::autoruns::new_items(&services_now, &prev.known_services));
@@ -716,6 +768,30 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         }
     }
 
+    // Health findings come after this; crashes and disk errors aren't settings an update changes.
+    let watched = findings.clone();
+    let disks_now = snap.as_ref().ok().and_then(|s| s.disks.clone());
+    if let Some(disks) = &disks_now {
+        findings.extend(disk_findings(&prev.disk_health, disks));
+    }
+    if let Some(crashes) = snap.as_ref().ok().and_then(|s| s.crashes.as_ref()) {
+        findings.extend(crash_findings(crashes));
+    }
+    if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
+        for e in whea {
+            let when = DateTime::parse_from_rfc3339(&e.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+            findings.push(format!("{} ({when})", whea_line(&e.msg)));
+        }
+    }
+    let updates_now: Vec<(DateTime<Local>, String)> = snap.as_ref().ok().and_then(|s| s.updates.as_ref()).map(|u| {
+        let mut v: Vec<(DateTime<Local>, String)> = u.iter()
+            .filter(|e| worth_reporting(&e.msg))
+            .filter_map(|e| DateTime::parse_from_rfc3339(&e.time).ok().map(|t| (t.with_timezone(&Local), e.msg.trim().to_string())))
+            .collect();
+        v.sort();
+        v
+    }).unwrap_or_default();
+    let (booted, pending) = (booted_at(started), restart_pending());
     let names = |id: &str| cfg.checks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| id.to_string());
     let outcome = state::update(|st| {
         let mut o = Outcome::default();
@@ -780,6 +856,20 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         state::log_lines("NEW", &findings);
         state::log_lines("CANTCHECK", &log_cant);
         state::log_lines("RESOLVED", &log_resolved);
+        for (_, title) in &updates_now {
+            state::log("UPDATES", format!("Installed: {title}"));
+        }
+        file_updates(&mut st.update_reports, &updates_now);
+        let changes: Vec<String> = log_changed.iter().chain(watched.iter()).cloned().collect();
+        for r in close_reports(&mut st.update_reports, &changes, booted, pending, started) {
+            let title = report_title(&r);
+            if r.found.is_empty() {
+                state::log("UPDATES", format!("Update report: {title}: nothing argus watches changed"));
+            } else {
+                state::log("UPDATES", format!("Update report: {title}: {} change(s) found after it", r.found.len()));
+                o.update_reports.push(format!("{}: {} change(s) found after it", title, r.found.len()));
+            }
+        }
         if first_time {
             state::log("INFO", "argus: list of startup apps and Store apps created (first run)");
         }
@@ -828,7 +918,30 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crash_findings, disk_findings, driver_findings, whea_line, Crash};
+    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, whea_line, worth_reporting, Crash};
+    use chrono::{Duration, Local, TimeZone};
+
+    #[test]
+    fn update_reports() {
+        assert!(!worth_reporting("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.469.49.0)"));
+        assert!(!worth_reporting("9MV0B5HZVK9Z-Microsoft.GamingApp"));
+        assert!(worth_reporting("2026-11 Security Update (KB5132061) (26200.9974)"));
+        let t = Local.with_ymd_and_hms(2026, 12, 2, 4, 0, 0).unwrap();
+        let mut reports = vec![];
+        file_updates(&mut reports, &[(t, "A".into()), (t + Duration::minutes(30), "B".into()), (t + Duration::minutes(30), "B".into())]);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].titles, vec!["A", "B"]);
+        // Restart still pending and not booted since: stays open and keeps collecting.
+        let closed = close_reports(&mut reports, &["x".into()], t - Duration::hours(5), true, t + Duration::hours(2));
+        assert!(closed.is_empty() && reports[0].found == vec!["x"]);
+        // First run after the restart closes it with what it found.
+        let closed = close_reports(&mut reports, &["x".into(), "y".into()], t + Duration::hours(3), false, t + Duration::hours(3));
+        assert_eq!(closed[0].found, vec!["x", "y"]);
+        assert!(reports[0].done);
+        // A later update starts a new report.
+        file_updates(&mut reports, &[(t + Duration::hours(4), "C".into())]);
+        assert_eq!(reports.len(), 2);
+    }
 
     #[test]
     fn driver_changes() {
