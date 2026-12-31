@@ -18,6 +18,7 @@ mod leftovers;
 mod maint;
 mod notify;
 mod optimize;
+mod setup;
 mod startup;
 mod state;
 mod tray;

@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{apps, awake, checks, fix, leftovers, maint, optimize, startup, tray, update, winget};
+use crate::{apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -156,6 +156,9 @@ pub struct App {
     show_font_license: bool,
     output: Option<Output>,
     preset_confirm: Option<&'static str>,
+    export_job: Job<Option<String>>,
+    import_job: Job<Option<(String, setup::Setup)>>,
+    import_confirm: Option<(String, setup::Setup)>,
     backup_picker: bool,
     remove_confirm: Option<(String, String)>,
     welcome: (&'static str, bool, bool),
@@ -214,6 +217,9 @@ impl App {
             show_font_license: false,
             output: None,
             preset_confirm: None,
+            export_job: None,
+            import_job: None,
+            import_confirm: None,
             backup_picker: false,
             remove_confirm: None,
             welcome: ("common", true, true),
@@ -421,6 +427,29 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.app_updates = Some(r);
                 self.app_updates_job = None;
+            }
+        }
+        if let Some(rx) = &self.export_job {
+            if let Ok(r) = rx.try_recv() {
+                self.export_job = None;
+                match r {
+                    Ok(Some(path)) => {
+                        state::log("INFO", format!("Setup exported to {path}"));
+                        self.message = Some(format!("Setup saved to {path}."));
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.message = Some(format!("Couldn't export: {e}")),
+                }
+            }
+        }
+        if let Some(rx) = &self.import_job {
+            if let Ok(r) = rx.try_recv() {
+                self.import_job = None;
+                match r {
+                    Ok(Some(found)) => self.import_confirm = Some(found),
+                    Ok(None) => {}
+                    Err(e) => self.message = Some(format!("Couldn't import: {e}")),
+                }
             }
         }
         if let Some(rx) = &self.drivers_job {
@@ -1407,6 +1436,19 @@ impl App {
                 }
             });
         }
+        setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
+            if self.import_job.is_some() || self.export_job.is_some() {
+                ui.label(RichText::new("waiting for the file dialog…").color(DIM));
+                return;
+            }
+            if text_button(ui, "Import…").clicked() {
+                self.import_job = Some(spawn_job(ui.ctx(), setup::pick_file));
+            }
+            ui.add_space(14.0);
+            if text_button(ui, "Export…").clicked() {
+                self.export_job = Some(spawn_job(ui.ctx(), setup::export_to_file));
+            }
+        });
         setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
             for p in config::PRESETS.iter().rev() {
                 if text_button(ui, p.name).on_hover_text(p.description).clicked() {
@@ -2214,6 +2256,49 @@ impl App {
     }
 
     /// Asks before a preset replaces checks.toml.
+    fn import_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, setup)) = &self.import_confirm else { return };
+        let (mut apply, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("import-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(RichText::new("Import this setup?").font(semibold(16.0)).color(FG));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(path).color(DIM)).wrap());
+            ui.add(egui::Label::new(RichText::new(setup.summary()).color(DIM)).wrap());
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml, muted checks and settings. The current checks.toml is copied to the backups folder first.").color(FG)).wrap());
+            ui.add_space(18.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Import", true)).clicked() {
+                    apply = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if apply {
+            let (path, setup) = self.import_confirm.take().unwrap();
+            self.message = Some(match setup::apply(&setup) {
+                Ok(backup) => {
+                    state::log("INFO", format!("Setup imported from {path}"));
+                    self.cfg = config::load();
+                    self.reload_state();
+                    match backup {
+                        Some(b) => format!("Setup imported. The previous checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        None => "Setup imported.".into(),
+                    }
+                }
+                Err(e) => format!("Couldn't import: {e}"),
+            });
+        }
+        if close {
+            self.import_confirm = None;
+        }
+    }
+
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
         let (mut apply, mut close) = (false, false);
@@ -2421,6 +2506,7 @@ impl eframe::App for App {
         self.confirm_dialog(&ctx);
         self.app_picker(&ctx);
         self.preset_dialog(&ctx);
+        self.import_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.add_check_dialog(&ctx);
         self.remove_dialog(&ctx);

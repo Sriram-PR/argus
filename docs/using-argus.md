@@ -99,3 +99,5 @@ Check each folder before deleting it: some belong to apps that are still install
 ## Settings
 
 Check timing, gaming, graphics per app, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
+
+**Your setup → Export…** saves your checks, which ones are muted and your settings (graphics per app included) to one `.json` file. **Import…** loads such a file, on another PC or after reinstalling Windows. It shows what's in the file and asks before replacing anything, and it backs up the current `checks.toml` first. What argus has learned about the PC itself, like findings and the known apps and drivers, isn't in the file. App paths in Graphics per app only work where the app is installed in the same place.

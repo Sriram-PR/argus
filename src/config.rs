@@ -359,7 +359,7 @@ pub fn load() -> Result<Config, String> {
     parse(&text)
 }
 
-fn parse(text: &str) -> Result<Config, String> {
+pub fn parse(text: &str) -> Result<Config, String> {
     let cfg: Config = toml::from_str(text).map_err(|e| format!("checks.toml has an error: {e}"))?;
     let mut seen = std::collections::HashSet::new();
     for c in &cfg.checks {
