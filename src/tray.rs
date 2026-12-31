@@ -170,6 +170,9 @@ pub fn run() {
 
     state::log("INFO", "argus started (tray)");
     notify::register_identity();
+    if !st.setup_done {
+        open_window();
+    }
     let (tx, rx) = mpsc::channel::<Result<checks::Outcome, String>>();
     let mut running = false;
     let first_delay = chrono::Duration::seconds(st.settings.first_check_delay_seconds as i64);

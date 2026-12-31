@@ -149,6 +149,7 @@ pub struct App {
     preset_confirm: Option<&'static str>,
     backup_picker: bool,
     remove_confirm: Option<(String, String)>,
+    welcome: (&'static str, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
@@ -200,6 +201,7 @@ impl App {
             preset_confirm: None,
             backup_picker: false,
             remove_confirm: None,
+            welcome: ("common", true, true),
             tweak_states: None,
             startup: None,
             add_check: None,
@@ -1931,6 +1933,75 @@ impl App {
         }
     }
 
+    /// The first time argus runs: which checks to start with, starting with Windows and notifications.
+    fn welcome_dialog(&mut self, ctx: &egui::Context) {
+        if self.st.setup_done {
+            return;
+        }
+        let (mut preset, mut startup, mut notify) = self.welcome;
+        let mut start = false;
+        let frame = egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).inner_margin(Margin::same(28));
+        egui::Modal::new(egui::Id::unique("welcome")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
+            ui.set_width(600.0);
+            ui.label(RichText::new("Welcome to argus").font(semibold(20.0)).color(FG));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("argus checks the Windows settings you care about and tells you when Windows changes them back, or brings back apps you removed. It only reads; nothing changes unless you confirm it.").color(DIM)).wrap());
+            ui.add_space(16.0);
+            group_heading(ui, "Start with these checks");
+            for p in config::PRESETS {
+                ui.add_space(4.0);
+                ui.radio_value(&mut preset, p.id, RichText::new(p.name).color(FG));
+                ui.indent(p.id, |ui| {
+                    ui.add(egui::Label::new(RichText::new(p.description).color(DIM).size(12.5)).wrap());
+                });
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("You can switch later in Settings, edit them, or add your own on the Checks tab.").color(DIM).size(12.5));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                toggle(ui, &mut startup);
+                ui.label(RichText::new("Start with Windows, so checks run on their own").color(FG));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                toggle(ui, &mut notify);
+                ui.label(RichText::new("Notifications when something changes").color(FG));
+            });
+            ui.add_space(20.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(flat_button("Start", true)).clicked() {
+                    start = true;
+                }
+            });
+        });
+        self.welcome = (preset, startup, notify);
+        if start {
+            let current = config::load().ok().map(|c| c.checks.len());
+            let wanted = config::PRESETS.iter().find(|p| p.id == preset);
+            // A new install already has the first preset; only write a different one.
+            if preset != config::PRESETS[0].id || current.is_none() {
+                if let Err(e) = config::apply_preset(preset) {
+                    self.message = Some(format!("Couldn't set up the checks: {e}"));
+                }
+            }
+            if let Err(e) = set_startup_entry(startup) {
+                self.message = Some(e);
+            }
+            self.startup_enabled = startup_entry_enabled();
+            let _ = state::update(|s| {
+                s.setup_done = true;
+                s.settings.notifications = notify;
+            });
+            state::log("INFO", format!("Set up with the {} checks", wanted.map(|p| p.name).unwrap_or(preset)));
+            self.reload_state();
+            self.cfg = config::load();
+            self.start_check(ctx);
+            if self.message.is_none() {
+                self.message = Some("Running the first check…".into());
+            }
+        }
+    }
+
     /// Asks before a preset replaces checks.toml.
     fn preset_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.preset_confirm.and_then(|id| config::PRESETS.iter().find(|p| p.id == id)) else { return };
@@ -2142,6 +2213,7 @@ impl eframe::App for App {
         self.backup_dialog(&ctx);
         self.add_check_dialog(&ctx);
         self.remove_dialog(&ctx);
+        self.welcome_dialog(&ctx);
     }
 }
 

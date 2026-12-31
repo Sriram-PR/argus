@@ -92,6 +92,9 @@ pub struct AppState {
     pub update_notified: Option<String>,
     pub last_daily_log: Option<NaiveDate>,
     pub runs_since_heartbeat: u32,
+    /// False only on a new install until the welcome is finished; a state file from before it existed counts as done.
+    #[serde(default = "yes")]
+    pub setup_done: bool,
     /// Each disk's last health status, so a change can be reported.
     pub disk_health: std::collections::BTreeMap<String, String>,
     /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
@@ -115,6 +118,8 @@ impl AppState {
         (ch, cc, self.findings.iter().filter(|f| !f.dismissed).count())
     }
 }
+
+fn yes() -> bool { true }
 
 pub fn load() -> AppState {
     let path = config::state_file();
@@ -264,4 +269,16 @@ pub fn read_log_tail(max: usize) -> Vec<String> {
     let lines: Vec<String> = text.lines().map(|l| l.trim_start_matches('\u{feff}').to_string()).collect();
     let start = lines.len().saturating_sub(max);
     lines[start..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn welcome_only_on_a_new_install() {
+        assert!(!AppState::default().setup_done);
+        let old: AppState = serde_json::from_str("{}").unwrap();
+        assert!(old.setup_done, "a state file from before the welcome counts as set up");
+    }
 }
