@@ -76,13 +76,15 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 **Startup apps** at the top lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off…** and **Turn on…** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
 
-Below that are Windows settings that make the PC lighter or more private, in four groups: Responsiveness, Background, Privacy and Gaming. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
+Below that are Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
 
 - **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
 - Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
 - **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
 
 Keys are only created when missing; existing keys and their other values are left alone.
+
+**Turn off turbo boost on battery** (Power) changes the power plan in use instead of the registry: on battery the processor's boost mode becomes *Disabled*, so the CPU stays at its base speed; plugged in is unchanged. It goes through `powercfg` and needs no admin. **Undo** puts back the boost mode it had before (Windows' default is *Aggressive*), and **Watch** checks the plan's battery value.
 
 ## Cleanup
 
