@@ -77,6 +77,13 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             summary: format!("Deletes the registry value {value}."),
             action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), is_hklm(path)),
         },
+        Kind::StartupRun { value, .. } | Kind::StartupFolder { file: value, .. } if result.detail.starts_with("moved to ") => {
+            let e = crate::startup::moved(value)?;
+            Plan {
+                summary: format!("Turns off '{}' in {}, where the app moved its startup entry (it stays installed). The check follows it there.", e.name, e.place.describe()),
+                action: script(crate::startup::switch_script(&e, false), e.admin()),
+            }
+        }
         Kind::StartupRun { hive, value } => {
             let (_, approved) = run_key(hive);
             Plan { summary: format!("Turns off '{value}' starting with Windows (it stays installed)."), action: script(disable_approved(&approved, value), is_hklm(&approved)) }

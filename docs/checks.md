@@ -51,6 +51,8 @@ Use single quotes for paths (`'HKLM\SOFTWARE\...'`) so backslashes aren't treate
 | `process_absent` | `process` (name without `.exe`) | the process isn't running | closes it; doesn't uninstall it |
 | `disk_free` | `drive` (for example `C:`), `min_gb` | the drive has at least that much free space | opens Settings → Storage |
 
+If a `startup_run` or `startup_folder` entry is gone but an entry with the same name (ignoring case, spaces and `.lnk`) is in another place, the app moved it, as some updaters do. The check then reports on that entry, and its fix turns that one off.
+
 A check shows **changed** when its setting differs from what you expect, and **can't check** when argus couldn't read it (for example, the startup entry or service no longer exists). Both count as problems; muted checks still run but never notify.
 
 ## Examples

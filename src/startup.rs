@@ -109,6 +109,30 @@ pub fn list() -> Vec<Entry> {
     out
 }
 
+fn match_key(name: &str) -> String {
+    name.strip_suffix(".lnk").unwrap_or(name).chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+/// Where a watched entry went after its app moved it, as WARP's updater swaps its Startup-folder
+/// shortcut for a Run entry: an entry elsewhere with the same name, ignoring case, spaces and `.lnk`.
+pub fn moved(name: &str) -> Option<Entry> {
+    let k = match_key(name);
+    if k.len() < 4 {
+        return None;
+    }
+    list().into_iter().find(|e| match_key(&e.name) == k)
+}
+
+impl Place {
+    pub fn describe(&self) -> String {
+        match self {
+            Place::Run(h) => format!("the {h} Run key"),
+            Place::Folder("all") => "the Startup folder for all users".into(),
+            Place::Folder(_) => "your Startup folder".into(),
+        }
+    }
+}
+
 fn q(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
 
 /// Turns an entry on or off the way Task Manager does: an even first byte under StartupApproved means on,
@@ -128,6 +152,12 @@ pub fn switch_script(e: &Entry, on: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_entries_match_by_name() {
+        assert_eq!(match_key("Cloudflare WARP.lnk"), match_key("CloudflareWARP"));
+        assert_ne!(match_key("Steam"), match_key("SteamVR"));
+    }
 
     #[test]
     fn watch_checks_parse_and_switching_targets_the_right_key() {

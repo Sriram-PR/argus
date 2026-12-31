@@ -511,6 +511,15 @@ pub fn snapshot(since: DateTime<Local>) -> Result<Snapshot, String> {
 }
 
 
+/// A watched startup entry that's gone may only have moved: the check then follows it.
+fn moved_or_missing(name: &str, missing: &str) -> Eval {
+    match crate::startup::moved(name) {
+        Some(e) if e.enabled => changed(format!("moved to {} as '{}' and starts with Windows again", e.place.describe(), e.name)),
+        Some(e) => ok(format!("moved to {} as '{}', off", e.place.describe(), e.name)),
+        None => cant(missing),
+    }
+}
+
 struct Eval {
     status: Status,
     detail: String,
@@ -552,7 +561,7 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
         Kind::StartupRun { hive, value } => {
             let (run, approved) = run_key(hive);
             if reg_read(run, value).is_none() {
-                cant("startup entry not found (renamed or uninstalled?)")
+                moved_or_missing(value, "startup entry not found (renamed or uninstalled?)")
             } else if approved_enabled(&approved, value) {
                 changed("set to start with Windows again")
             } else {
@@ -562,7 +571,7 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
         Kind::StartupFolder { scope, file } => {
             let (dir, approved) = startup_folder(scope);
             if !dir.join(file).exists() {
-                cant("startup shortcut not found (renamed or uninstalled?)")
+                moved_or_missing(file, "startup shortcut not found (renamed or uninstalled?)")
             } else if approved_enabled(&approved, file) {
                 changed("set to start with Windows again")
             } else {
