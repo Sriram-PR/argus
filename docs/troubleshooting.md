@@ -14,7 +14,7 @@ The window works on its own, but checks on a timer, notifications, game warnings
 
 ## Replacing argus.exe fails
 
-Windows won't overwrite an exe that's running. Quit the tray app (right-click → **Quit (stop watching)**) and close the window first. **Update…** in Settings handles this for you.
+Windows won't overwrite an exe that's running. Quit the tray app (right-click → **Quit (stop watching)**) and close the window first. **Update** in Settings handles this for you.
 
 ## No notifications while gaming
 

@@ -28,15 +28,15 @@ Turn them off in **Settings → Notifications**.
 
 ## Home
 
-The window opens here, with the sections in a sidebar on the left. The first time, it fills most of the screen; after that it opens at the size it had when you last closed it. **(?)** at the top right of every section opens that part of this guide on GitHub, for the version you're running, and an **(i)** beside a heading explains it when you hover over it. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
+The window opens here, with the sections in a sidebar on the left. The first time, it fills most of the screen; after that it opens at the size it had when you last closed it. **(?)** at the top right of every section opens that part of this guide on GitHub, for the version you're running, and an **(i)** beside a heading explains it when you hover over it. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
 
 ## Checks
 
 Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
 
-Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
+Problems also appear at the top under **Needs attention**, each with a **Fix** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
-**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove…** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first. A removed check stays in its group, struck through, with **Add back** and **Forget** (the last 30 removed are kept).
+**Add check** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first. A removed check stays in its group, struck through, with **Add back** and **Forget** (the last 30 removed are kept).
 
 ## Findings
 
@@ -56,7 +56,7 @@ Things that appeared since the last check:
 | Graphics driver stopped responding and recovered | the driver Windows had to reset, the brief black screen some games cause |
 | App crashed | per app, with how many times since the last check and the part of it that failed |
 | Disk health changed | Windows now reports a different health for a disk, such as Healthy to Warning |
-| PC woke itself / PC woke from sleep | the PC woke from sleep without you: a wake timer (with the task or app that set it, and **Turn off wake timers…**, which needs admin), a network adapter or other device (with **Open Device Manager**, where the device's *Allow this device to wake the computer* is), or no recorded cause. Wakes through the power button, lid, keyboard, mouse or USB aren't listed, as that's usually you |
+| PC woke itself / PC woke from sleep | the PC woke from sleep without you: a wake timer (with the task or app that set it, and **Turn off wake timers**, which needs admin), a network adapter or other device (with **Open Device Manager**, where the device's *Allow this device to wake the computer* is), or no recorded cause. Wakes through the power button, lid, keyboard, mouse or USB aren't listed, as that's usually you |
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 
@@ -64,13 +64,15 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 ## Apps
 
-**Startup apps** lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off…** and **Turn on…** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
+Like System, each section is one line with its status and main button; click it to open the list. In the lists, a row's buttons show when you hover over it.
 
-**Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
+**Startup apps** shows how many start with Windows and how many are off. It lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off** and **Turn on** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. An app argus watches is marked *watched*. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
 
-A removed app stays in the list, marked *removed, watched*, with **Open in Store** (a Store search for it, to reinstall) and **Stop watching**, which takes it off the `[watch]` list and the check so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. An app you stopped watching stays as *removed, not watched*, with **Watch again**. Removed apps that aren't on argus's list, like ones in your own `checks.toml`, are under **Other removed apps argus watches → Show**, with the same buttons.
+**Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove N** on the section's line. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
 
-**App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included; it stays in the list marked *skipped*, with **Unskip**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
+Removed apps are folded under **show N removed**. Each is marked *removed, watched*, with **Open in Store** (a Store search for it, to reinstall) and **Stop watching**, which takes it off the `[watch]` list and the check so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. An app you stopped watching stays as *removed, not watched*, with **Watch again**. Removed apps that aren't on argus's list, like ones in your own `checks.toml`, are in the same list with the same buttons.
+
+**App updates:** **Check** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). The line says how many updates there are. Each app shows its version and the new one, with **Update**; **Update all** does them one after another. **Skip** leaves an app out, Update all included; it stays in the list marked *skipped*, with **Unskip**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
 
 ## System
 
@@ -78,7 +80,7 @@ Each section is one line: its name, a short status and its main button. Click th
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan** is on the line; **Full scan** and **Update definitions** are in the details. All three run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with **Open** for Windows Update settings.
-- **System Restore:** **Show…** lists restore points, newest first, with date and description, and **Create one now…** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
+- **System Restore:** **Show** lists restore points, newest first, with date and description, and **Create one now** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
 - **Hardware:** how many hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
@@ -89,18 +91,18 @@ The line shows how many folders and their total size, with **Scan again**. The d
 
 - **Open** shows it in Explorer.
 - **Ignore** hides it from future scans. **Ignored → Show** lists them, each with **Unignore**.
-- **Delete…** moves it to the Recycle Bin after a confirm. Folders outside your user folder need admin.
+- **Delete** moves it to the Recycle Bin after a confirm. Folders outside your user folder need admin.
 
 **Recently deleted** lists folders argus moved to the Recycle Bin, each with **Restore**, which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
 
-**Temporary files** shows the size of your temp folder on the line, with **Clean…** for it. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean…**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
+**Temporary files** shows the size of your temp folder on the line, with **Clean** for it. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
 
 ## Tweaks
 
 Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
 
-- **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
-- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
+- **Apply** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
+- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
 - **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
 
 Keys are only created when missing; existing keys and their other values are left alone.
@@ -115,4 +117,4 @@ Keys are only created when missing; existing keys and their other values are lef
 
 **Appearance → Theme** switches the window's colours: **Ink** (the default, near-black with red), **Ember** (warm greys with amber), **Harbor** (cool blue-greys) or **Paper** (light). Then check timing, gaming, graphics per app, Keep awake, notifications, the Copilot key, startup, updates, and credits and licences. See [Gaming, graphics, Keep awake and the Copilot key](gaming-and-keyboard.md) for the details of those settings.
 
-**Your setup → Export…** saves your checks, which ones are muted and your settings (graphics per app included) to one `.json` file. **Import…** loads such a file, on another PC or after reinstalling Windows. It shows what's in the file and asks before replacing anything, and it backs up the current `checks.toml` first. What argus has learned about the PC itself, like findings and the known apps and drivers, isn't in the file. App paths in Graphics per app only work where the app is installed in the same place.
+**Your setup → Export** saves your checks, which ones are muted and your settings (graphics per app included) to one `.json` file. **Import** loads such a file, on another PC or after reinstalling Windows. It shows what's in the file and asks before replacing anything, and it backs up the current `checks.toml` first. What argus has learned about the PC itself, like findings and the known apps and drivers, isn't in the file. App paths in Graphics per app only work where the app is installed in the same place.
