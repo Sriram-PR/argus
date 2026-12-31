@@ -23,6 +23,7 @@ mod state;
 mod tray;
 mod ui;
 mod update;
+mod winget;
 
 fn main() {
     update::clean_old();

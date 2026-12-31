@@ -12,6 +12,7 @@ Windows switches things back without telling you: a startup entry here, a reinst
 - **Reports what's new:** new startup apps, Store apps, drivers, services and scheduled tasks (with who signed them), and hardware errors Windows logs.
 - **Reports what changed after each Windows update:** everything above that turned up between the install and the next restart, in one list.
 - **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, gaming settings, drivers.
+- **Updates apps through winget** when you press Update.
 - **Finds leftovers:** folders left behind by apps you removed, with delete to the Recycle Bin and restore.
 - **Removes preinstalled apps:** Copilot, News, Clipchamp, Teams and the like in one go, then watches that they stay removed.
 - **Extras:** Keep awake, game warnings for battery or VPN, and the Copilot key as Right Ctrl.

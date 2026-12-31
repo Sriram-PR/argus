@@ -61,6 +61,7 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with a link to Windows Update settings.
+- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. Updates run as you through winget, and an installer that needs admin asks Windows for it.
 - **Hardware:** hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.

@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{apps, awake, checks, fix, leftovers, maint, optimize, startup, tray, update};
+use crate::{apps, awake, checks, fix, leftovers, maint, optimize, startup, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -147,6 +147,9 @@ pub struct App {
     remove_pick: std::collections::BTreeSet<&'static str>,
     /// Package names being removed, so the ones that went can be added to the watch list.
     removing: Vec<String>,
+    /// Apps winget can update; only listed when you ask, since it goes online.
+    app_updates: Option<Result<Vec<winget::Upgrade>, String>>,
+    app_updates_job: Job<Vec<winget::Upgrade>>,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -203,6 +206,8 @@ impl App {
             store_apps_job: None,
             remove_pick: Default::default(),
             removing: vec![],
+            app_updates: None,
+            app_updates_job: None,
             show_credits: false,
             update: None,
             update_job: None,
@@ -341,6 +346,15 @@ impl App {
                 }
                 After::RefreshMaint => {
                     let ok = r.is_ok();
+                    if id.starts_with("winget-") {
+                        self.message = Some(match &r {
+                            Ok(_) => format!("{name}: done."),
+                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                        });
+                        if self.app_updates_job.is_none() {
+                            self.app_updates_job = Some(spawn_job(ctx, winget::list));
+                        }
+                    }
                     if id == "remove-apps" {
                         self.message = Some(match &r {
                             Ok(_) => format!("{name}: done."),
@@ -401,6 +415,12 @@ impl App {
                     }
                 }
                 self.store_apps = Some(r);
+            }
+        }
+        if let Some(rx) = &self.app_updates_job {
+            if let Ok(r) = rx.try_recv() {
+                self.app_updates = Some(r);
+                self.app_updates_job = None;
             }
         }
         if let Some(rx) = &self.drivers_job {
@@ -847,6 +867,68 @@ impl App {
             kv(ui, "Updates", &paused.0, paused.1);
             kv(ui, "Installing", &maint::install_mode(), false);
         });
+
+        separator(ui);
+        let mut want_update: Option<Pending> = None;
+        let busy = self.actions.iter().any(|a| a.id.starts_with("winget-"));
+        ui.horizontal(|ui| {
+            group_heading(ui, "App updates");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.app_updates_job.is_some() {
+                    ui.label(RichText::new("checking…").color(DIM));
+                } else if busy {
+                    ui.label(RichText::new("updating…").color(DIM));
+                } else {
+                    if let Some(Ok(list)) = &self.app_updates {
+                        if list.len() > 1 && text_button(ui, &format!("Update all {}…", list.len())).clicked() {
+                            let ids: Vec<String> = list.iter().map(|u| u.id.clone()).collect();
+                            want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
+                        }
+                        ui.add_space(12.0);
+                    }
+                    if text_button(ui, if self.app_updates.is_some() { "Check again" } else { "Check for app updates" }).clicked() {
+                        self.app_updates_job = Some(spawn_job(&ctx, winget::list));
+                    }
+                }
+            });
+        });
+        match &self.app_updates {
+            None => {
+                ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(DIM).size(12.5));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(SIGNAL));
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                ui.label(RichText::new("Everything winget knows about is up to date.").color(DIM));
+            }
+            Some(Ok(list)) => {
+                let w = ui.available_width();
+                let (ver_w, src_w, act_w) = (260.0, 70.0, 80.0);
+                let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
+                for u in list {
+                    ui.horizontal(|ui| {
+                        fixed(ui, name_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&u.name).color(FG)).truncate()).on_hover_text(&u.id);
+                        });
+                        fixed(ui, ver_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
+                        });
+                        fixed(ui, src_w, |ui| {
+                            ui.label(RichText::new(&u.source).color(DIM).size(12.5));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !busy && text_button(ui, "Update…").clicked() {
+                                want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        if want_update.is_some() {
+            self.pending = want_update;
+        }
         if let Some(Ok(n)) = &self.hardware {
             separator(ui);
             group_heading(ui, "Hardware");
@@ -2692,5 +2774,19 @@ fn focus_existing() {
             ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
         }
+    }
+}
+
+fn winget_pending(id: &str, name: &str, ids: &[String]) -> Pending {
+    Pending {
+        id: id.into(),
+        name: name.into(),
+        kind: "MAINT",
+        plan: fix::Plan {
+            summary: "Runs winget to download and install the update. An installer that needs admin asks Windows for it; close the app first if it's open.".into(),
+            action: fix::Action::Script { script: winget::upgrade_script(ids), admin: false },
+        },
+        wait_minutes: 30,
+        after: After::RefreshMaint,
     }
 }
