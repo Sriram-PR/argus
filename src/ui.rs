@@ -1389,10 +1389,10 @@ impl App {
                         }
                     });
                 });
-                let windows = t.windows.map(mb).unwrap_or_else(|| "size needs admin".into());
-                let updates = t.updates.map(mb).unwrap_or_else(|| "size needs admin".into());
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Windows temp folder  ·  {windows}     Windows Update downloads  ·  {updates}")).color(FG));
+                    ui.label(RichText::new("Windows' own temporary files").color(FG));
+                    ui.label(RichText::new("needs admin").color(DIM).size(12.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !busy && text_button(ui, "Clean…").clicked() {
                             let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
@@ -1401,6 +1401,10 @@ impl App {
                         }
                     });
                 });
+                let windows = t.windows.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
+                let updates = t.updates.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
+                ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(DIM));
+                ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(DIM));
             }
         }
 
