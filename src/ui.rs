@@ -3200,13 +3200,7 @@ impl App {
                 } else if drag.drag_started() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
-                let center = rect.center().y;
-                painter.rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, center), Vec2::splat(8.0)),
-                    CornerRadius::same(1),
-                    signal(),
-                );
-                painter.text(egui::pos2(rect.left() + 26.0, center), egui::Align2::LEFT_CENTER, TITLE, semibold(12.0), fg());
+                // The name and mark are in the sidebar right below, so the bar only holds the window buttons.
                 for index in 0..3 {
                     let left = rect.right() - (3 - index) as f32 * CONTROL_WIDTH;
                     let button = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(CONTROL_WIDTH, HEIGHT));
