@@ -312,7 +312,7 @@ impl App {
             app_updates_job: None,
             show_watched_apps: false,
             undo: None,
-            size: [1200.0, 820.0],
+            size: default_window_size(),
             maximized: false,
             open_sections: Default::default(),
             show_all_leftovers: false,
@@ -3446,7 +3446,8 @@ pub fn run(tab: Option<&str>) {
         return;
     };
     let st = state::load();
-    let size = st.window_size.filter(|s| s[0] >= 760.0 && s[1] >= 480.0).unwrap_or([1200.0, 820.0]);
+    // A saved size equal to the old fixed default means it was never resized, so it gets the new one.
+    let size = st.window_size.filter(|s| s[0] >= 760.0 && s[1] >= 480.0 && *s != [1200.0, 820.0]).unwrap_or_else(default_window_size);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
@@ -3708,4 +3709,21 @@ fn section_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
     });
     ui.add_space(14.0);
+}
+
+/// Most of the screen's usable area, in egui points; never below 1200x820 unless the screen is smaller.
+fn default_window_size() -> [f32; 2] {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA writes one RECT into the pointer given.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0) } != 0;
+    // SAFETY: no arguments; returns the system DPI.
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    if !ok || scale <= 0.0 {
+        return [1200.0, 820.0];
+    }
+    let (w, h) = ((r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale);
+    [(w * 0.85).max(1200.0).min(w), (h * 0.9).max(820.0).min(h)]
 }

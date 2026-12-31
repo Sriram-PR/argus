@@ -28,7 +28,7 @@ Turn them off in **Settings → Notifications**.
 
 ## Home
 
-The window opens here, with the sections in a sidebar on the left. It opens at the size it had when you last closed it. **(?)** at the top right of every section opens that part of this guide on GitHub, for the version you're running, and an **(i)** beside a heading explains it when you hover over it. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
+The window opens here, with the sections in a sidebar on the left. The first time, it fills most of the screen; after that it opens at the size it had when you last closed it. **(?)** at the top right of every section opens that part of this guide on GitHub, for the version you're running, and an **(i)** beside a heading explains it when you hover over it. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
 
 ## Checks
 
@@ -74,16 +74,18 @@ A removed app stays in the list, marked *removed, watched*, with **Open in Store
 
 ## System
 
-- **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.
-- **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with a link to Windows Update settings.
-- **System Restore:** **Show restore points…** lists them, newest first, with date and description, and **Create one now…** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
-- **Hardware:** hardware errors Windows logged in the last 30 days.
+Each section is one line: its name, a short status and its main button. Click the line to open the details; they stay open until you close the window.
+
+- **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan** is on the line; **Full scan** and **Update definitions** are in the details. All three run as you, with no admin prompt.
+- **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with **Open** for Windows Update settings.
+- **System Restore:** **Show…** lists restore points, newest first, with date and description, and **Create one now…** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
+- **Hardware:** how many hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
 
 **Leftover folders:** Opening System scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.
 
-Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. For each folder:
+The line shows how many folders and their total size, with **Scan again**. The details list the five largest, each with its name and where it is; **show all** lists the rest. Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. Hover a folder for its buttons:
 
 - **Open** shows it in Explorer.
 - **Ignore** hides it from future scans. **Ignored → Show** lists them, each with **Unignore**.
@@ -91,7 +93,7 @@ Check each folder before deleting it: some belong to apps that are still install
 
 **Recently deleted** lists folders argus moved to the Recycle Bin, each with **Restore**, which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
 
-**Temporary files** shows the size of your temp folder, Windows' temp folder (its size needs admin to read) and Windows Update's downloads. **Clean…** deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
+**Temporary files** shows the size of your temp folder on the line, with **Clean…** for it. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean…**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
 
 ## Tweaks
 
