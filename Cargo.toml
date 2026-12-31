@@ -5,7 +5,10 @@ version = "0.0.0"
 edition = "2021"
 repository = "https://github.com/Sriram-PR/argus"
 license = "Apache-2.0"
-description = "Watches Windows settings and reports when they change back, with a tray icon, dashboard and confirm-first fixes"
+description = "Windows tray app that tells you when Windows undoes your settings or brings back removed apps, flags crashes and new startup items, applies tweaks with exact undo and sets each app's GPU; read-only unless you confirm"
+readme = "README.md"
+keywords = ["windows", "tray", "settings", "privacy", "gpu"]
+categories = ["gui"]
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow"] }
