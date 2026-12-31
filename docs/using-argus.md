@@ -50,6 +50,7 @@ Things that appeared since the last check:
 | Unexpected shutdown | Windows restarted without shutting down cleanly, such as after a freeze or power loss; left out when a blue screen explains it |
 | Graphics driver stopped responding and recovered | the driver Windows had to reset, the brief black screen some games cause |
 | App crashed | per app, with how many times since the last check and the part of it that failed |
+| Disk health changed | Windows now reports a different health for a disk, such as Healthy to Warning |
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 

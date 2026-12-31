@@ -86,6 +86,15 @@ pub fn hardware_errors() -> Result<usize, String> {
     )
 }
 
+/// A physical disk and the health Windows reports for it, readable without admin.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct Disk {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Health", default)]
+    pub health: String,
+}
+
 /// From the device class keys: no admin needed, and far quicker than WMI. Unplugged devices keep their entry.
 pub fn drivers() -> Vec<Driver> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};

@@ -214,6 +214,7 @@ pub struct Snapshot {
     pub events: Option<Vec<Event>>,
     pub whea: Option<Vec<Event>>,
     pub crashes: Option<Vec<Crash>>,
+    pub disks: Option<Vec<crate::maint::Disk>>,
 }
 
 /// A blue screen, unexpected shutdown, graphics driver reset or app crash from the event logs.
@@ -254,6 +255,13 @@ fn stop_code_name(code: u32) -> Option<&'static str> {
 }
 
 fn local_time(t: &str) -> String { DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default() }
+
+/// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
+pub fn disk_findings(before: &std::collections::BTreeMap<String, String>, now: &[crate::maint::Disk]) -> Vec<String> {
+    now.iter()
+        .filter_map(|d| before.get(&d.name).filter(|was| **was != d.health).map(|was| format!("Disk health changed: {} is now {} (was {was})", d.name, d.health)))
+        .collect()
+}
 
 /// One finding per blue screen, unexpected shutdown and driver reset; app crashes grouped per app.
 pub fn crash_findings(events: &[Crash]) -> Vec<String> {
@@ -364,6 +372,7 @@ try {
   $whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.whea = @($whea | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = (($_.Message -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join "`n") } })
 } catch { }
+try { $r.disks = @(Get-PhysicalDisk | ForEach-Object { @{ Name = $_.FriendlyName; Health = "$($_.HealthStatus)" } }) } catch { }
 try {
   $sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41,1001,4101; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Microsoft-Windows-Kernel-Power','Microsoft-Windows-WER-SystemErrorReporting','Display' })
   $app = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since } -ErrorAction SilentlyContinue)
@@ -641,6 +650,10 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
     }
+    let disks_now = snap.as_ref().ok().and_then(|s| s.disks.clone());
+    if let Some(disks) = &disks_now {
+        findings.extend(disk_findings(&prev.disk_health, disks));
+    }
     if let Some(crashes) = snap.as_ref().ok().and_then(|s| s.crashes.as_ref()) {
         findings.extend(crash_findings(crashes));
     }
@@ -739,6 +752,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         } else if st.last_event_check.is_none() {
             st.last_event_check = Some(since);
         }
+        if let Some(disks) = &disks_now {
+            st.disk_health = disks.iter().map(|d| (d.name.clone(), d.health.clone())).collect();
+        }
         st.last_run = Some(started);
         st.runs_since_heartbeat += 1;
 
@@ -794,7 +810,14 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{crash_findings, whea_line, Crash};
+    use super::{crash_findings, disk_findings, whea_line, Crash};
+
+    #[test]
+    fn disk_health_changes_are_reported() {
+        let d = |n: &str, h: &str| crate::maint::Disk { name: n.into(), health: h.into() };
+        let before = std::collections::BTreeMap::from([("A".to_string(), "Healthy".to_string()), ("B".to_string(), "Healthy".to_string())]);
+        assert_eq!(disk_findings(&before, &[d("A", "Healthy"), d("B", "Warning"), d("New", "Healthy")]), ["Disk health changed: B is now Warning (was Healthy)"]);
+    }
 
     #[test]
     fn crashes_read_plainly() {
