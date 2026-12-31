@@ -1,6 +1,6 @@
 use crate::config::{Check, Config, Expected, Kind};
 use crate::state::{self, CheckResult, Finding, Status, UpdateReport};
-use chrono::{DateTime, Local};
+use crate::time::{Dur, Time};
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -255,7 +255,7 @@ fn stop_code_name(code: u32) -> Option<&'static str> {
     })
 }
 
-fn local_time(t: &str) -> String { DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default() }
+fn local_time(t: &str) -> String { Time::parse(t).map(|t| t.format("%d %b %H:%M")).unwrap_or_default() }
 
 /// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
 /// Defender's signature updates arrive several times a day and Store app updates are listed by product id;
@@ -266,7 +266,7 @@ fn worth_reporting(title: &str) -> bool {
 }
 
 /// Adds installed updates to the open report when they came within 3 hours of it, else starts a new one.
-pub fn file_updates(reports: &mut Vec<UpdateReport>, updates: &[(DateTime<Local>, String)]) {
+pub fn file_updates(reports: &mut Vec<UpdateReport>, updates: &[(Time, String)]) {
     for (time, title) in updates {
         match reports.last_mut() {
             Some(r) if !r.done && (*time - r.installed).num_minutes().abs() <= 180 => {
@@ -283,7 +283,7 @@ pub fn file_updates(reports: &mut Vec<UpdateReport>, updates: &[(DateTime<Local>
 
 /// Adds this run's changes to open reports and closes those that have seen a restart since the install,
 /// or that needed none, or are 3 days old. Returns the ones closed now.
-pub fn close_reports(reports: &mut [UpdateReport], changes: &[String], booted: DateTime<Local>, restart_pending: bool, now: DateTime<Local>) -> Vec<UpdateReport> {
+pub fn close_reports(reports: &mut [UpdateReport], changes: &[String], booted: Time, restart_pending: bool, now: Time) -> Vec<UpdateReport> {
     let mut closed = vec![];
     for r in reports.iter_mut().filter(|r| !r.done) {
         for c in changes {
@@ -308,9 +308,9 @@ pub fn report_title(r: &UpdateReport) -> String {
     }
 }
 
-fn booted_at(now: DateTime<Local>) -> DateTime<Local> {
+fn booted_at(now: Time) -> Time {
     let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
-    now - chrono::Duration::milliseconds(ms as i64)
+    now - Dur::milliseconds(ms as i64)
 }
 
 fn restart_pending() -> bool {
@@ -496,7 +496,7 @@ pub fn powershell() -> std::process::Command {
     c
 }
 
-pub fn snapshot(since: DateTime<Local>) -> Result<Snapshot, String> {
+pub fn snapshot(since: Time) -> Result<Snapshot, String> {
     let script = SNAPSHOT_PS.replace("__SINCE__", &since.format("%Y-%m-%dT%H:%M:%S").to_string());
     let out = crate::checks::powershell()
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(&script)])
@@ -694,7 +694,7 @@ pub struct Outcome {
 
 pub fn run(cfg: &Config) -> Result<Outcome, String> {
     let _run_lock = state::Lock::acquire("Local\\argus-run");
-    let started = Local::now();
+    let started = Time::now();
     let prev = state::load();
     let since = prev.last_event_check.unwrap_or(started);
     let snap = snapshot(since);
@@ -770,7 +770,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
                 }
                 let what = if op.starts_with("Stage") { "downloaded" } else if op.starts_with("Provision") { "added to the default apps" } else if op.contains("Register") { "installed" } else { op.as_str() };
                 if seen.insert(format!("{name}|{what}")) {
-                    let when = DateTime::parse_from_rfc3339(&ev.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+                    let when = Time::parse(&ev.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
                     findings.push(format!("Removed app {what} by Windows/Store: {name} ({when})"));
                 }
             }
@@ -788,14 +788,14 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     }
     if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
         for e in whea {
-            let when = DateTime::parse_from_rfc3339(&e.time).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+            let when = Time::parse(&e.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
             findings.push(format!("{} ({when})", whea_line(&e.msg)));
         }
     }
-    let updates_now: Vec<(DateTime<Local>, String)> = snap.as_ref().ok().and_then(|s| s.updates.as_ref()).map(|u| {
-        let mut v: Vec<(DateTime<Local>, String)> = u.iter()
+    let updates_now: Vec<(Time, String)> = snap.as_ref().ok().and_then(|s| s.updates.as_ref()).map(|u| {
+        let mut v: Vec<(Time, String)> = u.iter()
             .filter(|e| worth_reporting(&e.msg))
-            .filter_map(|e| DateTime::parse_from_rfc3339(&e.time).ok().map(|t| (t.with_timezone(&Local), e.msg.trim().to_string())))
+            .filter_map(|e| Time::parse(&e.time).map(|t| (t, e.msg.trim().to_string())))
             .collect();
         v.sort();
         v
@@ -883,7 +883,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             state::log("INFO", "argus: list of startup apps and Store apps created (first run)");
         }
 
-        let today = started.date_naive();
+        let today = started.date();
         if st.last_daily_log != Some(today) {
             st.last_daily_log = Some(today);
             let (ch, cc, nf) = st.counts();
@@ -928,27 +928,27 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 #[cfg(test)]
 mod tests {
     use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, whea_line, worth_reporting, Crash};
-    use chrono::{Duration, Local, TimeZone};
+    use crate::time::{Dur, Time};
 
     #[test]
     fn update_reports() {
         assert!(!worth_reporting("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.469.49.0)"));
         assert!(!worth_reporting("9MV0B5HZVK9Z-Microsoft.GamingApp"));
         assert!(worth_reporting("2026-11 Security Update (KB5132061) (26200.9974)"));
-        let t = Local.with_ymd_and_hms(2026, 12, 2, 4, 0, 0).unwrap();
+        let t = Time::local(2026, 12, 2, 4, 0, 0);
         let mut reports = vec![];
-        file_updates(&mut reports, &[(t, "A".into()), (t + Duration::minutes(30), "B".into()), (t + Duration::minutes(30), "B".into())]);
+        file_updates(&mut reports, &[(t, "A".into()), (t + Dur::minutes(30), "B".into()), (t + Dur::minutes(30), "B".into())]);
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].titles, vec!["A", "B"]);
         // Restart still pending and not booted since: stays open and keeps collecting.
-        let closed = close_reports(&mut reports, &["x".into()], t - Duration::hours(5), true, t + Duration::hours(2));
+        let closed = close_reports(&mut reports, &["x".into()], t - Dur::hours(5), true, t + Dur::hours(2));
         assert!(closed.is_empty() && reports[0].found == vec!["x"]);
         // First run after the restart closes it with what it found.
-        let closed = close_reports(&mut reports, &["x".into(), "y".into()], t + Duration::hours(3), false, t + Duration::hours(3));
+        let closed = close_reports(&mut reports, &["x".into(), "y".into()], t + Dur::hours(3), false, t + Dur::hours(3));
         assert_eq!(closed[0].found, vec!["x", "y"]);
         assert!(reports[0].done);
         // A later update starts a new report.
-        file_updates(&mut reports, &[(t + Duration::hours(4), "C".into())]);
+        file_updates(&mut reports, &[(t + Dur::hours(4), "C".into())]);
         assert_eq!(reports.len(), 2);
     }
 

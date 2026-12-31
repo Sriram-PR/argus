@@ -21,6 +21,7 @@ mod optimize;
 mod setup;
 mod startup;
 mod state;
+mod time;
 mod tray;
 mod ui;
 mod update;

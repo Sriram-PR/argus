@@ -1,3 +1,4 @@
+use crate::time::Time;
 use crate::checks::{run_key, startup_folder};
 use crate::config::{self, Check, Expected, Kind};
 use crate::state::{self, CheckResult};
@@ -159,7 +160,7 @@ fn wrapper(kind: &str, name: &str, script: &str, stream: &str, out: &str) -> Str
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!(
         "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Add-Content -LiteralPath $stream -Value $t -Encoding utf8 }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
-        now = chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        now = Time::now().format("%Y-%m-%d %H:%M"),
         stream = q(stream),
         out = q(out),
     )
@@ -206,7 +207,7 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32, mut
         Action::Script { script, admin } => {
             let dir = config::fixes_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let stamp = Time::now().format("%Y%m%d-%H%M%S");
             let file_id = file_id(id);
             let ps1 = dir.join(format!("{file_id}-{stamp}.ps1"));
             let out = dir.join(format!("{file_id}-{stamp}.log"));
@@ -282,7 +283,7 @@ mod tests {
     }
 
     fn result() -> CheckResult {
-        CheckResult { id: "t".into(), status: Status::Changed, detail: String::new(), items: vec![], since: chrono::Local::now() }
+        CheckResult { id: "t".into(), status: Status::Changed, detail: String::new(), items: vec![], since: Time::now() }
     }
 
     fn script(c: &Check) -> (String, bool) {

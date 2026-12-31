@@ -1,5 +1,5 @@
 use crate::state::Settings;
-use chrono::{DateTime, Local};
+use crate::time::Time;
 use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -9,7 +9,7 @@ pub enum Want {
     SystemAndDisplay,
 }
 
-pub fn wanted(s: &Settings, now: DateTime<Local>) -> Want {
+pub fn wanted(s: &Settings, now: Time) -> Want {
     let on = s.awake && s.awake_until.is_none_or(|u| u > now);
     match (on, s.awake_screen) {
         (false, _) => Want::Off,
@@ -28,7 +28,7 @@ pub fn apply(w: Want) {
     unsafe { SetThreadExecutionState(flags) };
 }
 
-pub fn describe(s: &Settings, now: DateTime<Local>) -> String {
+pub fn describe(s: &Settings, now: Time) -> String {
     match wanted(s, now) {
         Want::Off => "off".into(),
         w => {

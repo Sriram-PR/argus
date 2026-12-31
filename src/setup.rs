@@ -1,3 +1,4 @@
+use crate::time::Time;
 use crate::{config, state};
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ pub fn current() -> Result<Setup, String> {
     let st = state::load();
     let mut settings = st.settings.clone();
     settings.awake_until = None;
-    Ok(Setup { argus_setup: 1, exported: chrono::Local::now().format("%d %b %Y").to_string(), checks, muted: st.muted.clone(), settings })
+    Ok(Setup { argus_setup: 1, exported: Time::now().format("%d %b %Y").to_string(), checks, muted: st.muted.clone(), settings })
 }
 
 pub fn read(text: &str) -> Result<Setup, String> {

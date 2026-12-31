@@ -1,5 +1,5 @@
 use crate::config;
-use chrono::{DateTime, Local, NaiveDate};
+use crate::time::Time;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
@@ -17,12 +17,12 @@ pub struct CheckResult {
     pub detail: String,
     #[serde(default)]
     pub items: Vec<String>,
-    pub since: DateTime<Local>,
+    pub since: Time,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Finding {
-    pub time: DateTime<Local>,
+    pub time: Time,
     pub text: String,
     #[serde(default)]
     pub dismissed: bool,
@@ -31,7 +31,7 @@ pub struct Finding {
 /// A check taken out of checks.toml from the Checks tab, kept so it can be added back.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RemovedCheck {
-    pub time: DateTime<Local>,
+    pub time: Time,
     pub name: String,
     pub toml: String,
 }
@@ -39,7 +39,7 @@ pub struct RemovedCheck {
 /// Windows updates installed close together, and what argus found after them until the next restart.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UpdateReport {
-    pub installed: DateTime<Local>,
+    pub installed: Time,
     pub titles: Vec<String>,
     #[serde(default)]
     pub found: Vec<String>,
@@ -57,7 +57,7 @@ pub struct Settings {
     pub notifications: bool,
     pub defer_while_gaming: bool,
     pub awake: bool,
-    pub awake_until: Option<DateTime<Local>>,
+    pub awake_until: Option<Time>,
     pub awake_minutes: u32,
     pub awake_screen: bool,
     pub remap_copilot: bool,
@@ -109,15 +109,15 @@ pub struct AppState {
     pub known_tasks: Vec<String>,
     pub ignored_leftovers: Vec<String>,
     pub deleted_leftovers: Vec<String>,
-    pub last_event_check: Option<DateTime<Local>>,
-    pub last_run: Option<DateTime<Local>>,
-    pub next_run: Option<DateTime<Local>>,
-    pub last_heartbeat: Option<DateTime<Local>>,
-    pub last_reminder: Option<DateTime<Local>>,
-    pub pause_warned: Option<DateTime<Local>>,
-    pub update_checked: Option<DateTime<Local>>,
+    pub last_event_check: Option<Time>,
+    pub last_run: Option<Time>,
+    pub next_run: Option<Time>,
+    pub last_heartbeat: Option<Time>,
+    pub last_reminder: Option<Time>,
+    pub pause_warned: Option<Time>,
+    pub update_checked: Option<Time>,
     pub update_notified: Option<String>,
-    pub last_daily_log: Option<NaiveDate>,
+    pub last_daily_log: Option<crate::time::Date>,
     pub runs_since_heartbeat: u32,
     /// False only on a new install until the welcome is finished; a state file from before it existed counts as done.
     #[serde(default = "yes")]
@@ -159,7 +159,7 @@ pub fn load() -> AppState {
             Ok(s) => return s,
             Err(e) => {
                 // Moved aside so the next save can't overwrite it.
-                let bad = path.with_file_name(format!("app-state.bad-{}.json", Local::now().format("%Y%m%d-%H%M%S")));
+                let bad = path.with_file_name(format!("app-state.bad-{}.json", Time::now().format("%Y%m%d-%H%M%S")));
                 if std::fs::rename(&path, &bad).is_ok() {
                     log("ERROR", format!("app-state.json was unreadable ({e}), moved to {} and started fresh", bad.display()));
                 }
@@ -272,7 +272,7 @@ pub fn log_lines(kind: &str, lines: &[String]) {
     if lines.is_empty() {
         return;
     }
-    let stamp = Local::now().format("%Y-%m-%d %H:%M");
+    let stamp = Time::now().format("%Y-%m-%d %H:%M");
     let path = config::log_file();
     let _g = Lock::acquire("Local\\argus-log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {

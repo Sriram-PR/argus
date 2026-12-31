@@ -1,5 +1,5 @@
 use crate::{awake, checks, config, keys, notify, state};
-use chrono::{DateTime, Local};
+use crate::time::{Dur, Time};
 use std::sync::mpsc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -175,8 +175,8 @@ pub fn run() {
     }
     let (tx, rx) = mpsc::channel::<Result<checks::Outcome, String>>();
     let mut running = false;
-    let first_delay = chrono::Duration::seconds(st.settings.first_check_delay_seconds as i64);
-    let soonest = Local::now() + first_delay;
+    let first_delay = Dur::seconds(st.settings.first_check_delay_seconds as i64);
+    let soonest = Time::now() + first_delay;
     let mut next_run = first_run(st.last_run, st.settings.interval_minutes, soonest);
     let _ = state::update(|s| s.next_run = Some(next_run));
     let mut seen_mtime = state::modified_time();
@@ -219,7 +219,7 @@ pub fn run() {
             } else if let Some(change) = aw.change_for(ev.id()) {
                 let _ = state::update(|s| change(&mut s.settings));
                 st = state::load();
-                state::log("INFO", format!("Keep awake: {}", awake::describe(&st.settings, Local::now())));
+                state::log("INFO", format!("Keep awake: {}", awake::describe(&st.settings, Time::now())));
                 sync_extras(&st, &aw, &copilot, &mut applied);
             }
         }
@@ -261,7 +261,7 @@ pub fn run() {
             gpu_power = None;
         }
 
-        let now = Local::now();
+        let now = Time::now();
         if st.update_checked.is_none_or(|t| (now - t).num_hours() >= 24) && !user_busy() {
             let _ = state::update(|s| s.update_checked = Some(now));
             st = state::load();
@@ -290,7 +290,7 @@ pub fn run() {
         }
         if !running && now >= next_run {
             if st.settings.defer_while_gaming && user_busy() {
-                next_run = now + chrono::Duration::minutes(10);
+                next_run = now + Dur::minutes(10);
                 let _ = state::update(|s| s.next_run = Some(next_run));
             } else {
                 running = true;
@@ -314,7 +314,7 @@ pub fn run() {
                     }
                 }
             }
-            next_run = Local::now() + chrono::Duration::minutes(st.settings.interval_minutes.max(5) as i64);
+            next_run = Time::now() + Dur::minutes(st.settings.interval_minutes.max(5) as i64);
             let _ = state::update(|s| s.next_run = Some(next_run));
             seen_mtime = None;
         }
@@ -338,7 +338,7 @@ pub fn run() {
                 if schedule != seen_schedule {
                     seen_schedule = schedule;
                     if let (false, Some(last)) = (running, st.last_run) {
-                        next_run = last + chrono::Duration::minutes(st.settings.interval_minutes.max(5) as i64);
+                        next_run = last + Dur::minutes(st.settings.interval_minutes.max(5) as i64);
                         let _ = state::update(|s| s.next_run = Some(next_run));
                     }
                 }
@@ -398,7 +398,7 @@ impl AwakeMenu {
         let mins = *mins;
         Some(Box::new(move |s| {
             s.awake = true;
-            s.awake_until = Some(Local::now() + chrono::Duration::minutes(mins as i64));
+            s.awake_until = Some(Time::now() + Dur::minutes(mins as i64));
             s.awake_minutes = mins;
         }))
     }
@@ -406,7 +406,7 @@ impl AwakeMenu {
 
 fn sync_extras(st: &state::AppState, aw: &AwakeMenu, copilot: &CheckMenuItem, applied: &mut awake::Want) {
     let s = &st.settings;
-    let want = awake::wanted(s, Local::now());
+    let want = awake::wanted(s, Time::now());
     if want != *applied {
         awake::apply(want);
         *applied = want;
@@ -450,20 +450,20 @@ pub fn wait_for_messages(ms: u32) {
 }
 
 /// One interval after the last check, so restarting doesn't check early, but never before `soonest`.
-fn first_run(last_run: Option<DateTime<Local>>, interval_minutes: u32, soonest: DateTime<Local>) -> DateTime<Local> {
-    let interval = chrono::Duration::minutes(interval_minutes.max(5) as i64);
+fn first_run(last_run: Option<Time>, interval_minutes: u32, soonest: Time) -> Time {
+    let interval = Dur::minutes(interval_minutes.max(5) as i64);
     last_run.map(|l| l + interval).filter(|n| *n > soonest).unwrap_or(soonest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
+    use crate::time::{Dur, Time};
 
     #[test]
     fn first_run_follows_the_last_check() {
-        let at = |m| Local.with_ymd_and_hms(2027, 1, 1, 12, m, 0).unwrap();
-        assert_eq!(first_run(Some(at(0)), 60, at(20)), at(0) + Duration::hours(1));
+        let at = |m| Time::local(2027, 1, 1, 12, m, 0);
+        assert_eq!(first_run(Some(at(0)), 60, at(20)), at(0) + Dur::hours(1));
         assert_eq!(first_run(Some(at(0)), 15, at(20)), at(20));
         assert_eq!(first_run(None, 60, at(20)), at(20));
         assert_eq!(first_run(Some(at(0)), 1, at(2)), at(5));

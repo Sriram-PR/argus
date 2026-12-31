@@ -1,14 +1,14 @@
 use crate::checks::{encoded_command, reg_read, RegVal};
-use chrono::{DateTime, Local};
+use crate::time::{Dur, Time};
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct Defender {
     pub rtp: bool,
     pub sig_version: String,
-    pub sig_updated: Option<DateTime<Local>>,
-    pub quick: Option<DateTime<Local>>,
-    pub full: Option<DateTime<Local>>,
+    pub sig_updated: Option<Time>,
+    pub quick: Option<Time>,
+    pub full: Option<Time>,
     pub detections: usize,
 }
 
@@ -157,17 +157,17 @@ pub fn gaming() -> Vec<GamingSetting> {
 
 #[derive(Debug, Clone, Default)]
 pub struct Pause {
-    pub start: Option<DateTime<Local>>,
-    pub end: Option<DateTime<Local>>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
 }
 
 impl Pause {
-    pub fn active(&self) -> bool { self.end.is_some_and(|e| e > Local::now()) }
+    pub fn active(&self) -> bool { self.end.is_some_and(|e| e > Time::now()) }
 }
 
-fn reg_time(name: &str) -> Option<DateTime<Local>> {
+fn reg_time(name: &str) -> Option<Time> {
     match reg_read(r"HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", name)? {
-        RegVal::Text(t) => DateTime::parse_from_rfc3339(&t).ok().map(|d| d.with_timezone(&Local)),
+        RegVal::Text(t) => Time::parse(&t),
         _ => None,
     }
 }
@@ -194,21 +194,21 @@ pub fn definitions_script() -> String { "Update-MpSignature\n\"definitions now $
 
 
 /// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.
-pub fn pause_notice(end: DateTime<Local>, now: DateTime<Local>, warned_for: Option<DateTime<Local>>) -> Option<String> {
+pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<String> {
     let left = end - now;
-    if warned_for == Some(end) || left > chrono::Duration::days(3) || left < chrono::Duration::days(-7) {
+    if warned_for == Some(end) || left > Dur::days(3) || left < Dur::days(-7) {
         return None;
     }
     let when = end.format("%a %d %b %H:%M");
-    Some(if left > chrono::Duration::zero() { format!("Windows Update pause ends {when}") } else { format!("Windows Update pause ended {when}") })
+    Some(if left > Dur::ZERO { format!("Windows Update pause ends {when}") } else { format!("Windows Update pause ended {when}") })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
+    use crate::time::{Dur, Time};
 
-    fn at(d: u32, h: u32) -> DateTime<Local> { Local.with_ymd_and_hms(2027, 1, d, h, 0, 0).unwrap() }
+    fn at(d: i8, h: i8) -> Time { Time::local(2027, 1, d, h, 0, 0) }
 
     #[test]
     fn quiet_until_three_days_before() {
@@ -220,7 +220,7 @@ mod tests {
     fn once_per_pause() {
         let end = at(20, 12);
         assert_eq!(pause_notice(end, at(19, 0), Some(end)), None);
-        assert!(pause_notice(end, at(19, 0), Some(end - Duration::days(35))).is_some());
+        assert!(pause_notice(end, at(19, 0), Some(end - Dur::days(35))).is_some());
     }
 
     #[test]

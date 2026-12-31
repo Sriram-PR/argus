@@ -1,3 +1,4 @@
+use crate::time::Time;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -176,7 +177,7 @@ pub fn backup_current() -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     std::fs::create_dir_all(backups_dir()).map_err(|e| e.to_string())?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = Time::now().format("%Y%m%d-%H%M%S");
     let to = (1..).map(|n| backups_dir().join(if n == 1 { format!("checks-{stamp}.toml") } else { format!("checks-{stamp}-{n}.toml") })).find(|p| !p.exists()).unwrap();
     std::fs::copy(&path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
     Ok(Some(to))
@@ -194,7 +195,7 @@ pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
 
 pub struct Backup {
     pub path: PathBuf,
-    pub when: chrono::DateTime<chrono::Local>,
+    pub when: Time,
     /// None if the file can't be read as checks.
     pub checks: Option<usize>,
 }
@@ -207,7 +208,7 @@ pub fn backups() -> Vec<Backup> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
         .filter_map(|e| {
-            let when = e.metadata().ok()?.modified().ok()?.into();
+            let when = Time::from_system(e.metadata().ok()?.modified().ok()?)?;
             let checks = std::fs::read_to_string(e.path()).ok().and_then(|t| parse(&t).ok()).map(|c| c.checks.len());
             Some(Backup { path: e.path(), when, checks })
         })

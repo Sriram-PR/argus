@@ -1,3 +1,4 @@
+use crate::time::{Dur, Time};
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::{apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, tray, update, winget};
@@ -30,7 +31,7 @@ const CREDITS: &[(&str, &str, &str)] = &[
     ("serde, serde_json", "saving state", "MIT or Apache-2.0"),
     ("toml", "reading checks.toml", "MIT or Apache-2.0"),
     ("regex", "pattern checks", "MIT or Apache-2.0"),
-    ("chrono", "dates and times", "MIT or Apache-2.0"),
+    ("jiff", "dates and times", "MIT or Unlicense"),
 ];
 
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
@@ -69,8 +70,8 @@ enum Undo {
     AppWatch(Vec<String>, bool),
     AddBack(state::RemovedCheck),
     ToggleSkip(String),
-    ShowReport(chrono::DateTime<chrono::Local>),
-    ShowFinding(chrono::DateTime<chrono::Local>, String),
+    ShowReport(Time),
+    ShowFinding(Time, String),
 }
 
 struct Pending {
@@ -647,7 +648,7 @@ impl App {
         if self.info.is_none() || self.hardware.is_none() {
             self.refresh_info(&ctx);
         }
-        let now = chrono::Local::now();
+        let now = Time::now();
         let mut go: Option<Tab> = None;
 
         let (ch, cc, nf) = self.st.counts();
@@ -931,7 +932,7 @@ impl App {
         if self.info.is_none() || self.drivers.is_none() || self.hardware.is_none() {
             self.refresh_info(&ctx);
         }
-        let now = chrono::Local::now();
+        let now = Time::now();
         let mut want: Option<Pending> = None;
         let script = |id: &str, name: &str, script: String, admin: bool, wait: u32| Pending {
             id: id.into(),
@@ -961,7 +962,7 @@ impl App {
             }
             Some(Ok(info)) => match (&info.defender, &info.defender_error) {
                 (Some(d), _) => {
-                    let age = |t: &Option<chrono::DateTime<chrono::Local>>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
+                    let age = |t: &Option<Time>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
                     let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
                     ui.vertical(|ui| {
                         kv(ui, "Real-time protection", if d.rtp { "on" } else { "off" }, !d.rtp);
@@ -1472,7 +1473,7 @@ impl App {
         });
         separator(ui);
         let (time_w, action_w) = (110.0, 80.0);
-        let mut dismiss_report: Option<chrono::DateTime<chrono::Local>> = None;
+        let mut dismiss_report: Option<Time> = None;
         let shown_reports: Vec<&state::UpdateReport> = self.st.update_reports.iter().rev().filter(|r| !r.dismissed || self.show_dismissed).take(5).collect();
         if !shown_reports.is_empty() {
             group_heading(ui, "After Windows updates");
@@ -1627,7 +1628,7 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let mut s = self.st.settings.clone();
         let mut changed = false;
-        let now = chrono::Local::now();
+        let now = Time::now();
 
         settings_section(ui, "Checks");
         setting_row(ui, "Check every", "How often argus reads your settings again.", |ui| {
@@ -1789,7 +1790,7 @@ impl App {
         setting_row(ui, "Keep the PC awake", &status, |ui| {
             if let Some(v) = segmented(ui, &[("Off", -1i64), ("On", 0), ("30 min", 30), ("1 h", 60), ("2 h", 120), ("4 h", 240)], current) {
                 s.awake = v >= 0;
-                s.awake_until = (v > 0).then(|| now + chrono::Duration::minutes(v));
+                s.awake_until = (v > 0).then(|| now + Dur::minutes(v));
                 s.awake_minutes = v.max(0) as u32;
                 changed = true;
             }
@@ -2402,7 +2403,7 @@ impl App {
                         s.results.retain(|r| r.id != id);
                         s.muted.retain(|m| *m != id);
                         if let Some(toml) = block {
-                            s.removed_checks.insert(0, state::RemovedCheck { time: chrono::Local::now(), name: name.clone(), toml });
+                            s.removed_checks.insert(0, state::RemovedCheck { time: Time::now(), name: name.clone(), toml });
                             s.removed_checks.truncate(30);
                         }
                     });
@@ -2791,7 +2792,7 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
     });
 }
 
-fn ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
+fn ago(now: Time, t: Time) -> String {
     let d = now - t;
     let when = t.format("%d %b %H:%M");
     match (d.num_days(), d.num_hours(), d.num_minutes()) {
@@ -2922,7 +2923,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
     picked
 }
 
-fn short_ago(now: chrono::DateTime<chrono::Local>, t: chrono::DateTime<chrono::Local>) -> String {
+fn short_ago(now: Time, t: Time) -> String {
     let d = now - t;
     match (d.num_days(), d.num_hours()) {
         (days, _) if days >= 1 => format!("{days} day{} ago", if days == 1 { "" } else { "s" }),

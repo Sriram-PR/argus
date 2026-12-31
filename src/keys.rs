@@ -1,3 +1,4 @@
+use crate::time::Time;
 use crate::config;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,7 @@ unsafe extern "system" fn test_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT 
                 let _ = write!(
                     f,
                     "{}  vk=0x{:02X} scan=0x{:02X} {} {}{}\r\n",
-                    chrono::Local::now().format("%H:%M:%S%.3f"),
+                    Time::now().format("%H:%M:%S%.3f"),
                     k.vkCode,
                     k.scanCode,
                     if k.flags & LLKHF_UP != 0 { "up  " } else { "down" },

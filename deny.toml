@@ -5,10 +5,6 @@ targets = ["x86_64-pc-windows-msvc"]
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # Unmaintained, not vulnerable. Moving to jiff changes how every saved timestamp is read and written.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration to jiff planned" },
-]
 
 [licenses]
 version = 2

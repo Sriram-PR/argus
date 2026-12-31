@@ -1,10 +1,11 @@
+use crate::time::Time;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct Leftover {
     pub path: PathBuf,
     pub bytes: u64,
-    pub modified: Option<chrono::DateTime<chrono::Local>>,
+    pub modified: Option<Time>,
 }
 
 /// Windows' own folders, which no uninstall entry names.
@@ -167,7 +168,7 @@ pub fn scan(ignored: &[String]) -> Vec<Leftover> {
         if md.file_attributes() & 0x400 != 0 || is_used(&dir, &name, &u) {
             continue;
         }
-        let modified = md.modified().ok().map(chrono::DateTime::<chrono::Local>::from);
+        let modified = md.modified().ok().and_then(Time::from_system);
         out.push(Leftover { bytes: size_of(&dir), path: dir, modified });
     }
     out.sort_by_key(|l| std::cmp::Reverse(l.bytes));
