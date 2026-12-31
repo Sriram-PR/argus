@@ -2,7 +2,7 @@
 
 A small Windows tray app that notices when Windows quietly undoes your settings or brings back apps you removed. Named after Argus, the hundred-eyed watchman of Greek myth.
 
-![argus overview](docs/images/overview.png)
+![argus home](docs/images/overview.png)
 
 Windows switches things back without telling you: a startup entry here, a reinstalled app there, an update policy reset. argus checks the settings you care about on a schedule and tells you, in one line, when something changes.
 
@@ -11,12 +11,14 @@ Windows switches things back without telling you: a startup entry here, a reinst
 - **Watches your settings:** registry values, startup apps, services, scheduled tasks, removed apps, disk space and more, each defined in `checks.toml`.
 - **Reports what's new:** new startup apps, Store apps, drivers, services and scheduled tasks (with who signed them), and hardware errors Windows logs.
 - **Reports what changed after each Windows update:** everything above that turned up between the install and the next restart, in one list.
-- **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, gaming settings, drivers.
+- **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, System Restore, gaming settings, drivers and hardware errors.
+- **Startup apps:** turn them on or off like Task Manager, and get told if one turns back on.
+- **Tweaks:** Windows settings that make the PC lighter or more private, each with the exact script first and Undo.
 - **Updates apps through winget** when you press Update.
 - **Exports and imports your setup** as one file, for another PC or a reinstall.
 - **Finds leftovers:** folders left behind by apps you removed, with delete to the Recycle Bin and restore.
 - **Removes preinstalled apps:** Copilot, News, Clipchamp, Teams and the like in one go, then watches that they stay removed.
-- **Extras:** Keep awake, game warnings for battery or VPN, and the Copilot key as Right Ctrl.
+- **Extras:** Keep awake, game warnings for battery or VPN, the Copilot key as Right Ctrl, and four colour themes.
 
 ## Safe by design
 
@@ -37,7 +39,7 @@ Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 ## Docs
 
 - [Installing, updating and removing](docs/install.md)
-- [Using argus](docs/using-argus.md): every tab, notifications and the tray
+- [Using argus](docs/using-argus.md): every section, notifications and the tray
 - [Writing checks](docs/checks.md): the full `checks.toml` reference
 - [Gaming, graphics, Keep awake and the Copilot key](docs/gaming-and-keyboard.md)
 - [What argus reads, changes and sends](docs/security.md)

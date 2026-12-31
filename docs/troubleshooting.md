@@ -34,6 +34,6 @@ If `app-state.json` can't be read, argus moves it aside as `app-state.bad-<date>
 
 ## Where to look
 
-- **Log tab**, or `argus.log` in the data folder: everything argus noticed or did, with times.
+- **Log**, or `argus.log` in the data folder: everything argus noticed or did, with times.
 - **`fixes\`**: each confirmed script, with its output in a `.log` next to it.
 - `argus.exe --check` runs one check from a terminal and exits.

@@ -16,7 +16,7 @@ Checks run every hour by default (Settings → Check every). The next check is a
 
 ## Notifications
 
-Each notification is one line, shown under argus's own name. Clicking one opens the window on the matching tab, even after argus was restarted. You get one when:
+Each notification is one line, shown under argus's own name. Clicking one opens the window on the matching section, even after argus was restarted. You get one when:
 
 - a check newly goes wrong or something new is found,
 - something has stayed wrong for a day (a reminder),

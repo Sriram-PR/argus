@@ -19,23 +19,23 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/main.rs` | command-line entry: tray, `--window`, `--check`, `--keytest` |
 | `src/config.rs` | `checks.toml` format and the data folder |
 | `src/checks.rs` | evaluating checks, the PowerShell snapshot, findings, the check run |
-| `src/temp.rs` | temporary file sizes and the cleanup scripts |
+| `src/temp.rs` | temporary file sizes and the scripts that clean them |
 | `src/time.rs` | moments in time and the local clock, on jiff |
 | `src/state.rs` | `app-state.json`, settings, the log, cross-process locks |
 | `src/tray.rs` | tray icon and menu, the timer, game detection |
 | `src/ui.rs` | the window |
 | `src/notify.rs` | notifications and the `argus:` link |
 | `src/fix.rs` | default fixes, running confirmed scripts (as admin when needed) |
-| `src/apps.rs` | the list of preinstalled apps Cleanup can remove |
+| `src/apps.rs` | the list of preinstalled apps Apps can remove |
 | `src/winget.rs` | reading winget's update list and the update script |
 | `src/setup.rs` | export and import of checks, mutes and settings |
 | `src/maint.rs` | Defender, Windows Update pause, drivers, hardware errors |
 | `src/autoruns.rs` | new services and scheduled tasks, signature checks |
-| `src/leftovers.rs` | the Cleanup scan, Recycle Bin delete and restore |
+| `src/leftovers.rs` | the leftover folders scan, Recycle Bin delete and restore |
 | `src/game.rs` | game warnings: battery and VPN |
 | `src/awake.rs` | Keep awake |
 | `src/keys.rs` | Copilot key remap and `--keytest` |
-| `src/optimize.rs` | the Optimize tab's settings, their state, saved values and scripts |
+| `src/optimize.rs` | the Tweaks section's settings, their state, saved values and scripts |
 | `src/startup.rs` | the Startup apps list and switching entries on or off |
 | `src/gpu.rs` | Graphics per app: GPU choice by power source, or always discrete or integrated |
 | `src/update.rs` | checking GitHub releases and installing an update |
