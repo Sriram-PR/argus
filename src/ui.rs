@@ -22,6 +22,8 @@ pub struct Palette {
     pub faint: Color32,
     pub line: Color32,
     pub signal: Color32,
+    /// For what's on and fine, where a theme marks it (Defender on, disks healthy, all clear).
+    pub ok: Color32,
     pub dark: bool,
 }
 
@@ -29,10 +31,10 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
 
 /// Settings → Appearance, by id and name. The first is the default.
 pub const THEMES: [(&str, &str, Palette); 4] = [
-    ("ink", "Ink", Palette { bg: rgb(12, 12, 13), panel: rgb(17, 17, 18), hover: rgb(25, 25, 27), fg: rgb(238, 238, 236), dim: rgb(138, 138, 142), faint: rgb(74, 74, 78), line: rgb(42, 42, 45), signal: rgb(255, 69, 46), dark: true }),
-    ("ember", "Ember", Palette { bg: rgb(18, 17, 16), panel: rgb(24, 22, 20), hover: rgb(34, 31, 28), fg: rgb(236, 230, 220), dim: rgb(149, 141, 130), faint: rgb(90, 84, 76), line: rgb(52, 48, 43), signal: rgb(255, 176, 32), dark: true }),
-    ("harbor", "Harbor", Palette { bg: rgb(14, 17, 22), panel: rgb(19, 23, 30), hover: rgb(28, 34, 44), fg: rgb(230, 235, 242), dim: rgb(135, 146, 162), faint: rgb(80, 90, 104), line: rgb(40, 48, 60), signal: rgb(255, 90, 78), dark: true }),
-    ("paper", "Paper", Palette { bg: rgb(243, 241, 236), panel: rgb(233, 230, 223), hover: rgb(222, 218, 210), fg: rgb(20, 20, 20), dim: rgb(100, 97, 91), faint: rgb(165, 161, 152), line: rgb(196, 192, 184), signal: rgb(206, 50, 24), dark: false }),
+    ("ink", "Ink", Palette { bg: rgb(12, 12, 13), panel: rgb(17, 17, 18), hover: rgb(25, 25, 27), fg: rgb(238, 238, 236), dim: rgb(138, 138, 142), faint: rgb(74, 74, 78), line: rgb(42, 42, 45), signal: rgb(255, 69, 46), ok: rgb(238, 238, 236), dark: true }),
+    ("ember", "Ember", Palette { bg: rgb(18, 17, 16), panel: rgb(24, 22, 20), hover: rgb(34, 31, 28), fg: rgb(236, 230, 220), dim: rgb(149, 141, 130), faint: rgb(90, 84, 76), line: rgb(52, 48, 43), signal: rgb(255, 176, 32), ok: rgb(140, 196, 154), dark: true }),
+    ("harbor", "Harbor", Palette { bg: rgb(14, 17, 22), panel: rgb(19, 23, 30), hover: rgb(28, 34, 44), fg: rgb(230, 235, 242), dim: rgb(135, 146, 162), faint: rgb(80, 90, 104), line: rgb(40, 48, 60), signal: rgb(255, 90, 78), ok: rgb(91, 157, 255), dark: true }),
+    ("paper", "Paper", Palette { bg: rgb(243, 241, 236), panel: rgb(233, 230, 223), hover: rgb(222, 218, 210), fg: rgb(20, 20, 20), dim: rgb(100, 97, 91), faint: rgb(165, 161, 152), line: rgb(196, 192, 184), signal: rgb(206, 50, 24), ok: rgb(20, 20, 20), dark: false }),
 ];
 
 static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -48,6 +50,7 @@ fn dim() -> Color32 { pal().dim }
 fn faint() -> Color32 { pal().faint }
 fn line() -> Color32 { pal().line }
 fn signal() -> Color32 { pal().signal }
+fn ok() -> Color32 { pal().ok }
 
 const ROW_H: f32 = 28.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
@@ -756,7 +759,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                let (color, text) = if problems > 0 { (signal(), format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (fg(), "All clear".into()) };
+                let (color, text) = if problems > 0 { (signal(), format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (ok(), "All clear".into()) };
                 ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::ZERO, color);
                 ui.label(RichText::new(text).size(12.5).color(color));
             });
@@ -844,31 +847,31 @@ impl App {
             _ => String::new(),
         };
         let figs = [
-            Fig { value: nf.to_string(), unit: "", label: if nf == 1 { "new finding" } else { "new findings" }.into(), note: latest.unwrap_or_else(|| "nothing new".into()), bad: false, tab: Tab::Findings },
+            Fig { value: nf.to_string(), unit: "", label: if nf == 1 { "new finding" } else { "new findings" }.into(), note: latest.unwrap_or_else(|| "nothing new".into()), bad: false, good: false, tab: Tab::Findings },
             match (p.active(), p.end) {
                 (true, Some(end)) => {
                     let left = (end - now).num_days().max(0);
-                    Fig { value: left.to_string(), unit: if left == 1 { "day" } else { "days" }, label: "updates stay paused".into(), note: format!("until {}", end.format("%d %b")), bad: left <= 3, tab: Tab::System }
+                    Fig { value: left.to_string(), unit: if left == 1 { "day" } else { "days" }, label: "updates stay paused".into(), note: format!("until {}", end.format("%d %b")), bad: left <= 3, good: false, tab: Tab::System }
                 }
-                _ => Fig { value: "Off".into(), unit: "", label: "update pause".into(), note: maint::install_mode(), bad: false, tab: Tab::System },
+                _ => Fig { value: "Off".into(), unit: "", label: "update pause".into(), note: maint::install_mode(), bad: false, good: false, tab: Tab::System },
             },
             match &defender {
-                Some(d) if !d.rtp => Fig { value: "Off".into(), unit: "", label: "Defender".into(), note: "real-time protection is off".into(), bad: true, tab: Tab::System },
-                Some(d) => Fig { value: "On".into(), unit: "", label: "Defender".into(), note: d.quick.map(|t| format!("quick scan {}", short_ago(now, t))).unwrap_or_else(|| "no scan yet".into()), bad: false, tab: Tab::System },
-                None => Fig { value: "…".into(), unit: "", label: "Defender".into(), note: "reading".into(), bad: false, tab: Tab::System },
+                Some(d) if !d.rtp => Fig { value: "Off".into(), unit: "", label: "Defender".into(), note: "real-time protection is off".into(), bad: true, good: false, tab: Tab::System },
+                Some(d) => Fig { value: "On".into(), unit: "", label: "Defender".into(), note: d.quick.map(|t| format!("quick scan {}", short_ago(now, t))).unwrap_or_else(|| "no scan yet".into()), bad: false, good: true, tab: Tab::System },
+                None => Fig { value: "…".into(), unit: "", label: "Defender".into(), note: "reading".into(), bad: false, good: false, tab: Tab::System },
             },
             match disk {
                 Some((free, total)) => {
                     let gb = |b: u64| b / 1024u64.pow(3);
-                    Fig { value: gb(free).to_string(), unit: "GB", label: "free on C:".into(), note: format!("of {} GB", gb(total)), bad: free < 20 * 1024u64.pow(3), tab: Tab::System }
+                    Fig { value: gb(free).to_string(), unit: "GB", label: "free on C:".into(), note: format!("of {} GB", gb(total)), bad: free < 20 * 1024u64.pow(3), good: false, tab: Tab::System }
                 }
-                None => Fig { value: "?".into(), unit: "", label: "free on C:".into(), note: "can't read the drive".into(), bad: false, tab: Tab::System },
+                None => Fig { value: "?".into(), unit: "", label: "free on C:".into(), note: "can't read the drive".into(), bad: false, good: false, tab: Tab::System },
             },
             Fig { value: starting.len().to_string(), unit: "", label: "start with Windows".into(), note: match starting.len() {
                     0 => format!("{off} turned off"),
                     1..=3 => starting.join(", "),
                     n => format!("{} and {} more", starting[..2].join(", "), n - 2),
-                }, bad: false, tab: Tab::Apps },
+                }, bad: false, good: false, tab: Tab::Apps },
             Fig {
                 value: if plugged { "dGPU" } else { "iGPU" }.into(),
                 unit: "",
@@ -878,10 +881,11 @@ impl App {
                     n => format!("{n} app{} set by power source", if n == 1 { "" } else { "s" }),
                 },
                 bad: false,
+                good: false,
                 tab: Tab::Settings,
             },
-            Fig { value: if turbo { "Off" } else { "On" }.into(), unit: "", label: "turbo on battery".into(), note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() }, bad: false, tab: Tab::Tweaks },
-            Fig { value: healthy.to_string(), unit: if disks > 0 && healthy == disks { "healthy" } else { "" }, label: if disks == 1 { "disk" } else { "disks" }.into(), note: hw, bad: disks > 0 && healthy < disks, tab: Tab::System },
+            Fig { value: if turbo { "Off" } else { "On" }.into(), unit: "", label: "turbo on battery".into(), note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() }, bad: false, good: false, tab: Tab::Tweaks },
+            Fig { value: healthy.to_string(), unit: if disks > 0 && healthy == disks { "healthy" } else { "" }, label: if disks == 1 { "disk" } else { "disks" }.into(), note: hw, bad: disks > 0 && healthy < disks, good: disks > 0 && healthy == disks, tab: Tab::System },
         ];
         for row in figs.chunks(4) {
             ui.columns(4, |cols| {
@@ -3506,6 +3510,7 @@ struct Fig {
     label: String,
     note: String,
     bad: bool,
+    good: bool,
     tab: Tab,
 }
 
@@ -3517,7 +3522,7 @@ fn figure_inner(ui: &mut egui::Ui, f: &Fig) -> bool {
     let top = ui.cursor().min;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { signal() } else { fg() }));
+        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { signal() } else if f.good { ok() } else { fg() }));
         if !f.unit.is_empty() {
             ui.label(RichText::new(f.unit).size(14.0).color(dim()));
         }
