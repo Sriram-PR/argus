@@ -216,6 +216,22 @@ pub struct Snapshot {
     pub crashes: Option<Vec<Crash>>,
     pub disks: Option<Vec<crate::maint::Disk>>,
     pub updates: Option<Vec<Event>>,
+    pub wakes: Option<Vec<Wake>>,
+}
+
+/// A wake from sleep, from Power-Troubleshooter's event: the device that woke the PC, or the task
+/// behind a wake timer.
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct Wake {
+    #[serde(rename = "Time")]
+    pub time: String,
+    #[serde(rename = "Source")]
+    pub source: String,
+    #[serde(rename = "Owner")]
+    pub owner: String,
+    #[serde(rename = "Context")]
+    pub context: String,
 }
 
 /// A blue screen, unexpected shutdown, graphics driver reset or app crash from the event logs.
@@ -315,6 +331,26 @@ fn booted_at(now: Time) -> Time {
 
 fn restart_pending() -> bool {
     RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired").is_ok()
+}
+
+/// Wakes you didn't cause: wake timers, network adapters and other devices. The power button, lid,
+/// keyboard, mouse and USB controllers (which they wake through) are left out, as that's usually you.
+pub fn wake_findings(wakes: &[Wake]) -> Vec<String> {
+    let you = Regex::new(r"(?i)power button|lid|keyboard|mouse|\bhid\b|touchpad|usb|fingerprint").unwrap();
+    let mut out = vec![];
+    for w in wakes {
+        let when = local_time(&w.time);
+        let (owner, context, source) = (w.owner.trim(), w.context.trim(), w.source.trim());
+        if !owner.is_empty() || !context.is_empty() {
+            let what = if context.is_empty() { owner } else { context };
+            out.push(format!("PC woke itself from sleep ({when}): wake timer set by {what}"));
+        } else if source.is_empty() {
+            out.push(format!("PC woke from sleep ({when}): Windows didn't record why"));
+        } else if !you.is_match(source) {
+            out.push(format!("PC woke from sleep ({when}): woken by {source}"));
+        }
+    }
+    out
 }
 
 fn version_parts(v: &str) -> Vec<u64> {
@@ -465,6 +501,10 @@ try {
 try {
   $wu = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WindowsUpdateClient'; Id = 19; StartTime = $since } -ErrorAction SilentlyContinue)
   $r.updates = @($wu | ForEach-Object { @{ Time = $_.TimeCreated.ToString('o'); Msg = "$($_.Properties[0].Value)" } })
+} catch { }
+try {
+  $pw = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Power-Troubleshooter'; Id = 1; StartTime = $since } -ErrorAction SilentlyContinue)
+  $r.wakes = @($pw | ForEach-Object { $d = @{}; ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $d[$_.Name] = "$($_.'#text')" }; @{ Time = $_.TimeCreated.ToString('o'); Source = $d.WakeSourceText; Owner = $d.WakeTimerOwner; Context = $d.WakeTimerContext } })
 } catch { }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -783,6 +823,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     if let Some(disks) = &disks_now {
         findings.extend(disk_findings(&prev.disk_health, disks));
     }
+    if let Some(wakes) = snap.as_ref().ok().and_then(|s| s.wakes.as_ref()) {
+        findings.extend(wake_findings(wakes));
+    }
     if let Some(crashes) = snap.as_ref().ok().and_then(|s| s.crashes.as_ref()) {
         findings.extend(crash_findings(crashes));
     }
@@ -927,7 +970,23 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, whea_line, worth_reporting, Crash};
+    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, wake_findings, whea_line, worth_reporting, Crash, Wake};
+
+    #[test]
+    fn only_wakes_you_didnt_cause() {
+        let w = |source: &str, owner: &str, context: &str| Wake { time: "2026-12-31T02:59:22+11:00".into(), source: source.into(), owner: owner.into(), context: context.into() };
+        let found = wake_findings(&[
+            w("Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)", "", ""),
+            w("Power Button", "", ""),
+            w("", r"\Device\HarddiskVolume3\Windows\System32\svchost.exe (SystemEventsBroker)", r"Windows will execute 'NT TASK\Microsoft\Windows\UpdateOrchestrator\Reboot' scheduled task"),
+            w("Intel(R) Wi-Fi 7 BE200 320MHz", "", ""),
+            w("", "", ""),
+        ]);
+        assert_eq!(found.len(), 3);
+        assert!(found[0].contains(r"wake timer set by Windows will execute 'NT TASK\Microsoft\Windows\UpdateOrchestrator\Reboot'"));
+        assert!(found[1].ends_with("woken by Intel(R) Wi-Fi 7 BE200 320MHz"));
+        assert!(found[2].ends_with("Windows didn't record why"));
+    }
     use crate::time::{Dur, Time};
 
     #[test]

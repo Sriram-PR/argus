@@ -1517,6 +1517,7 @@ impl App {
             self.say_with_undo("Update report dismissed.".into(), Undo::ShowReport(t));
         }
         let mut dismiss: Option<usize> = None;
+        let mut want: Option<Pending> = None;
         let mut any = false;
         let text_w = (ui.available_width() - time_w - action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
         for (i, f) in self.st.findings.iter().enumerate() {
@@ -1538,6 +1539,22 @@ impl App {
                         if !detail.is_empty() {
                             ui.add(egui::Label::new(RichText::new(&detail).color(DIM).size(12.5)).wrap());
                         }
+                        if !f.dismissed && head.starts_with("PC woke itself") && text_button(ui, "Turn off wake timers…").clicked() {
+                            want = Some(Pending {
+                                id: "wake-timers-off".into(),
+                                name: "Turn off wake timers".into(),
+                                kind: "MAINT",
+                                plan: fix::Plan {
+                                    summary: "Stops scheduled tasks and apps from waking the PC from sleep, plugged in and on battery (Settings: Power > Allow wake timers). Windows Update then waits until you wake the PC yourself.".into(),
+                                    action: fix::Action::Script { script: WAKE_TIMERS_OFF.into(), admin: true },
+                                },
+                                wait_minutes: 5,
+                                after: After::RefreshMaint,
+                            });
+                        }
+                        if !f.dismissed && head.contains("): woken by ") && text_button(ui, "Open Device Manager").on_hover_text("Find the device, open Properties > Power Management and untick 'Allow this device to wake the computer'").clicked() {
+                            let _ = std::process::Command::new("mmc.exe").arg("devmgmt.msc").spawn();
+                        }
                     });
                 });
                 fixed_top(ui, action_w, |ui| {
@@ -1552,6 +1569,9 @@ impl App {
         }
         if !any {
             ui.label(RichText::new("Nothing new.").color(DIM));
+        }
+        if want.is_some() {
+            self.pending = want;
         }
         if let Some(i) = dismiss {
             let target = self.st.findings[i].clone();
@@ -3139,3 +3159,5 @@ fn removed_group(block: &str) -> String {
         .and_then(|t| t.get("check")?.as_array()?.first()?.get("group")?.as_str().map(String::from))
         .unwrap_or_else(|| "Removed".into())
 }
+
+const WAKE_TIMERS_OFF: &str = "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setactive SCHEME_CURRENT\n'wake timers turned off'";

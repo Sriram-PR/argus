@@ -56,6 +56,7 @@ Things that appeared since the last check:
 | Graphics driver stopped responding and recovered | the driver Windows had to reset, the brief black screen some games cause |
 | App crashed | per app, with how many times since the last check and the part of it that failed |
 | Disk health changed | Windows now reports a different health for a disk, such as Healthy to Warning |
+| PC woke itself / PC woke from sleep | the PC woke from sleep without you: a wake timer (with the task or app that set it, and **Turn off wake timers…**, which needs admin), a network adapter or other device (with **Open Device Manager**, where the device's *Allow this device to wake the computer* is), or no recorded cause. Wakes through the power button, lid, keyboard, mouse or USB aren't listed, as that's usually you |
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 
