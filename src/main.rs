@@ -5,6 +5,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod apps;
 mod autoruns;
 mod awake;
 mod checks;

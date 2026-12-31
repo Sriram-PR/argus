@@ -25,6 +25,14 @@ fn ps_path(reg: &str) -> String {
 fn is_hklm(path: &str) -> bool { path.to_ascii_uppercase().starts_with("HKLM") }
 
 /// Check ids can hold a full path (leftover-C:\\Users\\...), which isn't a valid file name.
+/// Removes Store apps for every account and from the default apps new accounts get. Needs admin.
+pub fn remove_store_apps_script(names: &[String]) -> String {
+    let names = names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
+    format!(
+        "foreach ($n in @({names})) {{\n    Get-AppxPackage -AllUsers -Name $n | Remove-AppxPackage -AllUsers\n    Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n | Remove-AppxProvisionedPackage -Online -AllUsers | Out-Null\n    \"removed $n\"\n}}"
+    )
+}
+
 fn file_id(id: &str) -> String { id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect() }
 
 fn disable_approved(approved: &str, name: &str) -> String {
@@ -93,15 +101,9 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             if result.items.is_empty() {
                 return None;
             }
-            let names = result.items.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
             Plan {
                 summary: format!("Removes {} for all accounts and from the default apps for new accounts.", result.items.join(", ")),
-                action: script(
-                    format!(
-                        "foreach ($n in @({names})) {{\n    Get-AppxPackage -AllUsers -Name $n | Remove-AppxPackage -AllUsers\n    Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n | Remove-AppxProvisionedPackage -Online -AllUsers | Out-Null\n    \"removed $n\"\n}}"
-                    ),
-                    true,
-                ),
+                action: script(remove_store_apps_script(&result.items), true),
             }
         }
         Kind::ProgramsAbsent { .. } => Plan {

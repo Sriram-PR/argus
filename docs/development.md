@@ -24,6 +24,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/ui.rs` | the window |
 | `src/notify.rs` | notifications and the `argus:` link |
 | `src/fix.rs` | default fixes, running confirmed scripts (as admin when needed) |
+| `src/apps.rs` | the list of preinstalled apps Cleanup can remove |
 | `src/maint.rs` | Defender, Windows Update pause, drivers, hardware errors |
 | `src/autoruns.rs` | new services and scheduled tasks, signature checks |
 | `src/leftovers.rs` | the Cleanup scan, Recycle Bin delete and restore |

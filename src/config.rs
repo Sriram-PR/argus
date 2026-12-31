@@ -238,6 +238,68 @@ pub fn add_check(check: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| e.to_string())
 }
 
+const REMOVED_CHECK: &str = "removed-store";
+
+/// Adds Store apps argus removed to the `[watch]` list and to the "Removed Store apps stay removed"
+/// check, creating either if missing, so argus reports it when Windows brings one back.
+pub fn watch_removed_apps(names: &[String]) -> Result<(), String> {
+    let path = checks_file();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let out = with_removed_apps(&text, names);
+    parse(&out)?;
+    std::fs::write(&path, out).map_err(|e| e.to_string())
+}
+
+fn merged_pattern(old: &str, names: &[String]) -> String {
+    let mut parts: Vec<String> = old.split('|').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+    for n in names {
+        let escaped = regex::escape(n);
+        if !parts.iter().any(|p| p == n || *p == escaped) {
+            parts.push(escaped);
+        }
+    }
+    parts.join("|")
+}
+
+fn literal_value(line: &str) -> String {
+    line.split_once('=').map(|(_, v)| v.trim().trim_matches(['\'', '"']).to_string()).unwrap_or_default()
+}
+
+fn with_removed_apps(text: &str, names: &[String]) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let key_line = |lines: &[String], from: usize, key: &str| {
+        (from + 1..lines.len()).take_while(|&j| !lines[j].trim_start().starts_with('[')).find(|&j| lines[j].trim_start().starts_with(key) && lines[j].contains('='))
+    };
+    match lines.iter().position(|l| l.trim() == "[watch]") {
+        Some(w) => match key_line(&lines, w, "removed_store_apps") {
+            Some(j) => lines[j] = format!("removed_store_apps = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
+            None => lines.insert(w + 1, format!("removed_store_apps = '{}'", merged_pattern("", names))),
+        },
+        None => {
+            let at = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+            lines.insert(at, format!("[watch]\nremoved_store_apps = '{}'\n", merged_pattern("", names)));
+        }
+    }
+    let target = format!("id = \"{REMOVED_CHECK}\"");
+    let check = lines.iter().enumerate().filter(|(_, l)| l.trim() == "[[check]]").map(|(i, _)| i).find(|&i| key_line(&lines, i, "id").is_some_and(|j| lines[j].trim() == target));
+    match check.and_then(|i| key_line(&lines, i, "pattern")) {
+        Some(j) => lines[j] = format!("pattern = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
+        None => {
+            while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.pop();
+            }
+            lines.push(String::new());
+            lines.push(format!(
+                "[[check]]\nid = \"{REMOVED_CHECK}\"\nname = \"Removed Store apps stay removed\"\ngroup = \"Removed apps\"\nkind = \"store_apps_absent\"\npattern = '{}'\nnote = \"Fix removes them for all accounts and from the default apps for new accounts.\"",
+                merged_pattern("", names)
+            ));
+        }
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    s
+}
+
 /// Removes the `[[check]]` with this id from checks.toml, leaving the rest of the file as written.
 pub fn remove_check(id: &str) -> Result<bool, String> {
     let path = checks_file();
@@ -311,6 +373,21 @@ fn parse(text: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_apps_are_watched() {
+        let names = vec!["Microsoft.Copilot".to_string(), "MSTeams".to_string()];
+        let base = "[settings]\ninterval_minutes = 60\n\n[watch]\nremoved_store_apps = ''\n\n[[check]]\nid = \"a\"\nname = \"A\"\ngroup = \"G\"\nkind = \"process_absent\"\nprocess = \"x\"\n";
+        let out = with_removed_apps(base, &names);
+        let cfg = parse(&out).unwrap();
+        assert_eq!(cfg.watch.removed_store_apps, r"Microsoft\.Copilot|MSTeams");
+        assert!(cfg.checks.iter().any(|c| c.id == "removed-store" && matches!(&c.kind, Kind::StoreAppsAbsent { pattern } if pattern == r"Microsoft\.Copilot|MSTeams")));
+        // Running it again with one more app extends both lists instead of adding a second check.
+        let again = with_removed_apps(&out, &["MSTeams".to_string(), "Clipchamp.Clipchamp".to_string()]);
+        let cfg = parse(&again).unwrap();
+        assert_eq!(cfg.checks.iter().filter(|c| c.id == "removed-store").count(), 1);
+        assert_eq!(cfg.watch.removed_store_apps, r"Microsoft\.Copilot|MSTeams|Clipchamp\.Clipchamp");
+    }
 
     #[test]
     fn bundled_checks_load_with_valid_patterns() {

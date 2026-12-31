@@ -1,6 +1,6 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{awake, checks, fix, leftovers, maint, optimize, startup, tray, update};
+use crate::{apps, awake, checks, fix, leftovers, maint, optimize, startup, tray, update};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -141,6 +141,12 @@ pub struct App {
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
+    /// Store apps installed for this account, for Cleanup's preinstalled apps.
+    store_apps: Option<Result<Vec<String>, String>>,
+    store_apps_job: Job<Vec<String>>,
+    remove_pick: std::collections::BTreeSet<&'static str>,
+    /// Package names being removed, so the ones that went can be added to the watch list.
+    removing: Vec<String>,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -193,6 +199,10 @@ impl App {
             show_ignored: false,
             open_groups: Default::default(),
             show_all_drivers: false,
+            store_apps: None,
+            store_apps_job: None,
+            remove_pick: Default::default(),
+            removing: vec![],
             show_credits: false,
             update: None,
             update_job: None,
@@ -233,6 +243,12 @@ impl App {
         if self.leftovers_job.is_none() {
             let ignored = self.st.ignored_leftovers.clone();
             self.leftovers_job = Some(spawn_job(ctx, move || Ok(leftovers::scan(&ignored))));
+        }
+    }
+
+    fn scan_store_apps(&mut self, ctx: &egui::Context) {
+        if self.store_apps_job.is_none() {
+            self.store_apps_job = Some(spawn_job(ctx, apps::installed));
         }
     }
 
@@ -325,6 +341,14 @@ impl App {
                 }
                 After::RefreshMaint => {
                     let ok = r.is_ok();
+                    if id == "remove-apps" {
+                        self.message = Some(match &r {
+                            Ok(_) => format!("{name}: done."),
+                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                        });
+                        self.remove_pick.clear();
+                        self.scan_store_apps(ctx);
+                    }
                     let gone = r.as_ref().err().is_some_and(|e| e.contains("not in the Recycle Bin"));
                     if let Some(p) = id.strip_prefix("leftover-") {
                         if ok {
@@ -359,6 +383,24 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.info = Some(r);
                 self.info_job = None;
+            }
+        }
+        if let Some(rx) = &self.store_apps_job {
+            if let Ok(r) = rx.try_recv() {
+                self.store_apps_job = None;
+                if let (Ok(now), false) = (&r, self.removing.is_empty()) {
+                    let gone: Vec<String> = self.removing.drain(..).filter(|n| !now.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
+                    if !gone.is_empty() {
+                        match config::watch_removed_apps(&gone) {
+                            Ok(()) => {
+                                state::log("INFO", format!("Watching removed apps: {}", gone.join(", ")));
+                                self.cfg = config::load();
+                            }
+                            Err(e) => self.message = Some(format!("Removed, but couldn't add them to the watch list: {e}")),
+                        }
+                    }
+                }
+                self.store_apps = Some(r);
             }
         }
         if let Some(rx) = &self.drivers_job {
@@ -1034,6 +1076,54 @@ impl App {
                 list.retain(|l| l.path != path);
             }
             self.reload_state();
+        }
+
+        separator(ui);
+        if self.store_apps.is_none() {
+            self.scan_store_apps(&ctx);
+        }
+        ui.horizontal(|ui| {
+            group_heading(ui, "Preinstalled apps");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.is_running("remove-apps") {
+                    ui.label(RichText::new("removing…").color(DIM));
+                } else if !self.remove_pick.is_empty() && ui.add(flat_button(&format!("Remove {}…", self.remove_pick.len()), true)).clicked() {
+                    let names: Vec<String> = match &self.store_apps {
+                        Some(Ok(installed)) => apps::present(installed).into_iter().filter(|(p, _)| self.remove_pick.contains(p.label)).flat_map(|(_, n)| n).collect(),
+                        _ => vec![],
+                    };
+                    let labels: Vec<&str> = self.remove_pick.iter().copied().collect();
+                    let mut p = script("remove-apps", &format!("Remove {}", labels.join(", ")), fix::remove_store_apps_script(&names), true, 15);
+                    p.plan.summary = "Removes them for all accounts and from the default apps new accounts get. argus then adds them to its watch list and tells you if Windows brings one back. You can reinstall any of them from the Microsoft Store.".into();
+                    self.removing = names;
+                    want = Some(p);
+                }
+            });
+        });
+        ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(DIM).size(12.5));
+        ui.add_space(6.0);
+        match &self.store_apps {
+            None => {
+                ui.label(RichText::new("Listing apps…").color(DIM));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(SIGNAL));
+            }
+            Some(Ok(installed)) => {
+                let found = apps::present(installed);
+                if found.is_empty() {
+                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
+                }
+                for (p, names) in found {
+                    ui.horizontal(|ui| {
+                        let mut on = self.remove_pick.contains(p.label);
+                        if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
+                            if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
+                        }
+                        ui.add(egui::Label::new(RichText::new(names.join(", ")).color(DIM).size(12.5)).truncate());
+                    });
+                }
+            }
         }
 
         if want.is_some() {
