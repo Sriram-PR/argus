@@ -99,7 +99,7 @@ The line shows how many folders and their total size, with **Scan again**. The d
 
 ## Tweaks
 
-Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
+Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each group is one line saying how many of its tweaks are applied; click it to open the group. Each tweak shows what it does and whether it's **applied**, **not applied** or **partly** applied (some of its values set), and *watched* when a check watches it. Its buttons show when you hover over it.
 
 - **Apply** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
 - Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.

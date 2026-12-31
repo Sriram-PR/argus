@@ -2500,55 +2500,86 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
-        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(dim())).wrap());
+        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim())).wrap());
+        ui.add_space(10.0);
         for cat in optimize::Category::ALL {
-            settings_section(ui, cat.title());
-            for (t, st) in optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat) {
+            let in_cat: Vec<(&'static optimize::Tweak, &optimize::State)> = optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat).collect();
+            let applied = in_cat.iter().filter(|(_, s)| **s == optimize::State::On).count();
+            let partly_n = in_cat.iter().filter(|(_, s)| **s == optimize::State::Partly).count();
+            let partly = partly_n > 0;
+            let summary = format!("{applied} of {} applied{}", in_cat.len(), if partly { format!("  ·  {partly_n} partly") } else { String::new() });
+            let key = format!("tweaks-{}", cat.title());
+            let (open, _) = section_row(ui, &mut self.open_sections, &key, cat.title(), &summary, if partly { signal() } else { dim() }, None);
+            if !open {
+                continue;
+            }
+            section_body(ui, |ui| {
+            for (t, st) in in_cat {
                 let saved = self.st.tweak_undo.get(t.id).cloned();
                 let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
-                setting_row(ui, t.name, &desc, |ui| {
-                    let (label, color) = match st {
-                        optimize::State::On => ("applied", fg()),
-                        optimize::State::Partly => ("partly applied", signal()),
-                        optimize::State::Off => ("not applied", dim()),
-                    };
-                    if *st != optimize::State::Off && saved.is_some() {
-                        if ui.add_enabled(!busy, flat_button("Undo", false)).clicked() {
-                            want = Some(Pending {
-                                id: format!("tweak-undo-{}", t.id),
-                                name: format!("Undo: {}", t.name),
-                                kind: "MAINT",
-                                plan: fix::Plan { summary: "Puts back the values from before argus first changed them.".into(), action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() } },
-                                wait_minutes: 5,
-                                after: After::Optimize,
-                            });
-                        }
-                        ui.add_space(8.0);
-                    }
-                    if *st != optimize::State::On && ui.add_enabled(!busy, flat_button("Apply", true)).clicked() {
-                        want = Some(Pending {
-                            id: format!("tweak-apply-{}", t.id),
-                            name: t.name.to_string(),
-                            kind: "MAINT",
-                            plan: fix::Plan { summary: desc.clone(), action: fix::Action::Script { script: optimize::apply_script(t), admin: t.admin() } },
-                            wait_minutes: 5,
-                            after: After::Optimize,
+                let (label, color) = match st {
+                    optimize::State::On => ("applied", fg()),
+                    optimize::State::Partly => ("partly", signal()),
+                    optimize::State::Off => ("not applied", dim()),
+                };
+                hover_block(ui, egui::Id::unique(("tweak", t.id)), |row, hovered| {
+                    let w = row.available_width();
+                    fixed(row, (w - 300.0).max(200.0), |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(t.name).color(fg()));
+                            ui.add(egui::Label::new(RichText::new(&desc).color(dim()).size(12.5)).wrap());
                         });
-                    }
-                    if *st == optimize::State::On {
-                        ui.add_space(8.0);
-                        if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
-                            if text_button(ui, "Unwatch").on_hover_text("Removes the check; the setting stays as it is").clicked() {
-                                unwatch = Some(t);
+                    });
+                    row.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        fixed(ui, 80.0, |ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                ui.label(RichText::new(label).color(color));
+                            });
+                        });
+                        if !hovered {
+                            if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
+                                ui.label(RichText::new("watched").color(dim()).size(12.5));
                             }
-                        } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if Windows turns this back").clicked() {
-                            watch = Some(t);
+                            return;
                         }
-                    }
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(label).color(color));
+                        ui.add_space(12.0);
+                            if *st != optimize::State::Off && saved.is_some() {
+                                if !busy && text_button(ui, "Undo").clicked() {
+                                    want = Some(Pending {
+                                        id: format!("tweak-undo-{}", t.id),
+                                        name: format!("Undo: {}", t.name),
+                                        kind: "MAINT",
+                                        plan: fix::Plan { summary: "Puts back the values from before argus first changed them.".into(), action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() } },
+                                        wait_minutes: 5,
+                                        after: After::Optimize,
+                                    });
+                                }
+                                ui.add_space(12.0);
+                            }
+                            if *st != optimize::State::On && !busy && text_button(ui, "Apply").clicked() {
+                                want = Some(Pending {
+                                    id: format!("tweak-apply-{}", t.id),
+                                    name: t.name.to_string(),
+                                    kind: "MAINT",
+                                    plan: fix::Plan { summary: desc.clone(), action: fix::Action::Script { script: optimize::apply_script(t), admin: t.admin() } },
+                                    wait_minutes: 5,
+                                    after: After::Optimize,
+                                });
+                            }
+                            if *st == optimize::State::On {
+                                ui.add_space(12.0);
+                                if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
+                                    if text_button(ui, "Unwatch").on_hover_text("Removes the check; the setting stays as it is").clicked() {
+                                        unwatch = Some(t);
+                                    }
+                                } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if Windows turns this back").clicked() {
+                                    watch = Some(t);
+                                }
+                            }
+                    });
                 });
             }
+            });
         }
         if let Some(t) = unwatch {
             self.message = Some(match config::remove_check(&format!("tweak-{}", t.id)) {
@@ -3798,4 +3829,25 @@ fn list_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, bool)) {
     }
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
     add(&mut row, hovered);
+}
+
+/// Like `list_row`, but as tall as its content. Hover is judged from last frame's size, since the
+/// content (and so the size) isn't known until it's drawn.
+fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui, bool)) {
+    let last: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(id));
+    let hovered = last.is_some_and(|r| ui.rect_contains_pointer(r));
+    let bg_slot = ui.painter().add(egui::Shape::Noop);
+    let resp = ui
+        .horizontal_top(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add_space(0.0);
+            add(ui, hovered);
+        })
+        .response;
+    let rect = resp.rect.expand2(Vec2::new(0.0, 5.0));
+    if hovered {
+        ui.painter().set(bg_slot, egui::Shape::rect_filled(rect, CornerRadius::ZERO, hover()));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, rect));
+    ui.add_space(10.0);
 }
