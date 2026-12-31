@@ -1013,36 +1013,23 @@ impl App {
             if items.is_empty() && gone.is_empty() {
                 continue;
             }
-            ui.add_space(10.0);
             let fine = items.iter().all(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status == Status::Ok));
-            let open = !fine || !q.is_empty() || self.open_groups.contains(g);
             let w = ui.available_width();
+            // Tweaks' watch checks are written to the "optimize" group, from before the section was renamed.
+            let mut title = if g.eq_ignore_ascii_case("optimize") { "Tweaks".to_string() } else { g.to_string() };
+            if let Some(f) = title.get_mut(..1) {
+                f.make_ascii_uppercase();
+            }
             if fine && q.is_empty() {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                fixed(&mut row, 170.0, |ui| {
-                    ui.label(RichText::new(g.to_uppercase()).size(11.5).color(dim()).extra_letter_spacing(1.2));
-                });
-                row.label(RichText::new(if gone.is_empty() { format!("{} fine", items.len()) } else { format!("{} fine  ·  {} removed", items.len(), gone.len()) }).color(dim()));
-                row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { fg() } else { dim() }));
-                });
-                if resp.clicked() {
-                    if open {
-                        self.open_groups.remove(g);
-                    } else {
-                        self.open_groups.insert(g.to_string());
-                    }
-                }
+                let summary = if gone.is_empty() { format!("{} fine", items.len()) } else { format!("{} fine  ·  {} removed", items.len(), gone.len()) };
+                let (open, _) = section_row(ui, &mut self.open_groups, g, &title, &summary, dim(), None);
                 if !open {
                     continue;
                 }
             } else {
-                group_heading(ui, g);
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(RichText::new(&title).font(semibold(14.5)).color(fg())));
+                ui.add_space(4.0);
             }
             for c in items {
                 let res = self.st.result(&c.id);

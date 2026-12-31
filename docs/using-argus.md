@@ -32,7 +32,7 @@ The window opens here, with the sections in a sidebar on the left. The first tim
 
 ## Checks
 
-Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*; click to open them. A group with a problem opens by itself, and typing in the filter opens all of them.
+Groups where every check is fine fold into one line, such as **Updates** *6 fine*; click to open them. The group argus puts Tweaks' watch checks in shows as **Tweaks**. A group with a problem opens by itself, and typing in the filter opens all of them.
 
 Problems also appear at the top under **Needs attention**, each with a **Fix** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
