@@ -54,7 +54,8 @@ fn ok() -> Color32 { pal().ok }
 
 const ROW_H: f32 = 28.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
-const LABEL_W: f32 = 260.0;
+/// Key column inside an opened section, so values line up under the status in the section's row.
+const LABEL_W: f32 = 180.0;
 
 const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
 
@@ -242,6 +243,9 @@ pub struct App {
     undo: Option<(String, Undo)>,
     size: [f32; 2],
     maximized: bool,
+    /// Which one-line sections are opened, by key.
+    open_sections: std::collections::HashSet<String>,
+    show_all_leftovers: bool,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -310,6 +314,8 @@ impl App {
             undo: None,
             size: [1200.0, 820.0],
             maximized: false,
+            open_sections: Default::default(),
+            show_all_leftovers: false,
             show_credits: false,
             update: None,
             update_job: None,
@@ -1138,189 +1144,200 @@ impl App {
             after: After::RefreshMaint,
         };
 
-        ui.horizontal(|ui| {
-            group_heading(ui, "Defender");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.info_job.is_some() {
-                    ui.label(RichText::new("reading…").color(dim()));
-                } else if text_button(ui, "Refresh").clicked() {
-                    self.refresh_info(&ctx);
-                }
-            });
-        });
-        match &self.info {
-            None => {
-                ui.label(RichText::new("reading…").color(dim()));
-            }
-            Some(Err(e)) => {
-                ui.label(RichText::new(e).color(signal()));
-            }
-            Some(Ok(info)) => match (&info.defender, &info.defender_error) {
-                (Some(d), _) => {
-                    let age = |t: &Option<Time>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
-                    let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
-                    ui.vertical(|ui| {
+        // Defender
+        let defender = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone());
+        let (summary, color) = match (&self.info, &defender) {
+            (None, _) => ("reading…".to_string(), dim()),
+            (Some(Err(e)), _) => (e.clone(), signal()),
+            (_, Some(d)) if !d.rtp => ("real-time protection is off".to_string(), signal()),
+            (_, Some(d)) => (format!("On  ·  quick scan {}", d.quick.map(|t| short_ago(now, t)).unwrap_or_else(|| "never".into())), ok()),
+            (_, None) => ("can't read Defender".to_string(), signal()),
+        };
+        let quick_running = self.is_running("scan-quick");
+        let (open, act) = section_row(ui, &mut self.open_sections, "defender", "Defender", &summary, color, (!quick_running).then_some("Quick scan"));
+        if act {
+            want = Some(script("scan-quick", "Quick scan", maint::quick_scan_script(), false, 60));
+        }
+        if open {
+            section_body(ui, |ui| {
+                match (&self.info, &defender) {
+                    (Some(Ok(_)), Some(d)) => {
+                        let age = |t: &Option<Time>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
+                        let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
                         kv(ui, "Real-time protection", if d.rtp { "on" } else { "off" }, !d.rtp);
                         kv(ui, "Virus definitions", &format!("{}  ·  updated {}", d.sig_version, age(&d.sig_updated)), sig_old);
                         kv(ui, "Last quick scan", &age(&d.quick), false);
                         kv(ui, "Last full scan", &age(&d.full), false);
                         kv(ui, "Detections in history", &d.detections.to_string(), false);
+                    }
+                    (Some(Ok(info)), None) => {
+                        ui.label(RichText::new(format!("Can't read Defender: {}", info.defender_error.as_deref().unwrap_or("unknown error"))).color(signal()));
+                    }
+                    _ => {}
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for (id, label, s, wait) in [
+                        ("scan-full", "Full scan", maint::full_scan_script(), 600),
+                        ("defs", "Update definitions", maint::definitions_script(), 30),
+                    ] {
+                        if self.is_running(id) {
+                            ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(dim()));
+                        } else if ui.add(flat_button(label, false)).clicked() {
+                            want = Some(script(id, label, s, false, wait));
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.info_job.is_some() {
+                            ui.label(RichText::new("reading…").color(dim()));
+                        } else if text_button(ui, "Refresh").clicked() {
+                            self.refresh_info(&ctx);
+                        }
+                    });
+                });
+            });
+        }
+
+        // Windows Update
+        let p = maint::pause();
+        let (summary, bad) = match (p.active(), p.end) {
+            (true, Some(end)) => {
+                let left = (end - now).num_days();
+                (format!("Paused until {}  ·  {left} days left", end.format("%d %b")), left <= 3)
+            }
+            _ => ("Not paused".to_string(), false),
+        };
+        let (open, act) = section_row(ui, &mut self.open_sections, "windows-update", "Windows Update", &summary, if bad { signal() } else { dim() }, Some("Open"));
+        if act {
+            let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
+        }
+        if open {
+            section_body(ui, |ui| {
+                if let (Some(start), true) = (p.start, p.active()) {
+                    kv(ui, "Paused since", &start.format("%d %b %Y").to_string(), false);
+                }
+                kv(ui, "Installing", &maint::install_mode(), false);
+            });
+        }
+
+        // System Restore
+        let (running_list, running_create) = (self.is_running("restore-list"), self.is_running("restore-create"));
+        let (open, act) = section_row(ui, &mut self.open_sections, "restore", "System Restore", "Restore points let Windows go back to an earlier state", dim(), (!running_list).then_some("Show…"));
+        if act {
+            want = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
+        }
+        if open {
+            section_body(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if !running_create && ui.add(flat_button("Create one now…", false)).clicked() {
+                        want = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
+                    }
+                    if ui.add(flat_button("Open System Restore", false)).on_hover_text("Windows' own tool for going back to a restore point").clicked() {
+                        let _ = std::process::Command::new("rstrui.exe").spawn();
+                    }
+                });
+                ui.label(RichText::new("Listing and creating restore points needs admin. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
+            });
+        }
+
+        // Hardware
+        let summary = match &self.hardware {
+            Some(Ok(0)) => "No hardware errors in 30 days".to_string(),
+            Some(Ok(n)) => format!("{n} corrected error{} in 30 days", if *n == 1 { "" } else { "s" }),
+            Some(Err(_)) => "can't read the event log".to_string(),
+            None => "reading…".to_string(),
+        };
+        let (open, _) = section_row(ui, &mut self.open_sections, "hardware", "Hardware", &summary, dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). Corrected errors were fixed by the hardware itself. New ones also show up in Findings.").color(dim()).size(12.5));
+            });
+        }
+
+        // Gaming
+        let gaming = maint::gaming();
+        let short = |name: &'static str| if name.starts_with("Hardware-accelerated") { "GPU scheduling" } else { name };
+        let summary = gaming.iter().map(|g| format!("{} {}", short(g.name), match g.on { Some(true) => "on", Some(false) => "off", None => "not set" })).collect::<Vec<_>>().join("  ·  ");
+        let (open, _) = section_row(ui, &mut self.open_sections, "gaming", "Gaming", &summary, dim(), None);
+        if open {
+            section_body(ui, |ui| {
+                for g in gaming {
+                    ui.horizontal(|ui| {
+                        fixed(ui, LABEL_W, |ui| {
+                            ui.label(RichText::new(short(g.name)).color(dim())).on_hover_text(g.name);
+                        });
+                        fixed(ui, 60.0, |ui| {
+                            ui.label(RichText::new(match g.on {
+                                Some(true) => "on",
+                                Some(false) => "off",
+                                None => "not set",
+                            }));
+                        });
+                        if text_button(ui, "Open settings").clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
+                        }
                     });
                 }
-                (None, e) => {
-                    ui.label(RichText::new(format!("Can't read Defender: {}", e.as_deref().unwrap_or("unknown error"))).color(signal()));
-                }
-            },
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (id, label, s, wait) in [
-                ("scan-quick", "Quick scan", maint::quick_scan_script(), 60),
-                ("scan-full", "Full scan", maint::full_scan_script(), 600),
-                ("defs", "Update definitions", maint::definitions_script(), 30),
-            ] {
-                if self.is_running(id) {
-                    ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(dim()));
-                } else if ui.add(flat_button(label, false)).clicked() {
-                    want = Some(script(id, label, s, false, wait));
-                }
-                ui.add_space(4.0);
-            }
-        });
-        ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
-
-        separator(ui);
-        ui.horizontal(|ui| {
-            group_heading(ui, "Windows Update");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Open Windows Update").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
-                }
-            });
-        });
-        let p = maint::pause();
-        ui.vertical(|ui| {
-            let paused = match (p.active(), p.end) {
-                (true, Some(end)) => {
-                    let left = (end - now).num_days();
-                    let started = p.start.map(|s| format!(", paused since {}", s.format("%d %b"))).unwrap_or_default();
-                    (format!("paused until {} ({left} days left{started})", end.format("%d %b %Y")), left <= 3)
-                }
-                _ => ("not paused".to_string(), false),
-            };
-            kv(ui, "Updates", &paused.0, paused.1);
-            kv(ui, "Installing", &maint::install_mode(), false);
-        });
-
-        separator(ui);
-        let mut want_restore: Option<Pending> = None;
-        let restore_buttons = |ui: &mut egui::Ui, want: &mut Option<Pending>, running_list: bool, running_create: bool| {
-            if text_button(ui, "Open System Restore").on_hover_text("Windows' own tool for going back to a restore point").clicked() {
-                let _ = std::process::Command::new("rstrui.exe").spawn();
-            }
-            ui.add_space(12.0);
-            if !running_create && text_button(ui, "Create one now…").clicked() {
-                *want = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
-            }
-            ui.add_space(12.0);
-            if !running_list && text_button(ui, "Show restore points…").clicked() {
-                *want = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
-            }
-        };
-        let (running_list, running_create) = (self.is_running("restore-list"), self.is_running("restore-create"));
-        let narrow = ui.available_width() < 760.0;
-        ui.horizontal(|ui| {
-            group_heading(ui, "System Restore");
-            if !narrow {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| restore_buttons(ui, &mut want_restore, running_list, running_create));
-            }
-        });
-        if narrow {
-            ui.horizontal(|ui| restore_buttons(ui, &mut want_restore, running_list, running_create));
-        }
-        ui.label(RichText::new("Restore points let Windows go back to an earlier state. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
-        if want_restore.is_some() {
-            self.pending = want_restore;
-        }
-        if let Some(Ok(n)) = &self.hardware {
-            separator(ui);
-            group_heading(ui, "Hardware");
-            ui.vertical(|ui| {
-                kv(ui, "Hardware errors, last 30 days", &n.to_string(), false);
-            });
-            ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). New ones also show up in Findings.").color(dim()).size(12.5));
-        }
-
-        separator(ui);
-        group_heading(ui, "Gaming");
-        for g in maint::gaming() {
-            ui.horizontal(|ui| {
-                fixed(ui, LABEL_W, |ui| {
-                    ui.label(RichText::new(g.name).color(dim()));
-                });
-                fixed(ui, 60.0, |ui| {
-                    ui.label(RichText::new(match g.on {
-                        Some(true) => "on",
-                        Some(false) => "off",
-                        None => "not set",
-                    }));
-                });
-                if text_button(ui, "Open settings").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
-                }
+                ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(dim()).size(12.5));
             });
         }
-        ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(dim()).size(12.5));
 
-        separator(ui);
+        // Drivers
         let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);
-        ui.horizontal(|ui| {
-            group_heading(ui, "Drivers (not from Microsoft)");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let summary = if self.drivers.is_some() { format!("{driver_count} not from Microsoft") } else { "reading…".into() };
+        let (open, _) = section_row(ui, &mut self.open_sections, "drivers", "Drivers", &summary, dim(), None);
+        if open {
+            section_body(ui, |ui| {
                 if driver_count > 0 && text_button(ui, &if self.show_all_drivers { "show main hardware only".to_string() } else { format!("show all {driver_count}") }).clicked() {
                     self.show_all_drivers = !self.show_all_drivers;
                 }
-            });
-        });
-        match &self.drivers {
-            Some(list) if list.is_empty() => {
-                ui.label(RichText::new("Can't read the driver list.").color(signal()));
-            }
-            Some(list) => {
-                {
-                    let mut list: Vec<&maint::Driver> = list.iter().filter(|d| self.show_all_drivers || driver_kind(&d.class).1).collect();
-                    list.sort_by_key(|d| (driver_kind(&d.class).0, d.name.clone()));
-                    let w = ui.available_width();
-                    let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 110.0);
-                    let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
-                    for d in list {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                ui.add_space(4.0);
+                match &self.drivers {
+                    Some(list) if list.is_empty() => {
+                        ui.label(RichText::new("Can't read the driver list.").color(signal()));
+                    }
+                    Some(list) => {
+                        {
+                            let mut list: Vec<&maint::Driver> = list.iter().filter(|d| self.show_all_drivers || driver_kind(&d.class).1).collect();
+                            list.sort_by_key(|d| (driver_kind(&d.class).0, d.name.clone()));
+                            let w = ui.available_width();
+                            let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 110.0);
+                            let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
+                            for d in list {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                                }
+                                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                                fixed(&mut row, class_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(dim())).truncate());
+                                });
+                                fixed(&mut row, name_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&d.name).color(fg())).truncate());
+                                });
+                                fixed(&mut row, provider_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&d.provider).color(dim())).truncate());
+                                });
+                                fixed(&mut row, version_w, |ui| {
+                                    ui.label(RichText::new(&d.version).color(fg()));
+                                });
+                                fixed(&mut row, date_w, |ui| {
+                                    ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(dim()));
+                                });
+                                resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
+                            }
                         }
-                        let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                        fixed(&mut row, class_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(dim())).truncate());
-                        });
-                        fixed(&mut row, name_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&d.name).color(fg())).truncate());
-                        });
-                        fixed(&mut row, provider_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&d.provider).color(dim())).truncate());
-                        });
-                        fixed(&mut row, version_w, |ui| {
-                            ui.label(RichText::new(&d.version).color(fg()));
-                        });
-                        fixed(&mut row, date_w, |ui| {
-                            ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(dim()));
-                        });
-                        resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
+                    }
+                    None => {
+                        ui.label(RichText::new("reading…").color(dim()));
                     }
                 }
-            }
-            None => {
-                ui.label(RichText::new("reading…").color(dim()));
-            }
+
+            });
         }
 
         if want.is_some() {
@@ -1343,177 +1360,194 @@ impl App {
             after: After::RefreshMaint,
         };
         let mut ignore: Option<std::path::PathBuf> = None;
-        ui.horizontal(|ui| {
-            let summary = match &self.leftovers {
-                None => "Folders left behind by removed apps: ones that no installed program, driver, service or running app uses.".to_string(),
-                Some(list) if list.is_empty() => "Nothing left behind.".to_string(),
-                Some(list) => format!(
-                    "{} folders, {} in total. Check each before deleting: some belong to apps that are still installed.",
-                    list.len(),
-                    leftovers::human_size(list.iter().map(|l| l.bytes).sum())
-                ),
-            };
-            fixed(ui, (ui.available_width() - 140.0).max(100.0), |ui| {
-                ui.add(egui::Label::new(RichText::new(summary).color(dim())).truncate());
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.leftovers_job.is_some() {
-                    ui.label(RichText::new("scanning…").color(dim()));
-                } else if ui.add(flat_button(if self.leftovers.is_some() { "Scan again" } else { "Scan" }, false)).clicked() {
-                    self.scan_leftovers(&ctx);
-                }
-            });
-        });
-        separator(ui);
-        match &self.leftovers {
-            Some(list) if !list.is_empty() => {
-                let w = ui.available_width();
-                let (size_w, date_w, actions_w) = (90.0, 100.0, 210.0);
-                let path_w = (w - size_w - date_w - actions_w - 3.0 * ui.spacing().item_spacing.x).max(200.0);
-                for l in list {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
-                    if ui.rect_contains_pointer(rect) {
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+        let summary = match &self.leftovers {
+            None => "scanning…".to_string(),
+            Some(list) if list.is_empty() => "Nothing left behind".to_string(),
+            Some(list) => format!("{} folders  ·  {}", list.len(), leftovers::human_size(list.iter().map(|l| l.bytes).sum())),
+        };
+        let scanning = self.leftovers_job.is_some();
+        let (open_left, act) = section_row(ui, &mut self.open_sections, "leftovers", "Leftover folders", &summary, dim(), (!scanning).then_some("Scan again"));
+        if act {
+            self.scan_leftovers(&ctx);
+        }
+        if open_left {
+            section_body(ui, |ui| {
+                ui.label(RichText::new("Folders no installed program, driver, service or running app uses. Check each before deleting: some belong to apps that are still installed.").color(dim()).size(12.5));
+                ui.add_space(6.0);
+                match &self.leftovers {
+                    Some(list) if !list.is_empty() => {
+                        let w = ui.available_width();
+                        let (size_w, date_w, actions_w) = (90.0, 100.0, 210.0);
+                        let path_w = (w - size_w - date_w - actions_w - 3.0 * ui.spacing().item_spacing.x).max(200.0);
+                        let shown_count = if self.show_all_leftovers { list.len() } else { list.len().min(5) };
+                        for l in &list[..shown_count] {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                            let hovered = ui.rect_contains_pointer(rect);
+                            if hovered {
+                                ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                            }
+                            let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                            let shown = l.path.display().to_string();
+                            fixed(&mut row, path_w, |ui| {
+                                let name = l.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| shown.clone());
+                                let home = std::env::var("USERPROFILE").unwrap_or_default();
+                                let place = l.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                                let place = if !home.is_empty() && place.eq_ignore_ascii_case(&home) {
+                                "your user folder".to_string()
+                            } else if !home.is_empty() && place.starts_with(&home) {
+                                format!("~{}", &place[home.len()..])
+                            } else {
+                                place
+                            };
+                                ui.label(RichText::new(name).color(fg()));
+                                ui.add(egui::Label::new(RichText::new(place).color(dim()).size(12.5)).truncate()).on_hover_text(&shown);
+                            });
+                            fixed(&mut row, size_w, |ui| {
+                                ui.label(RichText::new(leftovers::human_size(l.bytes)).color(fg()));
+                            });
+                            fixed(&mut row, date_w, |ui| {
+                                ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(dim()));
+                            });
+                            let id = format!("leftover-{shown}");
+                            row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.is_running(&id) {
+                                    ui.label(RichText::new("deleting…").color(dim()));
+                                    return;
+                                }
+                                // Shown on the row under the pointer only, so the list stays readable.
+                                if !hovered {
+                                    return;
+                                }
+                                if text_button(ui, "Delete…").clicked() {
+                                    let admin = leftovers::needs_admin(&l.path);
+                                    let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
+                                    p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
+                                    want = Some(p);
+                                }
+                                ui.add_space(12.0);
+                                if text_button(ui, "Ignore").clicked() {
+                                    ignore = Some(l.path.clone());
+                                }
+                                ui.add_space(12.0);
+                                if text_button(ui, "Open").clicked() {
+                                    let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
+                                }
+                            });
+                        }
+                        if list.len() > 5 && text_button(ui, &if self.show_all_leftovers { "show the largest 5".to_string() } else { format!("show all {}", list.len()) }).clicked() {
+                            self.show_all_leftovers = !self.show_all_leftovers;
+                        }
                     }
-                    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                    let shown = l.path.display().to_string();
-                    fixed(&mut row, path_w, |ui| {
-                        ui.add(egui::Label::new(RichText::new(&shown).color(fg())).truncate());
-                    });
-                    fixed(&mut row, size_w, |ui| {
-                        ui.label(RichText::new(leftovers::human_size(l.bytes)).color(fg()));
-                    });
-                    fixed(&mut row, date_w, |ui| {
-                        ui.label(RichText::new(l.modified.map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default()).color(dim()));
-                    });
-                    let id = format!("leftover-{shown}");
-                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.is_running(&id) {
-                            ui.label(RichText::new("deleting…").color(dim()));
-                            return;
-                        }
-                        if text_button(ui, "Delete…").clicked() {
-                            let admin = leftovers::needs_admin(&l.path);
-                            let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
-                            p.plan.summary = format!("Moves this folder ({}) to the Recycle Bin, so you can restore it if something needed it.", leftovers::human_size(l.bytes));
-                            want = Some(p);
-                        }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Ignore").clicked() {
-                            ignore = Some(l.path.clone());
-                        }
-                        ui.add_space(12.0);
-                        if text_button(ui, "Open").clicked() {
-                            let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
-                        }
-                    });
+                    _ => {}
                 }
-            }
-            _ => {}
-        }
-        if !self.st.deleted_leftovers.is_empty() {
-            separator(ui);
-            group_heading(ui, "Recently deleted");
-            ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(dim()).size(12.5));
-            ui.add_space(4.0);
-            for p in self.st.deleted_leftovers.clone() {
-                let id = format!("restore-{p}");
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.is_running(&id) {
-                            ui.label(RichText::new("restoring…").color(dim()));
-                        } else if text_button(ui, "Restore").clicked() {
-                            let path = std::path::PathBuf::from(&p);
-                            let mut a = script(&id, &format!("Restore {p}"), leftovers::restore_script(&path), leftovers::needs_admin(&path), 10);
-                            a.plan.summary = "Puts the folder back where it was, from the Recycle Bin.".into();
-                            want = Some(a);
-                        }
-                    });
-                });
-            }
-        }
-        if !self.st.ignored_leftovers.is_empty() {
-            separator(ui);
-            ui.horizontal(|ui| {
-                group_heading(ui, &format!("Ignored ({})", self.st.ignored_leftovers.len()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if text_button(ui, if self.show_ignored { "Hide" } else { "Show" }).clicked() {
-                        self.show_ignored = !self.show_ignored;
+                if !self.st.deleted_leftovers.is_empty() {
+                    separator(ui);
+                    group_heading(ui, "Recently deleted");
+                    ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(dim()).size(12.5));
+                    ui.add_space(4.0);
+                    for p in self.st.deleted_leftovers.clone() {
+                        let id = format!("restore-{p}");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.is_running(&id) {
+                                    ui.label(RichText::new("restoring…").color(dim()));
+                                } else if text_button(ui, "Restore").clicked() {
+                                    let path = std::path::PathBuf::from(&p);
+                                    let mut a = script(&id, &format!("Restore {p}"), leftovers::restore_script(&path), leftovers::needs_admin(&path), 10);
+                                    a.plan.summary = "Puts the folder back where it was, from the Recycle Bin.".into();
+                                    want = Some(a);
+                                }
+                            });
+                        });
                     }
-                });
-            });
-        }
-        if self.show_ignored && !self.st.ignored_leftovers.is_empty() {
-            let mut unignore: Option<String> = None;
-            for p in &self.st.ignored_leftovers {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(p).color(fg())).truncate());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if text_button(ui, "Unignore").clicked() {
-                            unignore = Some(p.clone());
-                        }
-                    });
-                });
-            }
-            if let Some(p) = unignore {
-                let _ = state::update(|s| s.ignored_leftovers.retain(|i| *i != p));
-                self.reload_state();
-                if self.leftovers.is_some() {
-                    self.scan_leftovers(&ctx);
                 }
-            }
-        }
-        if let Some(path) = ignore {
-            let p = path.display().to_string();
-            let _ = state::update(|s| s.ignored_leftovers.push(p.clone()));
-            if let Some(list) = &mut self.leftovers {
-                list.retain(|l| l.path != path);
-            }
-            self.reload_state();
+                if !self.st.ignored_leftovers.is_empty() {
+                    separator(ui);
+                    ui.horizontal(|ui| {
+                        group_heading(ui, &format!("Ignored ({})", self.st.ignored_leftovers.len()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, if self.show_ignored { "Hide" } else { "Show" }).clicked() {
+                                self.show_ignored = !self.show_ignored;
+                            }
+                        });
+                    });
+                }
+                if self.show_ignored && !self.st.ignored_leftovers.is_empty() {
+                    let mut unignore: Option<String> = None;
+                    for p in &self.st.ignored_leftovers {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(p).color(fg())).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if text_button(ui, "Unignore").clicked() {
+                                    unignore = Some(p.clone());
+                                }
+                            });
+                        });
+                    }
+                    if let Some(p) = unignore {
+                        let _ = state::update(|s| s.ignored_leftovers.retain(|i| *i != p));
+                        self.reload_state();
+                        if self.leftovers.is_some() {
+                            self.scan_leftovers(&ctx);
+                        }
+                    }
+                }
+                if let Some(path) = ignore {
+                    let p = path.display().to_string();
+                    let _ = state::update(|s| s.ignored_leftovers.push(p.clone()));
+                    if let Some(list) = &mut self.leftovers {
+                        list.retain(|l| l.path != path);
+                    }
+                    self.reload_state();
+                }
+
+            });
         }
 
-        separator(ui);
         if self.temp_sizes.is_none() && self.temp_job.is_none() {
             self.temp_job = Some(spawn_job(&ctx, || Ok(temp::sizes())));
         }
-        group_heading(ui, "Temporary files");
-        ui.label(RichText::new("Only files that haven't changed for a day are deleted, so nothing an open app is using goes. Files in use are skipped.").color(dim()).size(12.5));
-        ui.add_space(4.0);
-        let mb = |b: u64| leftovers::human_size(b);
-        match &self.temp_sizes {
-            None => {
-                ui.label(RichText::new("Measuring…").color(dim()));
-            }
-            Some(t) => {
-                let busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Your temp folder  ·  {}", mb(t.user))).color(fg()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !busy && text_button(ui, "Clean…").clicked() {
-                            let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
-                            p.plan.summary = "Deletes files apps left in your temp folder that haven't changed for a day.".into();
-                            want = Some(p);
-                        }
-                    });
-                });
+        let summary = match &self.temp_sizes {
+            None => "measuring…".to_string(),
+            Some(t) => format!("{} in your temp folder", leftovers::human_size(t.user)),
+        };
+        let temp_busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
+        let (open, act) = section_row(ui, &mut self.open_sections, "temp", "Temporary files", &summary, dim(), (!temp_busy && self.temp_sizes.is_some()).then_some("Clean…"));
+        if act {
+            let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
+            p.plan.summary = "Deletes files apps left in your temp folder that haven't changed for a day.".into();
+            want = Some(p);
+        }
+        if open {
+            section_body(ui, |ui| {
+                ui.label(RichText::new("Only files that haven't changed for a day are deleted, so nothing an open app is using goes. Files in use are skipped.").color(dim()).size(12.5));
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Windows' own temporary files").color(fg()));
-                    ui.label(RichText::new("needs admin").color(dim()).size(12.5));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !busy && text_button(ui, "Clean…").clicked() {
-                            let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
-                            p.plan.summary = "Deletes what's in Windows' temp folder and Windows Update's downloads that hasn't changed for a day. Windows downloads an update again if it still needs it. Windows Update is stopped for a moment while its folder is cleaned.".into();
-                            want = Some(p);
-                        }
-                    });
-                });
-                let windows = t.windows.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
-                let updates = t.updates.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
-                ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(dim()));
-                ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(dim()));
-            }
+                let mb = |b: u64| leftovers::human_size(b);
+                match &self.temp_sizes {
+                    None => {
+                        ui.label(RichText::new("Measuring…").color(dim()));
+                    }
+                    Some(t) => {
+                        let busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Windows' own temporary files").color(fg()));
+                            ui.label(RichText::new("needs admin").color(dim()).size(12.5));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !busy && text_button(ui, "Clean…").clicked() {
+                                    let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
+                                    p.plan.summary = "Deletes what's in Windows' temp folder and Windows Update's downloads that hasn't changed for a day. Windows downloads an update again if it still needs it. Windows Update is stopped for a moment while its folder is cleaned.".into();
+                                    want = Some(p);
+                                }
+                            });
+                        });
+                        let windows = t.windows.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
+                        let updates = t.updates.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
+                        ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(dim()));
+                        ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(dim()));
+                    }
+                }
+            });
         }
 
         if want.is_some() {
@@ -3111,7 +3145,6 @@ impl eframe::App for App {
                             Tab::Apps => self.apps_page(ui),
                             Tab::System => {
                                 self.maintenance_page(ui);
-                                ui.add_space(24.0);
                                 self.cleanup_page(ui);
                             }
                             Tab::Tweaks => self.optimize_page(ui),
@@ -3620,4 +3653,59 @@ fn apply_visuals(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = hover();
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
     ctx.set_visuals(v);
+}
+
+/// One line per section: name, a short status, its main button and an arrow; click to open it.
+/// Returns whether it's open and whether the button was pressed.
+fn section_row(ui: &mut egui::Ui, open_set: &mut std::collections::HashSet<String>, key: &str, title: &str, summary: &str, summary_color: Color32, action: Option<&str>) -> (bool, bool) {
+    let open = open_set.contains(key);
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(2), hover());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let mut acted = false;
+    let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+    let title_w = 180.0_f32.min(w * 0.3);
+    fixed(&mut row, title_w, |ui| {
+        ui.label(RichText::new(title).font(semibold(14.5)).color(fg()));
+    });
+    let right_w = if action.is_some() { 150.0 } else { 30.0 };
+    fixed(&mut row, (rect.width() - title_w - right_w - 16.0).max(60.0), |ui| {
+        ui.add(egui::Label::new(RichText::new(summary).color(summary_color)).truncate());
+    });
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if *ICONS.get().unwrap_or(&false) {
+            ui.label(RichText::new(if open { '\u{E70E}' } else { '\u{E70D}' }).font(icon_font(11.0)).color(dim()));
+        } else {
+            ui.label(RichText::new(if open { "hide" } else { "show" }).size(12.0).color(dim()));
+        }
+        if let Some(a) = action {
+            ui.add_space(10.0);
+            if ui.add(flat_button(a, false)).clicked() {
+                acted = true;
+            }
+        }
+    });
+    if resp.clicked() && !acted {
+        if open {
+            open_set.remove(key);
+        } else {
+            open_set.insert(key.to_string());
+        }
+    }
+    ui.add_space(2.0);
+    (open_set.contains(key), acted)
+}
+
+/// An opened section's details, indented under its name.
+fn section_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            add(ui);
+        });
+    });
+    ui.add_space(14.0);
 }
