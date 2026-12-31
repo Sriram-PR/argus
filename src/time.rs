@@ -48,7 +48,6 @@ impl Dur {
     pub fn milliseconds(n: i64) -> Self { Dur(SignedDuration::from_millis(n)) }
     pub fn seconds(n: i64) -> Self { Dur(SignedDuration::from_secs(n)) }
     pub fn minutes(n: i64) -> Self { Dur(SignedDuration::from_mins(n)) }
-    #[cfg(test)]
     pub fn hours(n: i64) -> Self { Dur(SignedDuration::from_hours(n)) }
     pub fn days(n: i64) -> Self { Dur(SignedDuration::from_hours(n * 24)) }
     pub fn num_minutes(&self) -> i64 { self.0.as_mins() }

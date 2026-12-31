@@ -3665,31 +3665,52 @@ fn figure_inner(ui: &mut egui::Ui, f: &Fig) -> bool {
 
 /// A week of check runs as ticks: short for fine, tall and red when a run found problems.
 fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
+    const SLOTS: usize = 7 * 24;
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), Sense::hover());
-    let strip = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 4.0), Vec2::new(w, 26.0));
-    let start = now - crate::time::Dur::days(7);
-    let span = (now - start).num_minutes().max(1) as f32;
-    let x_of = |t: Time| strip.left() + ((t - start).num_minutes() as f32 / span).clamp(0.0, 1.0) * w;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 124.0), Sense::hover());
     let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::ZERO, panel());
+    let inner = rect.shrink2(Vec2::new(18.0, 16.0));
+    let strip = egui::Rect::from_min_size(inner.min, Vec2::new(inner.width(), inner.height() - 22.0));
+    let start = now - crate::time::Dur::days(7);
+    // One slot per hour; a slot holds the worst run in it.
+    let mut slots: Vec<Option<u32>> = vec![None; SLOTS];
+    for r in runs.iter().filter(|r| r.time >= start && r.time <= now) {
+        let i = (((r.time - start).num_minutes() / 60) as usize).min(SLOTS - 1);
+        slots[i] = Some(slots[i].map_or(r.problems, |p| p.max(r.problems)));
+    }
+    let step = strip.width() / SLOTS as f32;
+    let x_of = |i: usize| strip.left() + step * (i as f32 + 0.5);
+    for (i, slot) in slots.iter().enumerate() {
+        let (h, c, width) = match slot {
+            None => (strip.height() * 0.22, line(), 1.0),
+            Some(0) => (strip.height() * 0.55, fg(), 1.5),
+            Some(_) => (strip.height(), signal(), 2.0),
+        };
+        let x = x_of(i);
+        p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() - h)], Stroke::new(width, c));
+    }
+    // Each label starts at that day's local midnight.
+    let since_midnight = now.format("%H").parse::<i64>().unwrap_or(0) * 60 + now.format("%M").parse::<i64>().unwrap_or(0);
+    let midnight = now - crate::time::Dur::minutes(since_midnight);
     for d in 0..7 {
-        let day = now - crate::time::Dur::days(6 - d);
-        let x = strip.left() + w * d as f32 / 7.0;
-        p.text(egui::pos2(x, strip.bottom() + 6.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), dim());
+        let day = midnight - crate::time::Dur::days(6 - d);
+        let x = strip.left() + strip.width() * (day - start).num_minutes() as f32 / (7.0 * 24.0 * 60.0);
+        p.text(egui::pos2(x, strip.bottom() + 8.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), dim());
     }
-    let recent: Vec<&state::Run> = runs.iter().filter(|r| r.time >= start).collect();
-    for r in &recent {
-        let x = x_of(r.time);
-        let (h, c) = if r.problems > 0 { (strip.height(), signal()) } else { (strip.height() * 0.55, dim()) };
-        p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() - h)], Stroke::new(1.5, c));
-    }
-    if recent.is_empty() {
-        p.text(strip.left_center(), egui::Align2::LEFT_CENTER, "Runs appear here from the next check.", FontId::proportional(13.0), dim());
+    if slots.iter().all(Option::is_none) {
+        p.text(strip.left_top(), egui::Align2::LEFT_TOP, "Runs appear here from the next check.", FontId::proportional(13.0), dim());
     }
     if let Some(pos) = resp.hover_pos() {
-        if let Some(r) = recent.iter().min_by_key(|r| (x_of(r.time) - pos.x).abs() as i32).filter(|r| (x_of(r.time) - pos.x).abs() < 6.0) {
-            let what = if r.problems == 0 { "all fine".to_string() } else { format!("{} problem{}", r.problems, if r.problems == 1 { "" } else { "s" }) };
-            resp.on_hover_text(format!("{}  ·  {what}", r.time.format("%a %d %b %H:%M")));
+        if strip.x_range().contains(pos.x) {
+            let i = (((pos.x - strip.left()) / step) as usize).min(SLOTS - 1);
+            let from = start + crate::time::Dur::hours(i as i64);
+            let what = match slots[i] {
+                None => "no check".to_string(),
+                Some(0) => "all fine".to_string(),
+                Some(n) => format!("{n} problem{}", if n == 1 { "" } else { "s" }),
+            };
+            resp.on_hover_text(format!("{}  ·  {what}", from.format("%a %d %b %H:00")));
         }
     }
 }
