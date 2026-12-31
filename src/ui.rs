@@ -10,11 +10,15 @@ pub const WINDOW_MUTEX: &str = "Local\\argus-window";
 pub const TITLE: &str = "argus";
 
 // Three greys for everything, plus one signal colour reserved for problems.
-const BG: Color32 = Color32::from_rgb(18, 18, 18);
-const FG: Color32 = Color32::from_rgb(230, 230, 230);
-const DIM: Color32 = Color32::from_rgb(125, 125, 125);
-const LINE: Color32 = Color32::from_rgb(44, 44, 44);
-const SIGNAL: Color32 = Color32::from_rgb(232, 98, 72);
+const BG: Color32 = Color32::from_rgb(12, 12, 13);
+const PANEL: Color32 = Color32::from_rgb(17, 17, 18);
+const HOVER: Color32 = Color32::from_rgb(25, 25, 27);
+const FG: Color32 = Color32::from_rgb(238, 238, 236);
+const DIM: Color32 = Color32::from_rgb(138, 138, 142);
+const FAINT: Color32 = Color32::from_rgb(74, 74, 78);
+/// Only for button and input outlines; sections are separated by space, not lines.
+const LINE: Color32 = Color32::from_rgb(42, 42, 45);
+const SIGNAL: Color32 = Color32::from_rgb(255, 69, 46);
 
 const ROW_H: f32 = 28.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
@@ -36,16 +40,48 @@ const CREDITS: &[(&str, &str, &str)] = &[
 
 fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
 
+/// Whether Windows' icon font loaded; without it the sidebar shows names only.
+static ICONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn icon_font(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
+
+/// Segoe Fluent Icons / MDL2 Assets glyphs.
+mod icon {
+    pub const HOME: char = '\u{E80F}';
+    pub const CHECKS: char = '\u{E9D5}';
+    pub const FINDINGS: char = '\u{EA80}';
+    pub const APPS: char = '\u{ECAA}';
+    pub const SYSTEM: char = '\u{E770}';
+    pub const TWEAKS: char = '\u{E9E9}';
+    pub const LOG: char = '\u{E81C}';
+    pub const SETTINGS: char = '\u{E713}';
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
-    Overview,
+    Home,
     Checks,
     Findings,
-    Maintenance,
-    Optimize,
-    Cleanup,
+    Apps,
+    System,
+    Tweaks,
     Log,
     Settings,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Home => "Home",
+            Tab::Checks => "Checks",
+            Tab::Findings => "Findings",
+            Tab::Apps => "Apps",
+            Tab::System => "System",
+            Tab::Tweaks => "Tweaks",
+            Tab::Log => "Log",
+            Tab::Settings => "Settings",
+        }
+    }
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -617,116 +653,202 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(2));
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(TITLE).font(semibold(16.0)).color(FG));
-            ui.add_space(24.0);
-            let nf = self.st.counts().2;
-            let findings = if nf > 0 { format!("Findings {nf}") } else { "Findings".into() };
-            for (t, label) in [(Tab::Overview, "Overview".to_string()), (Tab::Checks, "Checks".to_string()), (Tab::Findings, findings), (Tab::Maintenance, "Maintenance".into()), (Tab::Optimize, "Optimize".into()), (Tab::Cleanup, "Cleanup".into()), (Tab::Log, "Log".into()), (Tab::Settings, "Settings".into())] {
-                tab_link(ui, &mut self.tab, t, &label);
-                ui.add_space(14.0);
+            ui.add_space(10.0);
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter().rect_filled(mark, CornerRadius::ZERO, SIGNAL);
+            ui.add_space(4.0);
+            ui.label(RichText::new(TITLE).font(semibold(18.0)).color(FG));
+        });
+        ui.add_space(26.0);
+        let nf = self.st.counts().2;
+        for (t, glyph) in [
+            (Tab::Home, icon::HOME),
+            (Tab::Checks, icon::CHECKS),
+            (Tab::Findings, icon::FINDINGS),
+            (Tab::Apps, icon::APPS),
+            (Tab::System, icon::SYSTEM),
+            (Tab::Tweaks, icon::TWEAKS),
+            (Tab::Log, icon::LOG),
+            (Tab::Settings, icon::SETTINGS),
+        ] {
+            let badge = (t == Tab::Findings && nf > 0).then(|| nf.to_string());
+            if nav_item(ui, self.tab == t, glyph, t.title(), badge.as_deref()) {
+                self.tab = t;
             }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.add_space(6.0);
+            let w = ui.available_width() - 20.0;
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
                 if self.running.is_some() {
-                    ui.label(RichText::new("checking…").color(DIM));
-                } else if ui.add(flat_button("Check now", false)).clicked() {
+                    ui.add_sized(Vec2::new(w, 30.0), egui::Label::new(RichText::new("Checking…").color(DIM)));
+                } else if ui.add_sized(Vec2::new(w, 30.0), flat_button("Check now", false)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_check(&ctx);
                 }
-                ui.add_space(16.0);
-                let status = self.status_line();
-                let full = status.text().to_string();
-                ui.add(egui::Label::new(status).truncate()).on_hover_text(full);
+            });
+            ui.add_space(12.0);
+            let (ch, cc, _) = self.st.counts();
+            let problems = ch + cc;
+            let last = self.st.last_run.map(|t| t.format("%H:%M")).unwrap_or_else(|| "never".into());
+            let next = match (state::SingleInstance::is_running(tray::TRAY_MUTEX), self.st.next_run) {
+                (true, Some(n)) => format!("Next {}", n.format("%H:%M")),
+                (true, None) => "Next check not set".into(),
+                (false, _) => "Tray app closed: no automatic checks".into(),
+            };
+            for text in [next, format!("Checked {last}")] {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).wrap());
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                let (color, text) = if problems > 0 { (SIGNAL, format!("{problems} problem{}", if problems == 1 { "" } else { "s" })) } else { (FG, "All clear".into()) };
+                ui.painter().rect_filled(dot.shrink(1.0), CornerRadius::ZERO, color);
+                ui.label(RichText::new(text).size(12.5).color(color));
             });
         });
     }
 
-    fn status_line(&self) -> RichText {
-        let (ch, cc, _) = self.st.counts();
-        let last = self.st.last_run.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "never".into());
-        let tray_on = state::SingleInstance::is_running(tray::TRAY_MUTEX);
-        let next = match (tray_on, self.st.next_run) {
-            (true, Some(n)) => format!(", next {}", n.format("%H:%M")),
-            (true, None) => String::new(),
-            (false, _) => ", automatic checks off (tray app closed)".into(),
-        };
-        let problems = ch + cc;
-        if problems > 0 {
-            RichText::new(format!("{problems} problem{}  ·  checked {last}{next}", if problems == 1 { "" } else { "s" })).color(SIGNAL)
-        } else {
-            RichText::new(format!("checked {last}{next}")).color(DIM)
-        }
-    }
 
     fn overview_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.info.is_none() || self.hardware.is_none() {
             self.refresh_info(&ctx);
         }
+        if self.startup.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(30)) {
+            self.startup = Some((Instant::now(), startup::list()));
+        }
         let now = Time::now();
         let mut go: Option<Tab> = None;
-
-        let (ch, cc, nf) = self.st.counts();
+        let mut want: Option<Pending> = None;
+        let mut mute: Option<(String, String)> = None;
         let total = self.cfg.as_ref().map(|c| c.checks.len()).unwrap_or(0);
-        let last = self.st.last_run.map(|t| format!("checked {}", t.format("%H:%M"))).unwrap_or_else(|| "not checked yet".into());
-        let checks = match (ch, cc) {
-            _ if self.st.last_run.is_none() => (format!("{total} checks, not run yet"), false),
-            (0, 0) => (format!("All {total} checks fine"), false),
-            (c, 0) => (format!("{c} setting{} changed back", if c == 1 { "" } else { "s" }), true),
-            (0, n) => (format!("{n} check{} couldn't run", if n == 1 { "" } else { "s" }), true),
-            (c, n) => (format!("{c} changed back, {n} couldn't run"), true),
-        };
-        overview_row(ui, &checks.0, checks.1, &last, Tab::Checks, &mut go);
 
+        // The checks that need attention, each named, so the headline says what's wrong.
+        let problems: Vec<(Check, state::CheckResult)> = self
+            .cfg
+            .as_ref()
+            .map(|c| c.checks.iter().filter(|c| !self.st.is_muted(&c.id)).filter_map(|c| self.st.result(&c.id).filter(|r| r.status != Status::Ok).map(|r| (c.clone(), r.clone()))).collect())
+            .unwrap_or_default();
+        let (headline, color) = match (self.st.last_run, problems.len()) {
+            (None, _) => ("Not checked yet.".to_string(), FG),
+            (_, 0) => ("All clear.".to_string(), FG),
+            (_, n) => (format!("{n} problem{}.", if n == 1 { "" } else { "s" }), SIGNAL),
+        };
+        ui.label(RichText::new(headline).font(semibold(52.0)).color(color));
+        ui.add_space(6.0);
+        if problems.is_empty() {
+            let line = if self.st.last_run.is_some() { format!("All {total} checks are as you set them.") } else { format!("{total} checks will run shortly.") };
+            ui.label(RichText::new(line).size(15.0).color(FG));
+        }
+        let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
+        for (c, r) in problems.iter().take(3) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&c.name).size(15.0).color(FG));
+                ui.label(RichText::new(&r.detail).color(DIM));
+                ui.add_space(8.0);
+                if r.status == Status::Changed {
+                    if let Some(plan) = fix::plan(c, r) {
+                        if ui.add_enabled(!busy, flat_button("Fix…", false)).on_hover_text(&plan.summary).clicked() {
+                            want = Some(Pending { id: c.id.clone(), name: c.name.clone(), kind: "FIX", plan, wait_minutes: 10, after: After::Recheck });
+                        }
+                    }
+                }
+                if text_button(ui, "Mute").clicked() {
+                    mute = Some((c.id.clone(), c.name.clone()));
+                }
+            });
+        }
+        if problems.len() > 3 && text_button(ui, &format!("and {} more", problems.len() - 3)).clicked() {
+            go = Some(Tab::Checks);
+        }
+
+        ui.add_space(28.0);
+        ui.horizontal(|ui| {
+            group_heading(ui, "Check runs");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("last 7 days").size(12.0).color(FAINT));
+            });
+        });
+        timeline(ui, &self.st.runs, now);
+
+        ui.add_space(24.0);
+        let nf = self.st.counts().2;
         let latest = self.st.findings.iter().find(|f| !f.dismissed).map(|f| f.text.split(", runs ").next().unwrap_or(&f.text).to_string());
-        let findings = if nf == 0 { "No new findings".to_string() } else { format!("{nf} new finding{}", if nf == 1 { "" } else { "s" }) };
-        overview_row(ui, &findings, false, latest.as_deref().unwrap_or("new apps, drivers, services, tasks and hardware errors show up here"), Tab::Findings, &mut go);
-
         let p = maint::pause();
-        let (wu, wu_bad) = match (p.active(), p.end) {
-            (true, Some(end)) => (format!("Updates paused until {}", end.format("%d %b")), (end - now).num_days() <= 3),
-            _ => ("Updates not paused".to_string(), false),
-        };
-        let left = p.end.filter(|_| p.active()).map(|e| format!("{} days left  ·  ", (e - now).num_days())).unwrap_or_default();
-        overview_row(ui, &wu, wu_bad, &format!("{left}{}", maint::install_mode()), Tab::Maintenance, &mut go);
-
-        let (def, def_bad, def_sub) = match self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone()) {
-            Some(d) if !d.rtp => ("Defender real-time protection is off".to_string(), true, String::new()),
-            Some(d) => {
-                let full = d.full.map(|t| format!("full scan {}", short_ago(now, t))).unwrap_or_else(|| "no full scan yet".into());
-                let defs = d.sig_updated.map(|t| format!("definitions {}", short_ago(now, t))).unwrap_or_default();
-                ("Defender is on".to_string(), false, format!("{full}  ·  {defs}"))
-            }
-            None => ("Defender".to_string(), false, "reading…".to_string()),
-        };
-        overview_row(ui, &def, def_bad, &def_sub, Tab::Maintenance, &mut go);
-
-        let hw = match &self.hardware {
-            Some(Ok(0)) => "No hardware errors this month".to_string(),
-            Some(Ok(n)) => format!("{n} hardware error{} this month", if *n == 1 { "" } else { "s" }),
-            _ => "Hardware errors".to_string(),
-        };
-        overview_row(ui, &hw, false, "corrected errors Windows logged in the last 30 days", Tab::Maintenance, &mut go);
-
+        let defender = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone());
+        let disk = checks::disk_space("C:");
+        let starting: Vec<String> = self.startup.as_ref().map(|(_, l)| l.iter().filter(|e| e.enabled).map(|e| e.label().to_string()).collect()).unwrap_or_default();
+        let off = self.startup.as_ref().map(|(_, l)| l.iter().filter(|e| !e.enabled).count()).unwrap_or(0);
         let s = &self.st.settings;
-        let (aw_title, aw_sub) = match awake::wanted(s, now) {
-            awake::Want::Off => ("Keep awake is off".to_string(), "the PC sleeps as usual".to_string()),
-            w => (
-                if w == awake::Want::SystemAndDisplay { "Keeping the PC and screen awake" } else { "Keeping the PC awake" }.to_string(),
-                s.awake_until.map(|u| format!("until {}", u.format("%H:%M"))).unwrap_or_else(|| "until you turn it off".into()),
-            ),
+        let plugged = !crate::game::on_battery();
+        let turbo = optimize::find("battery-turbo").map(|t| optimize::state(t) == optimize::State::On).unwrap_or(false);
+        let healthy = self.st.disk_health.values().filter(|h| h.eq_ignore_ascii_case("healthy")).count();
+        let disks = self.st.disk_health.len();
+        let hw = match &self.hardware {
+            Some(Ok(n)) => format!("{n} corrected hardware error{} in 30 days", if *n == 1 { "" } else { "s" }),
+            _ => String::new(),
         };
-        overview_row(ui, &aw_title, false, &aw_sub, Tab::Settings, &mut go);
+        let figs = [
+            Fig { value: nf.to_string(), unit: "", label: if nf == 1 { "new finding" } else { "new findings" }.into(), note: latest.unwrap_or_else(|| "nothing new".into()), bad: false, tab: Tab::Findings },
+            match (p.active(), p.end) {
+                (true, Some(end)) => {
+                    let left = (end - now).num_days().max(0);
+                    Fig { value: left.to_string(), unit: if left == 1 { "day" } else { "days" }, label: "updates stay paused".into(), note: format!("until {}", end.format("%d %b")), bad: left <= 3, tab: Tab::System }
+                }
+                _ => Fig { value: "Off".into(), unit: "", label: "update pause".into(), note: maint::install_mode(), bad: false, tab: Tab::System },
+            },
+            match &defender {
+                Some(d) if !d.rtp => Fig { value: "Off".into(), unit: "", label: "Defender".into(), note: "real-time protection is off".into(), bad: true, tab: Tab::System },
+                Some(d) => Fig { value: "On".into(), unit: "", label: "Defender".into(), note: d.quick.map(|t| format!("quick scan {}", short_ago(now, t))).unwrap_or_else(|| "no scan yet".into()), bad: false, tab: Tab::System },
+                None => Fig { value: "…".into(), unit: "", label: "Defender".into(), note: "reading".into(), bad: false, tab: Tab::System },
+            },
+            match disk {
+                Some((free, total)) => {
+                    let gb = |b: u64| b / 1024u64.pow(3);
+                    Fig { value: gb(free).to_string(), unit: "GB", label: "free on C:".into(), note: format!("of {} GB", gb(total)), bad: free < 20 * 1024u64.pow(3), tab: Tab::System }
+                }
+                None => Fig { value: "?".into(), unit: "", label: "free on C:".into(), note: "can't read the drive".into(), bad: false, tab: Tab::System },
+            },
+            Fig { value: starting.len().to_string(), unit: "", label: "start with Windows".into(), note: if starting.is_empty() { format!("{off} turned off") } else { starting.join(", ") }, bad: false, tab: Tab::Apps },
+            Fig {
+                value: if plugged { "dGPU" } else { "iGPU" }.into(),
+                unit: "",
+                label: if plugged { "graphics, plugged in" } else { "graphics, on battery" }.into(),
+                note: match s.gpu_by_power.len() {
+                    0 => "no apps set by power source".into(),
+                    n => format!("{n} app{} set by power source", if n == 1 { "" } else { "s" }),
+                },
+                bad: false,
+                tab: Tab::Settings,
+            },
+            Fig { value: if turbo { "Off" } else { "On" }.into(), unit: "", label: "turbo on battery".into(), note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() }, bad: false, tab: Tab::Tweaks },
+            Fig { value: healthy.to_string(), unit: if disks > 0 && healthy == disks { "healthy" } else { "" }, label: if disks == 1 { "disk" } else { "disks" }.into(), note: hw, bad: disks > 0 && healthy < disks, tab: Tab::System },
+        ];
+        for row in figs.chunks(4) {
+            ui.columns(4, |cols| {
+                for (col, f) in cols.iter_mut().zip(row) {
+                    if figure(col, f) {
+                        go = Some(f.tab);
+                    }
+                }
+            });
+            ui.add_space(14.0);
+        }
 
-        let cleanup = match &self.leftovers {
-            Some(l) if l.is_empty() => "No leftover folders".to_string(),
-            Some(l) => format!("{} leftover folders, {}", l.len(), leftovers::human_size(l.iter().map(|x| x.bytes).sum())),
-            None => "Leftover folders".to_string(),
-        };
-        overview_row(ui, &cleanup, false, if self.leftovers.is_some() { "from apps you've removed" } else { "open Cleanup to scan" }, Tab::Cleanup, &mut go);
-
+        if let Some((id, name)) = mute {
+            self.set_muted(&id, true, &name);
+        }
+        if want.is_some() {
+            self.pending = want;
+        }
         if let Some(t) = go {
             self.tab = t;
         }
@@ -839,7 +961,7 @@ impl App {
             if fine && q.is_empty() {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
@@ -876,7 +998,7 @@ impl App {
                 // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
                 let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                 }
                 // A child UI drawn into the row's already-reserved rect, so the row isn't laid out twice.
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
@@ -1035,84 +1157,6 @@ impl App {
         });
 
         separator(ui);
-        let mut want_update: Option<Pending> = None;
-        let busy = self.actions.iter().any(|a| a.id.starts_with("winget-"));
-        ui.horizontal(|ui| {
-            group_heading(ui, "App updates");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.app_updates_job.is_some() {
-                    ui.label(RichText::new("checking…").color(DIM));
-                } else if busy {
-                    ui.label(RichText::new("updating…").color(DIM));
-                } else {
-                    if let Some(Ok(list)) = &self.app_updates {
-                        let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
-                        if ids.len() > 1 && text_button(ui, &format!("Update all {}…", ids.len())).clicked() {
-                            want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
-                        }
-                        ui.add_space(12.0);
-                    }
-                    if text_button(ui, if self.app_updates.is_some() { "Check again" } else { "Check for app updates" }).clicked() {
-                        self.app_updates_job = Some(spawn_job(&ctx, winget::list));
-                    }
-                }
-            });
-        });
-        match &self.app_updates {
-            None => {
-                ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(DIM).size(12.5));
-            }
-            Some(Err(e)) => {
-                ui.label(RichText::new(e).color(SIGNAL));
-            }
-            Some(Ok(list)) if list.is_empty() => {
-                ui.label(RichText::new("Everything winget knows about is up to date.").color(DIM));
-            }
-            Some(Ok(list)) => {
-                let w = ui.available_width();
-                let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
-                let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
-                let skip_list = self.st.settings.winget_skip.clone();
-                let mut toggle_skip: Option<String> = None;
-                for u in list {
-                    let skipped = skip_list.contains(&u.id);
-                    let col = if skipped { DIM } else { FG };
-                    ui.horizontal(|ui| {
-                        fixed(ui, name_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
-                        });
-                        fixed(ui, ver_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
-                        });
-                        fixed(ui, src_w, |ui| {
-                            ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(DIM).size(12.5));
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if skipped {
-                                if text_button(ui, "Unskip").clicked() {
-                                    toggle_skip = Some(u.id.clone());
-                                }
-                                return;
-                            }
-                            if !busy && text_button(ui, "Update…").clicked() {
-                                want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
-                            }
-                            ui.add_space(12.0);
-                            if text_button(ui, "Skip").on_hover_text("Leave this app out of App updates, Update all included").clicked() {
-                                toggle_skip = Some(u.id.clone());
-                            }
-                        });
-                    });
-                }
-                if let Some(id) = toggle_skip {
-                    self.toggle_skip(&id);
-                }
-            }
-        }
-        if want_update.is_some() {
-            self.pending = want_update;
-        }
-        separator(ui);
         let mut want_restore: Option<Pending> = None;
         ui.horizontal(|ui| {
             group_heading(ui, "System Restore");
@@ -1188,7 +1232,7 @@ impl App {
                     for d in list {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                         if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                         fixed(&mut row, class_w, |ui| {
@@ -1265,7 +1309,7 @@ impl App {
                 for l in list {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                     if ui.rect_contains_pointer(rect) {
-                        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                        ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                     }
                     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                     let shown = l.path.display().to_string();
@@ -1406,129 +1450,6 @@ impl App {
                 ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(DIM));
                 ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(DIM));
             }
-        }
-
-        separator(ui);
-        if self.store_apps.is_none() {
-            self.scan_store_apps(&ctx);
-        }
-        let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
-        let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
-        let matches = |part: &str, names: &[&str]| regex::Regex::new(&format!("(?i){part}")).is_ok_and(|re| names.iter().any(|n| re.is_match(n)));
-        ui.horizontal(|ui| {
-            group_heading(ui, "Preinstalled apps");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.is_running("remove-apps") {
-                    ui.label(RichText::new("removing…").color(DIM));
-                } else if !self.remove_pick.is_empty() && ui.add(flat_button(&format!("Remove {}…", self.remove_pick.len()), true)).clicked() {
-                    let names: Vec<String> = match &self.store_apps {
-                        Some(Ok(installed)) => apps::present(installed).into_iter().filter(|(p, _)| self.remove_pick.contains(p.label)).flat_map(|(_, n)| n).collect(),
-                        _ => vec![],
-                    };
-                    let labels: Vec<&str> = self.remove_pick.iter().copied().collect();
-                    let mut p = script("remove-apps", &format!("Remove {}", labels.join(", ")), fix::remove_store_apps_script(&names), true, 15);
-                    p.plan.summary = "Removes them for all accounts and from the default apps new accounts get. They stay in this list, marked removed, with Open in Store to reinstall. argus tells you if Windows brings one back.".into();
-                    self.removing = names;
-                    want = Some(p);
-                }
-            });
-        });
-        ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(DIM).size(12.5));
-        ui.add_space(6.0);
-        let mut unwatch: Vec<String> = vec![];
-        let mut rewatch: Vec<String> = vec![];
-        let mut used: Vec<String> = vec![];
-        match &self.store_apps {
-            None => {
-                ui.label(RichText::new("Listing apps…").color(DIM));
-            }
-            Some(Err(e)) => {
-                ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(SIGNAL));
-            }
-            Some(Ok(installed)) => {
-                let mut any = false;
-                for p in apps::PREINSTALLED {
-                    let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
-                    let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
-                    let u_parts: Vec<String> = unwatched.iter().filter(|u| matches(u, p.names)).cloned().collect();
-                    used.extend(w_parts.iter().chain(u_parts.iter()).cloned());
-                    if inst.is_empty() && w_parts.is_empty() && u_parts.is_empty() {
-                        continue;
-                    }
-                    any = true;
-                    ui.horizontal(|ui| {
-                        if !inst.is_empty() {
-                            let mut on = self.remove_pick.contains(p.label);
-                            if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
-                                if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
-                            }
-                            ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(DIM).size(12.5)).truncate());
-                            return;
-                        }
-                        ui.add(egui::Label::new(RichText::new(p.label).color(DIM)).truncate());
-                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(DIM).size(12.5));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if w_parts.is_empty() {
-                                if text_button(ui, "Watch again").clicked() {
-                                    rewatch.extend(u_parts.iter().cloned());
-                                }
-                            } else if text_button(ui, "Stop watching").on_hover_text("For an app you want to reinstall and keep").clicked() {
-                                unwatch.extend(w_parts.iter().cloned());
-                            }
-                            ui.add_space(12.0);
-                            if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
-                                let url = format!("ms-windows-store://search/?query={}", p.label.replace(' ', "%20").replace('&', "%26"));
-                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
-                            }
-                        });
-                    });
-                }
-                if !any {
-                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
-                }
-            }
-        }
-        // Watched apps that aren't on argus's list, like ones written into checks.toml by hand.
-        let mut others: Vec<(String, bool)> = watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
-        others.sort_by_key(|(p, _)| p.to_lowercase());
-        if !others.is_empty() {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Other removed apps argus watches ({})", others.iter().filter(|o| o.1).count())).color(DIM));
-                if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
-                    self.show_watched_apps = !self.show_watched_apps;
-                }
-            });
-            if self.show_watched_apps {
-                for (part, on) in &others {
-                    let plain = part.replace('\\', "");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&plain).color(if *on { FG } else { DIM })).truncate()).on_hover_text(part);
-                        if !on {
-                            ui.label(RichText::new("not watched").color(DIM).size(12.5));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if *on {
-                                if text_button(ui, "Stop watching").clicked() {
-                                    unwatch.push(part.clone());
-                                }
-                            } else if text_button(ui, "Watch again").clicked() {
-                                rewatch.push(part.clone());
-                            }
-                            ui.add_space(12.0);
-                            if text_button(ui, "Open in Store").clicked() {
-                                let _ = std::process::Command::new("explorer.exe").arg(format!("ms-windows-store://search/?query={}", plain.replace(' ', "%20"))).spawn();
-                            }
-                        });
-                    });
-                }
-            }
-        }
-        if !unwatch.is_empty() {
-            self.set_app_watch(&unwatch, false);
-        }
-        if !rewatch.is_empty() {
-            self.set_app_watch(&rewatch, true);
         }
 
         if want.is_some() {
@@ -2057,7 +1978,7 @@ impl App {
                         let added = listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), if added { Sense::hover() } else { Sense::click() });
                         if resp.hovered() && !added {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(26, 26, 26));
+                            ui.painter().rect_filled(rect, CornerRadius::ZERO, HOVER);
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))).layout(Layout::top_down(Align::Min)));
@@ -2162,6 +2083,237 @@ impl App {
         }
     }
 
+    fn apps_page(&mut self, ui: &mut egui::Ui) {
+        let mut want: Option<Pending> = None;
+        self.startup_section(ui, &mut want);
+        if want.is_some() {
+            self.pending = want;
+        }
+        separator(ui);
+        self.preinstalled_section(ui);
+        separator(ui);
+        self.app_updates_section(ui);
+    }
+
+    fn app_updates_section(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut want_update: Option<Pending> = None;
+        let busy = self.actions.iter().any(|a| a.id.starts_with("winget-"));
+        ui.horizontal(|ui| {
+            group_heading(ui, "App updates");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.app_updates_job.is_some() {
+                    ui.label(RichText::new("checking…").color(DIM));
+                } else if busy {
+                    ui.label(RichText::new("updating…").color(DIM));
+                } else {
+                    if let Some(Ok(list)) = &self.app_updates {
+                        let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
+                        if ids.len() > 1 && text_button(ui, &format!("Update all {}…", ids.len())).clicked() {
+                            want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
+                        }
+                        ui.add_space(12.0);
+                    }
+                    if text_button(ui, if self.app_updates.is_some() { "Check again" } else { "Check for app updates" }).clicked() {
+                        self.app_updates_job = Some(spawn_job(&ctx, winget::list));
+                    }
+                }
+            });
+        });
+        match &self.app_updates {
+            None => {
+                ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(DIM).size(12.5));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(SIGNAL));
+            }
+            Some(Ok(list)) if list.is_empty() => {
+                ui.label(RichText::new("Everything winget knows about is up to date.").color(DIM));
+            }
+            Some(Ok(list)) => {
+                let w = ui.available_width();
+                let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
+                let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
+                let skip_list = self.st.settings.winget_skip.clone();
+                let mut toggle_skip: Option<String> = None;
+                for u in list {
+                    let skipped = skip_list.contains(&u.id);
+                    let col = if skipped { DIM } else { FG };
+                    ui.horizontal(|ui| {
+                        fixed(ui, name_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
+                        });
+                        fixed(ui, ver_w, |ui| {
+                            ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
+                        });
+                        fixed(ui, src_w, |ui| {
+                            ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(DIM).size(12.5));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if skipped {
+                                if text_button(ui, "Unskip").clicked() {
+                                    toggle_skip = Some(u.id.clone());
+                                }
+                                return;
+                            }
+                            if !busy && text_button(ui, "Update…").clicked() {
+                                want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Skip").on_hover_text("Leave this app out of App updates, Update all included").clicked() {
+                                toggle_skip = Some(u.id.clone());
+                            }
+                        });
+                    });
+                }
+                if let Some(id) = toggle_skip {
+                    self.toggle_skip(&id);
+                }
+            }
+        }
+        if want_update.is_some() {
+            self.pending = want_update;
+        }
+    }
+
+    fn preinstalled_section(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut want: Option<Pending> = None;
+        let script = |id: &str, name: &str, script: String, admin: bool, wait: u32| Pending {
+            id: id.into(),
+            name: name.into(),
+            kind: "MAINT",
+            plan: fix::Plan { summary: String::new(), action: fix::Action::Script { script, admin } },
+            wait_minutes: wait,
+            after: After::RefreshMaint,
+        };
+        if self.store_apps.is_none() {
+            self.scan_store_apps(&ctx);
+        }
+        let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
+        let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
+        let matches = |part: &str, names: &[&str]| regex::Regex::new(&format!("(?i){part}")).is_ok_and(|re| names.iter().any(|n| re.is_match(n)));
+        ui.horizontal(|ui| {
+            group_heading(ui, "Preinstalled apps");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.is_running("remove-apps") {
+                    ui.label(RichText::new("removing…").color(DIM));
+                } else if !self.remove_pick.is_empty() && ui.add(flat_button(&format!("Remove {}…", self.remove_pick.len()), true)).clicked() {
+                    let names: Vec<String> = match &self.store_apps {
+                        Some(Ok(installed)) => apps::present(installed).into_iter().filter(|(p, _)| self.remove_pick.contains(p.label)).flat_map(|(_, n)| n).collect(),
+                        _ => vec![],
+                    };
+                    let labels: Vec<&str> = self.remove_pick.iter().copied().collect();
+                    let mut p = script("remove-apps", &format!("Remove {}", labels.join(", ")), fix::remove_store_apps_script(&names), true, 15);
+                    p.plan.summary = "Removes them for all accounts and from the default apps new accounts get. They stay in this list, marked removed, with Open in Store to reinstall. argus tells you if Windows brings one back.".into();
+                    self.removing = names;
+                    want = Some(p);
+                }
+            });
+        });
+        ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(DIM).size(12.5));
+        ui.add_space(6.0);
+        let mut unwatch: Vec<String> = vec![];
+        let mut rewatch: Vec<String> = vec![];
+        let mut used: Vec<String> = vec![];
+        match &self.store_apps {
+            None => {
+                ui.label(RichText::new("Listing apps…").color(DIM));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(SIGNAL));
+            }
+            Some(Ok(installed)) => {
+                let mut any = false;
+                for p in apps::PREINSTALLED {
+                    let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
+                    let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
+                    let u_parts: Vec<String> = unwatched.iter().filter(|u| matches(u, p.names)).cloned().collect();
+                    used.extend(w_parts.iter().chain(u_parts.iter()).cloned());
+                    if inst.is_empty() && w_parts.is_empty() && u_parts.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    ui.horizontal(|ui| {
+                        if !inst.is_empty() {
+                            let mut on = self.remove_pick.contains(p.label);
+                            if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
+                                if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
+                            }
+                            ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(DIM).size(12.5)).truncate());
+                            return;
+                        }
+                        ui.add(egui::Label::new(RichText::new(p.label).color(DIM)).truncate());
+                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(DIM).size(12.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if w_parts.is_empty() {
+                                if text_button(ui, "Watch again").clicked() {
+                                    rewatch.extend(u_parts.iter().cloned());
+                                }
+                            } else if text_button(ui, "Stop watching").on_hover_text("For an app you want to reinstall and keep").clicked() {
+                                unwatch.extend(w_parts.iter().cloned());
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
+                                let url = format!("ms-windows-store://search/?query={}", p.label.replace(' ', "%20").replace('&', "%26"));
+                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+                            }
+                        });
+                    });
+                }
+                if !any {
+                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
+                }
+            }
+        }
+        // Watched apps that aren't on argus's list, like ones written into checks.toml by hand.
+        let mut others: Vec<(String, bool)> = watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
+        others.sort_by_key(|(p, _)| p.to_lowercase());
+        if !others.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Other removed apps argus watches ({})", others.iter().filter(|o| o.1).count())).color(DIM));
+                if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
+                    self.show_watched_apps = !self.show_watched_apps;
+                }
+            });
+            if self.show_watched_apps {
+                for (part, on) in &others {
+                    let plain = part.replace('\\', "");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&plain).color(if *on { FG } else { DIM })).truncate()).on_hover_text(part);
+                        if !on {
+                            ui.label(RichText::new("not watched").color(DIM).size(12.5));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if *on {
+                                if text_button(ui, "Stop watching").clicked() {
+                                    unwatch.push(part.clone());
+                                }
+                            } else if text_button(ui, "Watch again").clicked() {
+                                rewatch.push(part.clone());
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Open in Store").clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(format!("ms-windows-store://search/?query={}", plain.replace(' ', "%20"))).spawn();
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        if !unwatch.is_empty() {
+            self.set_app_watch(&unwatch, false);
+        }
+        if !rewatch.is_empty() {
+            self.set_app_watch(&rewatch, true);
+        }
+
+        if want.is_some() {
+            self.pending = want;
+        }
+    }
+
     fn optimize_page(&mut self, ui: &mut egui::Ui) {
         if self.tweak_states.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
             self.tweak_states = Some((Instant::now(), optimize::TWEAKS.iter().map(optimize::state).collect()));
@@ -2173,8 +2325,6 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
-        self.startup_section(ui, &mut want);
-        ui.add_space(10.0);
         ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs. Undo puts back the values you had before argus first changed them.").color(DIM)).wrap());
         for cat in optimize::Category::ALL {
             settings_section(ui, cat.title());
@@ -2809,9 +2959,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(28, 18))).show(ui, |ui| {
-            self.header(ui);
-            separator(ui);
+        egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
+            self.sidebar(ui);
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
+            ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(FG));
+            ui.add_space(14.0);
             if let Some(msg) = self.message.clone() {
                 let mut do_undo = false;
                 let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
@@ -2847,12 +3000,16 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.set_width(ui.available_width() - 14.0);
                         match tab {
-                            Tab::Overview => self.overview_page(ui),
+                            Tab::Home => self.overview_page(ui),
                             Tab::Checks => self.checks_page(ui),
                             Tab::Findings => self.findings_page(ui),
-                            Tab::Maintenance => self.maintenance_page(ui),
-                            Tab::Optimize => self.optimize_page(ui),
-                            Tab::Cleanup => self.cleanup_page(ui),
+                            Tab::Apps => self.apps_page(ui),
+                            Tab::System => {
+                                self.maintenance_page(ui);
+                                ui.add_space(24.0);
+                                self.cleanup_page(ui);
+                            }
+                            Tab::Tweaks => self.optimize_page(ui),
                             _ => self.settings_page(ui),
                         }
                     });
@@ -2879,10 +3036,7 @@ impl UnderlineIf for RichText {
 }
 
 fn separator(ui: &mut egui::Ui) {
-    ui.add_space(12.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
-    ui.add_space(12.0);
+    ui.add_space(22.0);
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str, bad: bool) {
@@ -2902,26 +3056,6 @@ fn ago(now: Time, t: Time) -> String {
         (1, _, _) => format!("{when} (yesterday)"),
         (_, h, _) if h >= 1 => format!("{when} ({h} h ago)"),
         (_, _, m) => format!("{when} ({} min ago)", m.max(0)),
-    }
-}
-
-/// One Overview line: a large statement, a small detail under it, the whole row clicks through.
-fn overview_row(ui: &mut egui::Ui, title: &str, bad: bool, detail: &str, tab: Tab, go: &mut Option<Tab>) {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 68.0), Sense::click());
-    let hovered = resp.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(24, 24, 24));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(12.0, 10.0))).layout(Layout::top_down(Align::Min)));
-    child.label(RichText::new(title).font(semibold(19.0)).color(if bad { SIGNAL } else { FG }));
-    child.add(egui::Label::new(RichText::new(detail).color(DIM).size(13.0)).truncate());
-    ui.painter().text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, "›", FontId::proportional(22.0), if hovered { FG } else { LINE });
-    let y = rect.bottom();
-    ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, LINE));
-    if resp.clicked() {
-        *go = Some(tab);
     }
 }
 
@@ -2946,14 +3080,11 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
 
 
 fn settings_section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(22.0);
+    ui.add_space(26.0);
     group_heading(ui, title);
-    ui.add_space(2.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, LINE);
 }
 
-/// A setting: title and explanation on the left, its control on the right, a line underneath.
+/// A setting: title and explanation on the left, its control on the right.
 fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
     let w = ui.available_width();
     let control_w = 440.0;
@@ -2966,9 +3097,7 @@ fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
-    ui.add_space(10.0);
-    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
-    ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(30, 30, 30));
+    ui.add_space(8.0);
 }
 
 /// An on/off switch. Returns true when flipped.
@@ -3067,17 +3196,6 @@ fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn tab_link(ui: &mut egui::Ui, tab: &mut Tab, value: Tab, label: &str) {
-    let sel = *tab == value;
-    let r = ui.add(egui::Label::new(RichText::new(label).color(if sel { FG } else { DIM })).sense(Sense::click()));
-    if sel {
-        let y = r.rect.bottom() + 3.0;
-        ui.painter().line_segment([egui::pos2(r.rect.left(), y), egui::pos2(r.rect.right(), y)], Stroke::new(1.5, FG));
-    }
-    if r.clicked() {
-        *tab = value;
-    }
-}
 
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let r = ui.add(egui::Label::new(RichText::new(label).color(FG)).sense(Sense::click()));
@@ -3109,6 +3227,8 @@ fn setup_style(ctx: &egui::Context) {
     add("plex-semi", include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf").to_vec());
     add("plex-mono", include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf").to_vec());
     let sym = load("seguisym.ttf").map(|b| add("symbols", b)).is_some();
+    let icons = load("SegoeIcons.ttf").or_else(|| load("segmdl2.ttf")).map(|b| add("icons", b)).is_some();
+    let _ = ICONS.set(icons);
 
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
     prop.insert(0, "plex".into());
@@ -3118,8 +3238,11 @@ fn setup_style(ctx: &egui::Context) {
     let prop = prop.clone();
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".into());
     let mut semi_fam = vec!["plex-semi".to_string()];
-    semi_fam.extend(prop);
+    semi_fam.extend(prop.clone());
     fonts.families.insert(FontFamily::Name("semi".into()), semi_fam);
+    let mut icon_fam = if icons { vec!["icons".to_string()] } else { vec![] };
+    icon_fam.extend(prop);
+    fonts.families.insert(FontFamily::Name("icons".into()), icon_fam);
     ctx.set_fonts(fonts);
 
     let mut v = egui::Visuals::dark();
@@ -3129,21 +3252,21 @@ fn setup_style(ctx: &egui::Context) {
     v.faint_bg_color = BG;
     v.override_text_color = Some(FG);
     v.hyperlink_color = FG;
-    v.selection.bg_fill = Color32::from_rgb(70, 70, 70);
+    v.selection.bg_fill = Color32::from_rgb(60, 60, 64);
     v.selection.stroke = Stroke::new(1.0, FG);
     v.window_corner_radius = CornerRadius::ZERO;
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = CornerRadius::same(2);
-        w.bg_fill = Color32::from_rgb(40, 40, 40);
+        w.bg_fill = HOVER;
         w.weak_bg_fill = BG;
         w.bg_stroke = Stroke::new(1.0, LINE);
         w.fg_stroke = Stroke::new(1.0, FG);
         w.expansion = 0.0;
     }
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, DIM);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(28, 28, 28);
+    v.widgets.hovered.weak_bg_fill = HOVER;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     ctx.set_visuals(v);
 
@@ -3184,13 +3307,13 @@ pub fn run(tab: Option<&str>) {
     let tab = tab.map(|t| t.trim_start_matches(&format!("{}:", crate::notify::PROTOCOL)).trim_matches('/'));
     let tab = match tab {
         Some("findings") => Tab::Findings,
-        Some("maintenance") => Tab::Maintenance,
-        Some("optimize") => Tab::Optimize,
-        Some("cleanup") => Tab::Cleanup,
+        Some("maintenance" | "cleanup" | "system") => Tab::System,
+        Some("optimize" | "tweaks") => Tab::Tweaks,
+        Some("apps") => Tab::Apps,
         Some("log") => Tab::Log,
         Some("settings") => Tab::Settings,
         Some("checks") => Tab::Checks,
-        _ => Tab::Overview,
+        _ => Tab::Home,
     };
     let Some(_instance) = state::SingleInstance::try_new(WINDOW_MUTEX) else {
         focus_existing();
@@ -3254,5 +3377,92 @@ fn restore_pending(id: &str, name: &str, script: String, summary: &str) -> Pendi
         plan: fix::Plan { summary: summary.into(), action: fix::Action::Script { script, admin: true } },
         wait_minutes: 10,
         after: After::RefreshMaint,
+    }
+}
+
+/// A sidebar entry: icon and name, with a bar at the edge when selected.
+fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let hovered = resp.hovered();
+    let p = ui.painter();
+    if selected || hovered {
+        p.rect_filled(rect, CornerRadius::same(2), HOVER);
+    }
+    if selected {
+        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, FG);
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if selected || hovered { FG } else { DIM };
+    let mut x = rect.left() + 14.0;
+    if *ICONS.get().unwrap_or(&false) {
+        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
+        x += 26.0;
+    }
+    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
+    if let Some(b) = badge {
+        p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, FontId::proportional(12.0), SIGNAL);
+    }
+    resp.clicked()
+}
+
+/// A key number for Home: value, its unit, what it is and a note; the whole of it opens `tab`.
+struct Fig {
+    value: String,
+    unit: &'static str,
+    label: String,
+    note: String,
+    bad: bool,
+    tab: Tab,
+}
+
+fn figure(ui: &mut egui::Ui, f: &Fig) -> bool {
+    let top = ui.cursor().min;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { SIGNAL } else { FG }));
+        if !f.unit.is_empty() {
+            ui.label(RichText::new(f.unit).size(14.0).color(DIM));
+        }
+    });
+    ui.add(egui::Label::new(RichText::new(&f.label).size(13.5).color(FG)).truncate());
+    ui.add(egui::Label::new(RichText::new(&f.note).size(12.0).color(DIM)).truncate());
+    let rect = egui::Rect::from_min_max(top, egui::pos2(top.x + ui.available_width(), ui.cursor().min.y));
+    let resp = ui.interact(rect, ui.scope_id().with(("fig", &f.label)), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// A week of check runs as ticks: short for fine, tall and red when a run found problems.
+fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), Sense::hover());
+    let strip = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 4.0), Vec2::new(w, 26.0));
+    let start = now - crate::time::Dur::days(7);
+    let span = (now - start).num_minutes().max(1) as f32;
+    let x_of = |t: Time| strip.left() + ((t - start).num_minutes() as f32 / span).clamp(0.0, 1.0) * w;
+    let p = ui.painter();
+    for d in 0..7 {
+        let day = now - crate::time::Dur::days(6 - d);
+        let x = strip.left() + w * d as f32 / 7.0;
+        p.text(egui::pos2(x, strip.bottom() + 6.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), DIM);
+    }
+    let recent: Vec<&state::Run> = runs.iter().filter(|r| r.time >= start).collect();
+    for r in &recent {
+        let x = x_of(r.time);
+        let (h, c) = if r.problems > 0 { (strip.height(), SIGNAL) } else { (strip.height() * 0.55, DIM) };
+        p.line_segment([egui::pos2(x, strip.bottom()), egui::pos2(x, strip.bottom() - h)], Stroke::new(1.5, c));
+    }
+    if recent.is_empty() {
+        p.text(strip.left_center(), egui::Align2::LEFT_CENTER, "Runs appear here from the next check.", FontId::proportional(13.0), DIM);
+    }
+    if let Some(pos) = resp.hover_pos() {
+        if let Some(r) = recent.iter().min_by_key(|r| (x_of(r.time) - pos.x).abs() as i32).filter(|r| (x_of(r.time) - pos.x).abs() < 6.0) {
+            let what = if r.problems == 0 { "all fine".to_string() } else { format!("{} problem{}", r.problems, if r.problems == 1 { "" } else { "s" }) };
+            resp.on_hover_text(format!("{}  ·  {what}", r.time.format("%a %d %b %H:%M")));
+        }
     }
 }

@@ -26,9 +26,9 @@ Each notification is one line, shown under argus's own name. Clicking one opens 
 
 Turn them off in **Settings → Notifications**.
 
-## Overview
+## Home
 
-The window opens here: one line each for the checks, new findings, the Windows Update pause, Defender, hardware errors, Keep awake and leftover folders. Click a line to go to its tab.
+The window opens here, with the sections in a sidebar on the left. The headline says **All clear.** or how many problems there are, naming up to three of them with **Fix…** and **Mute** (more than three: **and N more** opens Checks). Below it, **Check runs** shows the last 7 days as ticks, one per run, tall and red when a run found problems; hover one for its time. Then eight figures: new findings, the Windows Update pause, Defender, free space on C:, apps that start with Windows, graphics, turbo on battery and disk health. Click a figure to go to its section.
 
 ## Checks
 
@@ -62,33 +62,26 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 **After Windows updates** lists the last 5 Windows updates (Defender's signature updates and Store app updates are left out). Updates installed within 3 hours of each other count as one. Each lists the check changes and findings above that argus found after the install, up to the first check after the next restart, or for an hour when no restart is needed. When the list isn't empty, a notification says how many there were. They were found after the update, which doesn't prove the update caused them. **Dismiss** hides a finished report (**Dismiss all** includes them), and **show dismissed** brings them back.
 
-## Maintenance
+## Apps
+
+**Startup apps** lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off…** and **Turn on…** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
+
+**Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
+
+A removed app stays in the list, marked *removed, watched*, with **Open in Store** (a Store search for it, to reinstall) and **Stop watching**, which takes it off the `[watch]` list and the check so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. An app you stopped watching stays as *removed, not watched*, with **Watch again**. Removed apps that aren't on argus's list, like ones in your own `checks.toml`, are under **Other removed apps argus watches → Show**, with the same buttons.
+
+**App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included; it stays in the list marked *skipped*, with **Unskip**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
+
+## System
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with a link to Windows Update settings.
-- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included; it stays in the list marked *skipped*, with **Unskip**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
 - **System Restore:** **Show restore points…** lists them, newest first, with date and description, and **Create one now…** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
 - **Hardware:** hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
 
-## Optimize
-
-**Startup apps** at the top lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off…** and **Turn on…** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
-
-Below that are Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
-
-- **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
-- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
-- **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
-
-Keys are only created when missing; existing keys and their other values are left alone.
-
-**Turn off turbo boost on battery** (Power) changes the power plan in use instead of the registry: on battery the processor's boost mode becomes *Disabled*, so the CPU stays at its base speed; plugged in is unchanged. It goes through `powercfg` and needs no admin. **Undo** puts back the boost mode it had before (Windows' default is *Aggressive*), and **Watch** checks the plan's battery value.
-
-## Cleanup
-
-Opening the tab scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.
+**Leftover folders:** Opening System scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.
 
 Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. For each folder:
 
@@ -100,9 +93,17 @@ Check each folder before deleting it: some belong to apps that are still install
 
 **Temporary files** shows the size of your temp folder, Windows' temp folder (its size needs admin to read) and Windows Update's downloads. **Clean…** deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
 
-**Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
+## Tweaks
 
-A removed app stays in the list, marked *removed, watched*, with **Open in Store** (a Store search for it, to reinstall) and **Stop watching**, which takes it off the `[watch]` list and the check so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. An app you stopped watching stays as *removed, not watched*, with **Watch again**. Removed apps that aren't on argus's list, like ones in your own `checks.toml`, are under **Other removed apps argus watches → Show**, with the same buttons.
+Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each shows whether it's **applied**, **not applied** or **partly applied** (some of its values set).
+
+- **Apply…** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
+- Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo…** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
+- **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
+
+Keys are only created when missing; existing keys and their other values are left alone.
+
+**Turn off turbo boost on battery** (Power) changes the power plan in use instead of the registry: on battery the processor's boost mode becomes *Disabled*, so the CPU stays at its base speed; plugged in is unchanged. It goes through `powercfg` and needs no admin. **Undo** puts back the boost mode it had before (Windows' default is *Aggressive*), and **Watch** checks the plan's battery value.
 
 ## Log
 

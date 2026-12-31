@@ -711,12 +711,15 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
     }
 }
 
-fn disk_free_gb(drive: &str) -> Option<f64> {
+fn disk_free_gb(drive: &str) -> Option<f64> { disk_space(drive).map(|(free, _)| free as f64 / 1024f64.powi(3)) }
+
+/// Free and total bytes on a drive such as `C:`.
+pub fn disk_space(drive: &str) -> Option<(u64, u64)> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let root = format!("{}\\", drive.trim_end_matches(['\\', '/']));
-    let mut free: u64 = 0;
-    let ok = unsafe { GetDiskFreeSpaceExW(crate::state::wide(&root).as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then(|| free as f64 / 1024f64.powi(3))
+    let (mut free, mut total): (u64, u64) = (0, 0);
+    let ok = unsafe { GetDiskFreeSpaceExW(crate::state::wide(&root).as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some((free, total))
 }
 
 
@@ -903,6 +906,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         }
         st.last_run = Some(started);
         st.runs_since_heartbeat += 1;
+        let (ch, cc, _) = st.counts();
+        st.runs.push(state::Run { time: started, problems: (ch + cc) as u32 });
+        st.runs.retain(|r| (started - r.time).num_days() < 7);
 
         state::log_lines("CHANGED", &log_changed);
         state::log_lines("NEW", &findings);

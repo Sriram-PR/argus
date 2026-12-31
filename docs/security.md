@@ -8,7 +8,7 @@ Checking is read-only. On each run argus reads:
 - scheduled tasks, installed Store apps, running processes, the Delivery Optimization mode, and new entries in two Windows event logs (Store app installs, and hardware errors from WHEA-Logger), through one hidden PowerShell call;
 - the signature of any new service's or scheduled task's program (only when there's something new).
 
-The Maintenance tab also reads Defender's status and detection count, and the Cleanup tab lists folders and adds up their sizes. None of this needs admin rights.
+The System section also reads Defender's status and detection count, and lists leftover folders and adds up their sizes. None of this needs admin rights.
 
 ## Changing
 
@@ -18,10 +18,10 @@ argus only changes something when you ask it to:
 |---|---|---|
 | **Fix…** on a check | runs the PowerShell shown in the confirm dialog | when the setting needs it (for example under `HKLM`) |
 | Quick scan, full scan, update definitions | Defender's own commands | no |
-| **Delete…** in Cleanup | moves the folder to the Recycle Bin | for folders outside your user folder |
-| **Restore** in Cleanup | asks the Recycle Bin to put the folder back | as for Delete |
+| **Delete…** in System | moves the folder to the Recycle Bin | for folders outside your user folder |
+| **Restore** in System | asks the Recycle Bin to put the folder back | as for Delete |
 | **Update…** | downloads, verifies and swaps the exe | no |
-| **Apply…** / **Undo…** in Optimize | sets the registry values shown in the confirm dialog; Undo restores the values saved before the first change | for settings under `HKLM` |
+| **Apply…** / **Undo…** in Tweaks | sets the registry values shown in the confirm dialog; Undo restores the values saved before the first change | for settings under `HKLM` |
 | **Turn off…** / **Turn on…** in Startup apps | sets the entry's on/off value under `StartupApproved`, as Task Manager does | for entries for all users |
 | Apps in **Graphics per app** | sets each app's GPU choice under `HKCU`, again whenever the power source changes | no |
 

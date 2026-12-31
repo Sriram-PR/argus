@@ -28,6 +28,13 @@ pub struct Finding {
     pub dismissed: bool,
 }
 
+/// One finished check run, kept a week for Home's timeline.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Run {
+    pub time: Time,
+    pub problems: u32,
+}
+
 /// A check taken out of checks.toml from the Checks tab, kept so it can be added back.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RemovedCheck {
@@ -130,6 +137,7 @@ pub struct AppState {
     pub removed_checks: Vec<RemovedCheck>,
     /// Removed apps you stopped watching, as they were written in the pattern, so they can be watched again.
     pub unwatched_apps: Vec<String>,
+    pub runs: Vec<Run>,
 }
 
 impl AppState {

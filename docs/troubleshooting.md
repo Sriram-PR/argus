@@ -24,7 +24,7 @@ Windows holds notifications back while a full-screen game runs and shows them af
 
 Clicking one runs the `argus:` link registered by the tray app when it starts. If argus was moved or renamed, start the tray app once from its new place to register the link again.
 
-## Maintenance says "reading…" for a while
+## System says "reading…" for a while
 
 The Defender section asks PowerShell, which can take several seconds, longer the first time after sign-in. The other sections load on their own and don't wait for it.
 
