@@ -69,3 +69,7 @@ CI checks the tag is `vX.Y.Z` and sits on the commit being built, builds `argus.
 - Commit messages are one line with a `feat:` or `fix:` prefix, one commit per change.
 - Comments only where the code can't explain itself or to record a design decision.
 - Planned work lives in [TODO.md](../TODO.md): add a `- [ ]` line under Planned or Ideas; when it ships, tick it, move it to Done and add the commit hash.
+
+## CI
+
+Every push and pull request builds, lints (`clippy` with warnings as errors) and tests on Windows, with the Rust version pinned in `rust-toolchain.toml`. A second job runs `cargo-deny` (`deny.toml`): no crate with a known vulnerability, only the listed licences, and crates only from crates.io. A `vX.Y.Z` tag also builds the release and publishes `argus.exe`, its SHA-256 and a signed build provenance attestation. Bump `rust-toolchain.toml` by hand to move to a newer Rust.
