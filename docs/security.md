@@ -40,6 +40,8 @@ argus has no telemetry or analytics. The only network use is:
 
 A release only counts if it's tagged `vX.Y.Z` and has both files. The downloaded exe must match the published SHA-256, or nothing is changed. Releases are built by this repository's CI from a tag, and only the repository owner can create `v*` tags.
 
+Since v0.1.6 each release also has a signed build provenance attestation, listed under the repository's [Attestations](https://github.com/Sriram-PR/argus/attestations): it records that the exe with that SHA-256 was built by this repository's CI from that tag.
+
 The checksum protects against a broken or altered download, not against a compromised GitHub account. The exe isn't code-signed, so Windows SmartScreen may warn the first time you run a new copy.
 
 ## Keyboard
