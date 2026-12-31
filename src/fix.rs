@@ -159,7 +159,7 @@ fn wrapper(kind: &str, name: &str, script: &str, stream: &str, out: &str) -> Str
     // Names can hold folder paths from disk; they only ever appear in this comment, so line breaks are all that matter.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!(
-        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Add-Content -LiteralPath $stream -Value $t -Encoding utf8 }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
+        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
         now = Time::now().format("%Y-%m-%d %H:%M"),
         stream = q(stream),
         out = q(out),
@@ -346,6 +346,23 @@ expected = 2"#));
         assert_eq!(lines, ["one", "42", "two"]);
         let result = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).trim_start_matches('\u{feff}').trim().to_string();
         assert_eq!(result.lines().collect::<Vec<_>>(), ["OK", "one", "42", "two"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_locked_live_output_file_does_not_fail_the_script() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("argus-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ps1, stream, out) = (dir.join("t.ps1"), dir.join("t.output"), dir.join("t.log"));
+        let body = wrapper("TEST", "t", "Write-Output 'done'", &stream.display().to_string(), &out.display().to_string());
+        std::fs::write(&ps1, [&[0xEF, 0xBB, 0xBF][..], body.as_bytes()].concat()).unwrap();
+        // Held with no sharing at all, as another program reading it at the wrong moment might.
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&stream).unwrap();
+        crate::checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()]).status().unwrap();
+        drop(lock);
+        let result = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).trim_start_matches('\u{feff}').trim().to_string();
+        assert_eq!(result.lines().collect::<Vec<_>>(), ["OK", "done"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
