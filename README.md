@@ -21,10 +21,10 @@ Checking is read-only. argus changes nothing unless you press a button and confi
 ## Install
 
 1. Download `argus.exe` from [Releases](https://github.com/Sriram-PR/argus/releases) and put it in a folder of your own.
-2. Run it, click the tray dot, and turn on **Settings → Start with Windows**.
+2. Run it. The first time, a welcome asks which checks to start with and whether argus starts with Windows.
 3. Adjust the checks to your PC ([how](docs/checks.md)).
 
-> New installs start with a small **Common** set of checks. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
+> The **Common** checks are a small safe set for any PC. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 

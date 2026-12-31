@@ -473,6 +473,7 @@ impl App {
         let total = self.cfg.as_ref().map(|c| c.checks.len()).unwrap_or(0);
         let last = self.st.last_run.map(|t| format!("checked {}", t.format("%H:%M"))).unwrap_or_else(|| "not checked yet".into());
         let checks = match (ch, cc) {
+            _ if self.st.last_run.is_none() => (format!("{total} checks, not run yet"), false),
             (0, 0) => (format!("All {total} checks fine"), false),
             (c, 0) => (format!("{c} setting{} changed back", if c == 1 { "" } else { "s" }), true),
             (0, n) => (format!("{n} check{} couldn't run", if n == 1 { "" } else { "s" }), true),
