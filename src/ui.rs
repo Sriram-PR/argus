@@ -1,7 +1,7 @@
 use crate::time::{Dur, Time};
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, tray, update, winget};
+use crate::{apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, temp, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -155,6 +155,8 @@ pub struct App {
     /// Store apps installed for this account, for Cleanup's preinstalled apps.
     store_apps: Option<Result<Vec<String>, String>>,
     store_apps_job: Job<Vec<String>>,
+    temp_sizes: Option<temp::Sizes>,
+    temp_job: Job<temp::Sizes>,
     remove_pick: std::collections::BTreeSet<&'static str>,
     /// Package names being removed, so the ones that went can be added to the watch list.
     removing: Vec<String>,
@@ -221,6 +223,8 @@ impl App {
             show_all_drivers: false,
             store_apps: None,
             store_apps_job: None,
+            temp_sizes: None,
+            temp_job: None,
             remove_pick: Default::default(),
             removing: vec![],
             app_updates: None,
@@ -452,6 +456,13 @@ impl App {
                             self.app_updates_job = Some(spawn_job(ctx, winget::list));
                         }
                     }
+                    if id.starts_with("temp-") {
+                        self.message = Some(match &r {
+                            Ok(out) => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
+                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                        });
+                        self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
+                    }
                     if id == "remove-apps" {
                         self.message = Some(match &r {
                             Ok(_) => format!("{name}: done."),
@@ -494,6 +505,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.info = Some(r);
                 self.info_job = None;
+            }
+        }
+        if let Some(rx) = &self.temp_job {
+            if let Ok(r) = rx.try_recv() {
+                self.temp_sizes = r.ok();
+                self.temp_job = None;
             }
         }
         if let Some(rx) = &self.store_apps_job {
@@ -1324,6 +1341,45 @@ impl App {
                 list.retain(|l| l.path != path);
             }
             self.reload_state();
+        }
+
+        separator(ui);
+        if self.temp_sizes.is_none() && self.temp_job.is_none() {
+            self.temp_job = Some(spawn_job(&ctx, || Ok(temp::sizes())));
+        }
+        group_heading(ui, "Temporary files");
+        ui.label(RichText::new("Only files that haven't changed for a day are deleted, so nothing an open app is using goes. Files in use are skipped.").color(DIM).size(12.5));
+        ui.add_space(4.0);
+        let mb = |b: u64| leftovers::human_size(b);
+        match &self.temp_sizes {
+            None => {
+                ui.label(RichText::new("Measuring…").color(DIM));
+            }
+            Some(t) => {
+                let busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Your temp folder  ·  {}", mb(t.user))).color(FG));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !busy && text_button(ui, "Clean…").clicked() {
+                            let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
+                            p.plan.summary = "Deletes files apps left in your temp folder that haven't changed for a day.".into();
+                            want = Some(p);
+                        }
+                    });
+                });
+                let windows = t.windows.map(mb).unwrap_or_else(|| "size needs admin".into());
+                let updates = t.updates.map(mb).unwrap_or_else(|| "size needs admin".into());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Windows temp folder  ·  {windows}     Windows Update downloads  ·  {updates}")).color(FG));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !busy && text_button(ui, "Clean…").clicked() {
+                            let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
+                            p.plan.summary = "Deletes what's in Windows' temp folder and Windows Update's downloads that hasn't changed for a day. Windows downloads an update again if it still needs it. Windows Update is stopped for a moment while its folder is cleaned.".into();
+                            want = Some(p);
+                        }
+                    });
+                });
+            }
         }
 
         separator(ui);

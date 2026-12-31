@@ -117,7 +117,7 @@ fn is_used(dir: &Path, name: &str, u: &InUse) -> bool {
     u.names.iter().any(|p| p.contains(&n) || (n.len() >= 5 && p.len() >= 5 && n.contains(p.as_str())))
 }
 
-fn size_of(dir: &Path) -> u64 {
+pub fn size_of(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

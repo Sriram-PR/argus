@@ -19,6 +19,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/main.rs` | command-line entry: tray, `--window`, `--check`, `--keytest` |
 | `src/config.rs` | `checks.toml` format and the data folder |
 | `src/checks.rs` | evaluating checks, the PowerShell snapshot, findings, the check run |
+| `src/temp.rs` | temporary file sizes and the cleanup scripts |
 | `src/time.rs` | moments in time and the local clock, on jiff |
 | `src/state.rs` | `app-state.json`, settings, the log, cross-process locks |
 | `src/tray.rs` | tray icon and menu, the timer, game detection |
