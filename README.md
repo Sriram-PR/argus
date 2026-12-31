@@ -24,6 +24,8 @@ Checking is read-only. argus changes nothing unless you press a button and confi
 2. Run it. The first time, a welcome asks which checks to start with and whether argus starts with Windows.
 3. Adjust the checks to your PC ([how](docs/checks.md)).
 
+> argus isn't code-signed yet, so Windows may show **"Windows protected your PC"** the first time you run it. Choose **More info → Run anyway**. To be sure the file is the real one first, compare its SHA-256 with the release's `argus.exe.sha256` ([how](docs/install.md#install)).
+
 > The **Common** checks are a small safe set for any PC. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.

@@ -11,6 +11,8 @@ Windows 11 on x64. argus has only been tested on Windows 11 Home 25H2.
 3. Run it. A small dot appears in the tray, and the first time the window opens with a welcome: pick the checks to start with (**Common** or **Author's setup**), and whether argus starts with Windows and shows notifications. **Start** runs the first check.
 4. Adjust the checks to your PC later if you like: see [Writing checks](checks.md).
 
+argus isn't code-signed yet, so the first time you run it Windows may show **"Windows protected your PC"** (SmartScreen). Choose **More info**, then **Run anyway**. Check the download first if you want to be sure it's the real one.
+
 To check a download yourself, compare its SHA-256 with the `argus.exe.sha256` file on the same release:
 
 ```powershell
