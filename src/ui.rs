@@ -3176,6 +3176,99 @@ impl App {
     }
 }
 
+impl App {
+    fn title_bar(&self, ui: &mut egui::Ui) {
+        use egui::ViewportCommand;
+        const HEIGHT: f32 = 22.0;
+        const CONTROL_WIDTH: f32 = 38.0;
+        egui::Panel::top("compact-title-bar")
+            .exact_size(HEIGHT)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(panel()))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let painter = ui.painter();
+                painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, line()));
+                let drag_rect = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 4.0, rect.top() + 3.0),
+                    egui::pos2(rect.right() - 3.0 * CONTROL_WIDTH, rect.bottom() - 1.0),
+                );
+                let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
+                if drag.double_clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!self.maximized));
+                } else if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                let center = rect.center().y;
+                painter.rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, center), Vec2::splat(8.0)),
+                    CornerRadius::same(1),
+                    signal(),
+                );
+                painter.text(egui::pos2(rect.left() + 26.0, center), egui::Align2::LEFT_CENTER, TITLE, semibold(12.0), fg());
+                for index in 0..3 {
+                    let left = rect.right() - (3 - index) as f32 * CONTROL_WIDTH;
+                    let button = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(CONTROL_WIDTH, HEIGHT));
+                    let response = ui.interact(button, egui::Id::unique(("title-control", index)), Sense::click());
+                    if response.hovered() {
+                        painter.rect_filled(button, CornerRadius::ZERO, if index == 2 { signal() } else { hover() });
+                    }
+                    let color = if index == 2 && response.hovered() { Color32::WHITE } else { dim() };
+                    let c = button.center();
+                    let stroke = Stroke::new(1.0, color);
+                    match index {
+                        0 => { painter.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(4.0, 0.0)], stroke); }
+                        1 if self.maximized => {
+                            painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+                            painter.rect_filled(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, panel());
+                            painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+                        }
+                        1 => { painter.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(8.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside); }
+                        _ => {
+                            painter.line_segment([c + Vec2::new(-4.0, -4.0), c + Vec2::new(4.0, 4.0)], stroke);
+                            painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], stroke);
+                        }
+                    }
+                    if response.clicked() {
+                        ui.ctx().send_viewport_cmd(match index {
+                            0 => ViewportCommand::Minimized(true),
+                            1 => ViewportCommand::Maximized(!self.maximized),
+                            _ => ViewportCommand::Close,
+                        });
+                    }
+                }
+            });
+    }
+
+    fn resize_border(&self, ctx: &egui::Context) {
+        use egui::{CursorIcon, ResizeDirection, ViewportCommand};
+        if self.maximized { return; }
+        let rect = ctx.content_rect();
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        if !rect.contains(pos) { return; }
+        let left = pos.x < rect.left() + 4.0;
+        let right = pos.x > rect.right() - 4.0;
+        let top = pos.y < rect.top() + 3.0;
+        let bottom = pos.y > rect.bottom() - 4.0;
+        let (direction, cursor) = match (left, right, top, bottom) {
+            (true, _, true, _) => (ResizeDirection::NorthWest, CursorIcon::ResizeNwSe),
+            (_, true, true, _) => (ResizeDirection::NorthEast, CursorIcon::ResizeNeSw),
+            (true, _, _, true) => (ResizeDirection::SouthWest, CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (ResizeDirection::SouthEast, CursorIcon::ResizeNwSe),
+            (true, _, _, _) => (ResizeDirection::West, CursorIcon::ResizeHorizontal),
+            (_, true, _, _) => (ResizeDirection::East, CursorIcon::ResizeHorizontal),
+            (_, _, true, _) => (ResizeDirection::North, CursorIcon::ResizeVertical),
+            (_, _, _, true) => (ResizeDirection::South, CursorIcon::ResizeVertical),
+            _ => return,
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+        }
+    }
+}
+
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let (size, maximized) = (self.size, self.maximized);
@@ -3197,6 +3290,8 @@ impl eframe::App for App {
                 self.size = [r.width(), r.height()];
             }
         });
+        self.resize_border(&ctx);
+        self.title_bar(ui);
         egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel()).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
             self.sidebar(ui);
         });
@@ -3545,8 +3640,12 @@ pub fn run(tab: Option<&str>) {
         Some("checks") => Tab::Checks,
         _ => Tab::Home,
     };
-    let Some(_instance) = state::SingleInstance::try_new(WINDOW_MUTEX) else {
-        focus_existing();
+    // A debug preview can coexist with the installed copy for UI review.
+    let preview = cfg!(debug_assertions) && std::env::var_os("ARGUS_UI_PREVIEW").is_some();
+    let title = if preview { "argus preview" } else { TITLE };
+    let mutex = if preview { "Local\\argus-window-preview" } else { WINDOW_MUTEX };
+    let Some(_instance) = state::SingleInstance::try_new(mutex) else {
+        focus_existing(title);
         return;
     };
     let st = state::load();
@@ -3554,7 +3653,8 @@ pub fn run(tab: Option<&str>) {
     let size = st.window_size.filter(|s| s[0] >= 760.0 && s[1] >= 480.0 && *s != [1200.0, 820.0]).unwrap_or_else(default_window_size);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
+            .with_title(title)
+            .with_decorations(false)
             .with_inner_size(size)
             .with_maximized(st.window_maximized)
             .with_min_inner_size([760.0, 480.0])
@@ -3564,9 +3664,9 @@ pub fn run(tab: Option<&str>) {
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tab)))));
 }
 
-fn focus_existing() {
+fn focus_existing(title: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
-    let title = state::wide(TITLE);
+    let title = state::wide(title);
     unsafe {
         let h = FindWindowW(std::ptr::null(), title.as_ptr());
         if !h.is_null() {
@@ -3614,16 +3714,13 @@ fn restore_pending(id: &str, name: &str, script: String, summary: &str) -> Pendi
     }
 }
 
-/// A sidebar entry: icon and name, with a bar at the edge when selected.
+/// A sidebar entry with a softly rounded selection background.
 fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
     let hovered = resp.hovered();
     let p = ui.painter();
     if selected || hovered {
-        p.rect_filled(rect, CornerRadius::same(2), hover());
-    }
-    if selected {
-        p.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), CornerRadius::ZERO, fg());
+        p.rect_filled(rect.shrink2(Vec2::new(3.0, 2.0)), CornerRadius::same(6), hover());
     }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3634,7 +3731,7 @@ fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Opti
         p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, c, icon_font(14.0), color);
         x += 26.0;
     }
-    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
+    p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, if selected { semibold(13.5) } else { FontId::proportional(13.5) }, color);
     if let Some(b) = badge {
         p.text(rect.right_center() - Vec2::new(12.0, 0.0), egui::Align2::RIGHT_CENTER, b, FontId::proportional(12.0), signal());
     }
