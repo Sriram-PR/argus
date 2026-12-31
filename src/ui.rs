@@ -150,6 +150,8 @@ pub struct App {
     /// Apps winget can update; only listed when you ask, since it goes online.
     app_updates: Option<Result<Vec<winget::Upgrade>, String>>,
     app_updates_job: Job<Vec<winget::Upgrade>>,
+    show_skipped: bool,
+    show_watched_apps: bool,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -211,6 +213,8 @@ impl App {
             removing: vec![],
             app_updates: None,
             app_updates_job: None,
+            show_skipped: false,
+            show_watched_apps: false,
             show_credits: false,
             update: None,
             update_job: None,
@@ -909,8 +913,8 @@ impl App {
                     ui.label(RichText::new("updating…").color(DIM));
                 } else {
                     if let Some(Ok(list)) = &self.app_updates {
-                        if list.len() > 1 && text_button(ui, &format!("Update all {}…", list.len())).clicked() {
-                            let ids: Vec<String> = list.iter().map(|u| u.id.clone()).collect();
+                        let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
+                        if ids.len() > 1 && text_button(ui, &format!("Update all {}…", ids.len())).clicked() {
                             want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
                         }
                         ui.add_space(12.0);
@@ -933,9 +937,15 @@ impl App {
             }
             Some(Ok(list)) => {
                 let w = ui.available_width();
-                let (ver_w, src_w, act_w) = (260.0, 70.0, 80.0);
+                let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
                 let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
-                for u in list {
+                let skip_list = self.st.settings.winget_skip.clone();
+                let (skipped, active): (Vec<&winget::Upgrade>, Vec<&winget::Upgrade>) = list.iter().partition(|u| skip_list.contains(&u.id));
+                let mut toggle_skip: Option<String> = None;
+                if active.is_empty() {
+                    ui.label(RichText::new("Nothing to update except the apps you skip.").color(DIM));
+                }
+                for u in active {
                     ui.horizontal(|ui| {
                         fixed(ui, name_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(&u.name).color(FG)).truncate()).on_hover_text(&u.id);
@@ -950,8 +960,48 @@ impl App {
                             if !busy && text_button(ui, "Update…").clicked() {
                                 want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
                             }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Skip").on_hover_text("Leave this app out of App updates, Update all included").clicked() {
+                                toggle_skip = Some(u.id.clone());
+                            }
                         });
                     });
+                }
+                if !skipped.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Skipped ({})", skipped.len())).color(DIM));
+                        if text_button(ui, if self.show_skipped { "Hide" } else { "Show" }).clicked() {
+                            self.show_skipped = !self.show_skipped;
+                        }
+                    });
+                    if self.show_skipped {
+                        for u in skipped {
+                            ui.horizontal(|ui| {
+                                fixed(ui, name_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&u.name).color(DIM)).truncate()).on_hover_text(&u.id);
+                                });
+                                fixed(ui, ver_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if text_button(ui, "Unskip").clicked() {
+                                        toggle_skip = Some(u.id.clone());
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+                if let Some(id) = toggle_skip {
+                    let _ = state::update(|s| {
+                        if s.settings.winget_skip.contains(&id) {
+                            s.settings.winget_skip.retain(|x| *x != id);
+                        } else {
+                            s.settings.winget_skip.push(id.clone());
+                        }
+                    });
+                    self.reload_state();
                 }
             }
         }
@@ -1236,6 +1286,47 @@ impl App {
                 }
             }
         }
+        let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
+        if !watched.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Watched after removal ({})", watched.len())).color(DIM));
+                if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
+                    self.show_watched_apps = !self.show_watched_apps;
+                }
+            });
+            if self.show_watched_apps {
+                ui.label(RichText::new("argus tells you if Windows brings one of these back. Stop watching one you want to keep installed.").color(DIM).size(12.5));
+                let mut unwatch: Option<String> = None;
+                for part in &watched {
+                    let plain = part.replace('\\', "");
+                    let label = apps::PREINSTALLED.iter().find(|p| p.names.iter().any(|n| n.eq_ignore_ascii_case(&plain))).map(|p| p.label.to_string()).unwrap_or_else(|| plain.clone());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&label).color(FG)).truncate()).on_hover_text(part);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Stop watching").clicked() {
+                                unwatch = Some(part.clone());
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
+                                let url = format!("ms-windows-store://search/?query={}", label.replace(' ', "%20").replace('&', "%26"));
+                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+                            }
+                        });
+                    });
+                }
+                if let Some(part) = unwatch {
+                    self.message = Some(match config::unwatch_removed_app(&part) {
+                        Ok(()) => {
+                            state::log("INFO", format!("Stopped watching removed app: {part}"));
+                            self.cfg = config::load();
+                            format!("No longer watching {}.", part.replace('\\', ""))
+                        }
+                        Err(e) => format!("Couldn't change the watch list: {e}"),
+                    });
+                }
+            }
+        }
 
         if want.is_some() {
             self.pending = want;
@@ -1249,7 +1340,10 @@ impl App {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if text_button(ui, "Dismiss all").clicked() {
-                    let _ = state::update(|s| s.findings.iter_mut().for_each(|f| f.dismissed = true));
+                    let _ = state::update(|s| {
+                        s.findings.iter_mut().for_each(|f| f.dismissed = true);
+                        s.update_reports.iter_mut().filter(|r| r.done).for_each(|r| r.dismissed = true);
+                    });
                     self.reload_state();
                 }
                 ui.add_space(12.0);
@@ -1258,10 +1352,12 @@ impl App {
         });
         separator(ui);
         let (time_w, action_w) = (110.0, 80.0);
-        if !self.st.update_reports.is_empty() {
+        let mut dismiss_report: Option<chrono::DateTime<chrono::Local>> = None;
+        let shown_reports: Vec<&state::UpdateReport> = self.st.update_reports.iter().rev().filter(|r| !r.dismissed || self.show_dismissed).take(5).collect();
+        if !shown_reports.is_empty() {
             group_heading(ui, "After Windows updates");
-            let text_w = (ui.available_width() - time_w - ui.spacing().item_spacing.x).max(200.0);
-            for r in self.st.update_reports.iter().rev().take(5) {
+            let text_w = (ui.available_width() - time_w - action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
+            for r in shown_reports {
                 ui.horizontal_top(|ui| {
                     fixed_top(ui, time_w, |ui| {
                         ui.label(RichText::new(r.installed.format("%d %b %H:%M").to_string()).color(DIM));
@@ -1282,10 +1378,21 @@ impl App {
                             }
                         });
                     });
+                    fixed_top(ui, action_w, |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if r.done && !r.dismissed && text_button(ui, "Dismiss").clicked() {
+                                dismiss_report = Some(r.installed);
+                            }
+                        });
+                    });
                 });
                 ui.add_space(10.0);
             }
             group_heading(ui, "Findings");
+        }
+        if let Some(t) = dismiss_report {
+            let _ = state::update(|s| s.update_reports.iter_mut().filter(|r| r.installed == t).for_each(|r| r.dismissed = true));
+            self.reload_state();
         }
         let mut dismiss: Option<usize> = None;
         let mut any = false;

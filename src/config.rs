@@ -265,11 +265,65 @@ fn literal_value(line: &str) -> String {
     line.split_once('=').map(|(_, v)| v.trim().trim_matches(['\'', '"']).to_string()).unwrap_or_default()
 }
 
+fn key_line(lines: &[String], from: usize, key: &str) -> Option<usize> {
+    (from + 1..lines.len()).take_while(|&j| !lines[j].trim_start().starts_with('[')).find(|&j| lines[j].trim_start().starts_with(key) && lines[j].contains('='))
+}
+
+fn removed_check_start(lines: &[String]) -> Option<usize> {
+    let target = format!("id = \"{REMOVED_CHECK}\"");
+    lines.iter().enumerate().filter(|(_, l)| l.trim() == "[[check]]").map(|(i, _)| i).find(|&i| key_line(lines, i, "id").is_some_and(|j| lines[j].trim() == target))
+}
+
+/// The removed apps argus watches: the `[watch]` list and the removed-apps check's pattern, as written.
+pub fn watched_removed_apps(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let check = cfg.checks.iter().find_map(|c| match (&c.kind, c.id == REMOVED_CHECK) {
+        (Kind::StoreAppsAbsent { pattern }, true) => Some(pattern.as_str()),
+        _ => None,
+    });
+    for part in cfg.watch.removed_store_apps.split('|').chain(check.unwrap_or("").split('|')).map(str::trim).filter(|p| !p.is_empty()) {
+        if !out.iter().any(|o| o == part) {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
+
+/// Stops watching one removed app; the removed-apps check goes too once it has nothing left to watch.
+pub fn unwatch_removed_app(part: &str) -> Result<(), String> {
+    let path = checks_file();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let out = without_removed_app(&text, part);
+    parse(&out)?;
+    std::fs::write(&path, out).map_err(|e| e.to_string())
+}
+
+fn without_part(old: &str, part: &str) -> String {
+    old.split('|').map(str::trim).filter(|p| !p.is_empty() && *p != part).collect::<Vec<_>>().join("|")
+}
+
+fn without_removed_app(text: &str, part: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    if let Some(j) = lines.iter().position(|l| l.trim() == "[watch]").and_then(|w| key_line(&lines, w, "removed_store_apps")) {
+        lines[j] = format!("removed_store_apps = '{}'", without_part(&literal_value(&lines[j]), part));
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    if let Some(j) = removed_check_start(&lines).and_then(|i| key_line(&lines, i, "pattern")) {
+        let left = without_part(&literal_value(&lines[j]), part);
+        if left.is_empty() {
+            // An empty pattern would match every app.
+            return without_check(&s, REMOVED_CHECK).0;
+        }
+        lines[j] = format!("pattern = '{left}'");
+        s = lines.join("\n");
+        s.push('\n');
+    }
+    s
+}
+
 fn with_removed_apps(text: &str, names: &[String]) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let key_line = |lines: &[String], from: usize, key: &str| {
-        (from + 1..lines.len()).take_while(|&j| !lines[j].trim_start().starts_with('[')).find(|&j| lines[j].trim_start().starts_with(key) && lines[j].contains('='))
-    };
     match lines.iter().position(|l| l.trim() == "[watch]") {
         Some(w) => match key_line(&lines, w, "removed_store_apps") {
             Some(j) => lines[j] = format!("removed_store_apps = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
@@ -280,9 +334,7 @@ fn with_removed_apps(text: &str, names: &[String]) -> String {
             lines.insert(at, format!("[watch]\nremoved_store_apps = '{}'\n", merged_pattern("", names)));
         }
     }
-    let target = format!("id = \"{REMOVED_CHECK}\"");
-    let check = lines.iter().enumerate().filter(|(_, l)| l.trim() == "[[check]]").map(|(i, _)| i).find(|&i| key_line(&lines, i, "id").is_some_and(|j| lines[j].trim() == target));
-    match check.and_then(|i| key_line(&lines, i, "pattern")) {
+    match removed_check_start(&lines).and_then(|i| key_line(&lines, i, "pattern")) {
         Some(j) => lines[j] = format!("pattern = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
         None => {
             while lines.last().is_some_and(|l| l.trim().is_empty()) {
@@ -387,6 +439,14 @@ mod tests {
         let cfg = parse(&again).unwrap();
         assert_eq!(cfg.checks.iter().filter(|c| c.id == "removed-store").count(), 1);
         assert_eq!(cfg.watch.removed_store_apps, r"Microsoft\.Copilot|MSTeams|Clipchamp\.Clipchamp");
+        assert_eq!(watched_removed_apps(&cfg), vec![r"Microsoft\.Copilot", "MSTeams", r"Clipchamp\.Clipchamp"]);
+        // Unwatching takes it out of both; the last one takes the check with it.
+        let one = without_removed_app(&again, "MSTeams");
+        assert_eq!(watched_removed_apps(&parse(&one).unwrap()), vec![r"Microsoft\.Copilot", r"Clipchamp\.Clipchamp"]);
+        let none = without_removed_app(&without_removed_app(&one, r"Microsoft\.Copilot"), r"Clipchamp\.Clipchamp");
+        let cfg = parse(&none).unwrap();
+        assert!(cfg.watch.removed_store_apps.is_empty() && !cfg.checks.iter().any(|c| c.id == "removed-store"));
+        assert!(cfg.checks.iter().any(|c| c.id == "a"));
     }
 
     #[test]

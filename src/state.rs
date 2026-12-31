@@ -37,6 +37,8 @@ pub struct UpdateReport {
     pub found: Vec<String>,
     #[serde(default)]
     pub done: bool,
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -59,6 +61,8 @@ pub struct Settings {
     pub gpu_always_discrete: Vec<String>,
     /// And the ones that use the integrated GPU even when plugged in.
     pub gpu_always_integrated: Vec<String>,
+    /// winget ids App updates leaves out, Update all included.
+    pub winget_skip: Vec<String>,
 }
 
 impl Default for Settings {
@@ -78,6 +82,7 @@ impl Default for Settings {
             gpu_by_power: vec![],
             gpu_always_discrete: vec![],
             gpu_always_integrated: vec![],
+            winget_skip: vec![],
         }
     }
 }

@@ -55,13 +55,13 @@ Things that appeared since the last check:
 
 Dismiss them one by one or all at once; **show dismissed** brings them back into view.
 
-**After Windows updates** lists the last 5 Windows updates (Defender's signature updates and Store app updates are left out). Updates installed within 3 hours of each other count as one. Each lists the check changes and findings above that argus found after the install, up to the first check after the next restart, or for an hour when no restart is needed. When the list isn't empty, a notification says how many there were. They were found after the update, which doesn't prove the update caused them.
+**After Windows updates** lists the last 5 Windows updates (Defender's signature updates and Store app updates are left out). Updates installed within 3 hours of each other count as one. Each lists the check changes and findings above that argus found after the install, up to the first check after the next restart, or for an hour when no restart is needed. When the list isn't empty, a notification says how many there were. They were found after the update, which doesn't prove the update caused them. **Dismiss** hides a finished report (**Dismiss all** includes them), and **show dismissed** brings them back.
 
 ## Maintenance
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with a link to Windows Update settings.
-- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. Updates run as you through winget, and an installer that needs admin asks Windows for it.
+- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included, until you **Unskip** it under **Skipped → Show**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
 - **Hardware:** hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
@@ -91,6 +91,8 @@ Check each folder before deleting it: some belong to apps that are still install
 **Recently deleted** lists folders argus moved to the Recycle Bin, each with **Restore**, which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
 
 **Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
+
+**Watched after removal → Show** lists every removed app argus watches, from the `[watch]` list and the check. **Open in Store** searches the Microsoft Store for it, to reinstall it, and **Stop watching** takes it off both lists, so a reinstalled app isn't reported as back. The check goes too once nothing is left in it.
 
 ## Log
 

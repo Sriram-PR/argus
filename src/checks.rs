@@ -274,7 +274,7 @@ pub fn file_updates(reports: &mut Vec<UpdateReport>, updates: &[(DateTime<Local>
                     r.titles.push(title.clone());
                 }
             }
-            _ => reports.push(UpdateReport { installed: *time, titles: vec![title.clone()], found: vec![], done: false }),
+            _ => reports.push(UpdateReport { installed: *time, titles: vec![title.clone()], found: vec![], done: false, dismissed: false }),
         }
     }
     let excess = reports.len().saturating_sub(20);
