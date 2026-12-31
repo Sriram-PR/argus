@@ -41,6 +41,11 @@ pub fn read(text: &str) -> Result<Setup, String> {
 /// Replaces checks.toml (backing it up first), the muted list and settings. Returns the backup's path.
 pub fn apply(s: &Setup) -> Result<Option<std::path::PathBuf>, String> {
     let backup = config::backup_current()?;
+    // Apps leaving Graphics per app go back to Windows deciding, as Remove does there.
+    let old = state::load().settings;
+    for app in old.gpu_by_power.iter().filter(|a| !s.settings.gpu_by_power.contains(a)) {
+        crate::gpu::clear(app);
+    }
     std::fs::write(config::checks_file(), &s.checks).map_err(|e| format!("could not write checks.toml: {e}"))?;
     state::update(|st| {
         st.settings = s.settings.clone();

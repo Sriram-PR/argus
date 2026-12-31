@@ -2458,6 +2458,7 @@ impl App {
             self.actions.push(Running { id, name, after, rx });
         } else if close {
             self.pending = None;
+            self.removing.clear();
         }
     }
 }
