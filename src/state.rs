@@ -46,6 +46,8 @@ pub struct Settings {
     pub gpu_by_power: Vec<String>,
     /// Of those, the apps that use the discrete GPU on battery too.
     pub gpu_always_discrete: Vec<String>,
+    /// And the ones that use the integrated GPU even when plugged in.
+    pub gpu_always_integrated: Vec<String>,
 }
 
 impl Default for Settings {
@@ -64,6 +66,7 @@ impl Default for Settings {
             vpn_words: "vpn, wireguard".into(),
             gpu_by_power: vec![],
             gpu_always_discrete: vec![],
+            gpu_always_integrated: vec![],
         }
     }
 }

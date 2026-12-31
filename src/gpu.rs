@@ -49,13 +49,17 @@ fn with_preference(value: &str, pref: Option<u8>) -> String {
     parts.iter().map(|p| format!("{p};")).collect()
 }
 
-/// Sets each listed app's GPU: always the discrete one for apps in `always_discrete`, otherwise the discrete
+fn wants_discrete(entry: &String, always_discrete: &[String], always_integrated: &[String], plugged_in: bool) -> bool {
+    !always_integrated.contains(entry) && (plugged_in || always_discrete.contains(entry))
+}
+
+/// Sets each listed app's GPU: fixed for apps in `always_discrete` or `always_integrated`, otherwise the discrete
 /// GPU when plugged in and the integrated one on battery. Returns each app whose setting changed, with the GPU it got.
-pub fn apply(entries: &[String], always_discrete: &[String], plugged_in: bool) -> Vec<(String, &'static str)> {
+pub fn apply(entries: &[String], always_discrete: &[String], always_integrated: &[String], plugged_in: bool) -> Vec<(String, &'static str)> {
     let Ok((key, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY) else { return vec![] };
     let mut changed = vec![];
     for entry in entries {
-        let discrete = plugged_in || always_discrete.contains(entry);
+        let discrete = wants_discrete(entry, always_discrete, always_integrated, plugged_in);
         let pref = if discrete { HIGH_PERFORMANCE } else { POWER_SAVING };
         let mut any = false;
         for exe in targets(entry) {
@@ -143,6 +147,17 @@ pub fn pick_exe() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_mode_picks_its_gpu() {
+        let (game, chat, other) = ("game".to_string(), "chat".to_string(), "other".to_string());
+        let (d, i) = (vec![game.clone()], vec![chat.clone()]);
+        for plugged in [true, false] {
+            assert!(wants_discrete(&game, &d, &i, plugged), "always discrete");
+            assert!(!wants_discrete(&chat, &d, &i, plugged), "always integrated");
+            assert_eq!(wants_discrete(&other, &d, &i, plugged), plugged, "by power source");
+        }
+    }
 
     #[test]
     fn only_the_gpu_preference_changes() {

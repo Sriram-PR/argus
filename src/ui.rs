@@ -1234,7 +1234,7 @@ impl App {
         });
 
         settings_section(ui, "Graphics per app");
-        setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always the discrete GPU. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
+        setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
             if self.gpu_pick_job.is_some() {
                 ui.label(RichText::new("choosing…").color(DIM));
             } else if ui.add(flat_button("Choose app…", false)).clicked() {
@@ -1248,7 +1248,7 @@ impl App {
         });
         if let Some(path) = self.gpu_picked.take() {
             if !s.gpu_by_power.contains(&path) {
-                crate::gpu::apply(std::slice::from_ref(&path), &[], !crate::game::on_battery());
+                crate::gpu::apply(std::slice::from_ref(&path), &[], &[], !crate::game::on_battery());
                 state::log("INFO", format!("Graphics: added {}", crate::gpu::display_name(&path)));
                 s.gpu_by_power.push(path);
                 changed = true;
@@ -1258,37 +1258,46 @@ impl App {
             ui.add_space(16.0);
             group_heading(ui, "Selected apps");
             let mut remove: Option<String> = None;
-            let mut mode: Option<(String, bool)> = None;
+            let mut mode: Option<(String, u8)> = None;
             for entry in &s.gpu_by_power {
                 let desc = match crate::gpu::targets(entry).len() {
                     0 => format!("{entry}  ·  not found"),
                     1 => entry.clone(),
                     _ => format!("{entry}  ·  covers updates"),
                 };
-                let always = s.gpu_always_discrete.contains(entry);
+                let current = if s.gpu_always_discrete.contains(entry) { 1 } else if s.gpu_always_integrated.contains(entry) { 2 } else { 0 };
                 setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
                     if text_button(ui, "Remove").clicked() {
                         remove = Some(entry.clone());
                     }
                     ui.add_space(14.0);
-                    if let Some(v) = segmented(ui, &[("By power source", false), ("Always discrete", true)], Some(always)) {
+                    if let Some(v) = segmented(ui, &[("By power source", 0u8), ("Always discrete", 1), ("Always integrated", 2)], Some(current)) {
                         mode = Some((entry.clone(), v));
                     }
                 });
             }
-            if let Some((entry, always)) = mode {
+            if let Some((entry, m)) = mode {
                 s.gpu_always_discrete.retain(|e| *e != entry);
-                if always {
-                    s.gpu_always_discrete.push(entry.clone());
+                s.gpu_always_integrated.retain(|e| *e != entry);
+                match m {
+                    1 => s.gpu_always_discrete.push(entry.clone()),
+                    2 => s.gpu_always_integrated.push(entry.clone()),
+                    _ => {}
                 }
-                crate::gpu::apply(std::slice::from_ref(&entry), &s.gpu_always_discrete, !crate::game::on_battery());
-                state::log("INFO", format!("Graphics: {} now uses {}", crate::gpu::display_name(&entry), if always { "the discrete GPU always" } else { "the GPU for the power source" }));
+                crate::gpu::apply(std::slice::from_ref(&entry), &s.gpu_always_discrete, &s.gpu_always_integrated, !crate::game::on_battery());
+                let what = match m {
+                    1 => "the discrete GPU always",
+                    2 => "the integrated GPU always",
+                    _ => "the GPU for the power source",
+                };
+                state::log("INFO", format!("Graphics: {} now uses {what}", crate::gpu::display_name(&entry)));
                 changed = true;
             }
             if let Some(entry) = remove {
                 crate::gpu::clear(&entry);
                 s.gpu_by_power.retain(|e| *e != entry);
                 s.gpu_always_discrete.retain(|e| *e != entry);
+                s.gpu_always_integrated.retain(|e| *e != entry);
                 state::log("INFO", format!("Graphics: removed {}, Windows decides again", crate::gpu::display_name(&entry)));
                 changed = true;
             }

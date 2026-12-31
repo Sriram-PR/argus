@@ -243,14 +243,14 @@ pub fn run() {
             gpu_power = Some(plugged);
             gpu_checked = std::time::Instant::now();
             let s = &st.settings;
-            let changed = crate::gpu::apply(&s.gpu_by_power, &s.gpu_always_discrete, plugged);
+            let changed = crate::gpu::apply(&s.gpu_by_power, &s.gpu_always_discrete, &s.gpu_always_integrated, plugged);
             if !changed.is_empty() {
                 let which = if plugged { "discrete" } else { "integrated" };
                 state::log("INFO", format!("Graphics: {}", changed.iter().map(|(n, g)| format!("{n} set to the {g} GPU")).collect::<Vec<_>>().join(", ")));
                 // One notice per switch, and only when an app that follows the power source is open, since it keeps its GPU until restarted.
                 if power_changed && s.notifications {
                     let running = crate::leftovers::running_programs();
-                    let any_open = s.gpu_by_power.iter().filter(|e| !s.gpu_always_discrete.contains(e)).any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
+                    let any_open = s.gpu_by_power.iter().filter(|e| !s.gpu_always_discrete.contains(e) && !s.gpu_always_integrated.contains(e)).any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
                     if any_open {
                         let source = if plugged { "Plugged in" } else { "On battery" };
                         notify::toast_replacing("gpu", "argus", &format!("{source}: apps set by power source use the {which} GPU. Open ones switch after a restart."), "settings");
