@@ -1,10 +1,11 @@
 //! argus.exe            tray icon, runs checks on a timer
-//! argus.exe --window [tab]   the window, optionally on checks/findings/apps/system/tweaks/log/settings
+//! argus.exe --window [tab]   the window, optionally on checks/findings/apps/system/activity/tweaks/log/settings
 //! argus.exe --check    one check run, then exit
 //! argus.exe --keytest  log key events for 20 s to keytest.log
 
 #![windows_subsystem = "windows"]
 
+mod activity;
 mod apps;
 mod autoruns;
 mod awake;

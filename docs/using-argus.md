@@ -97,6 +97,16 @@ The line shows how many folders and their total size, with **Scan again**. The d
 
 **Temporary files** shows the size of your temp folder on the line, with **Clean** for it. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
 
+## Activity
+
+When the PC started, shut down or restarted, went to sleep or hibernated, woke up and was signed into or out of, for the last 7 days, newest first and grouped by day. It's read from Windows' System log, which needs no admin. **Refresh** reads it again.
+
+- **Shut down** and **Restarted** say which program asked and for which account, such as *asked by the Start menu for* your account.
+- **Woke up** says how long the PC was asleep and what woke it, such as a USB controller.
+- **Started after an unclean stop** (in red) means Windows didn't shut down properly before: a crash, a power cut or holding the power button.
+
+**Unlocks and failed sign-ins** are in Windows' Security log, which only administrators can read. **Show** runs a script that only reads, after the usual confirm and Windows admin prompt, and adds unlocks and failed sign-ins (in red) to the list. They stay until you close the window.
+
 ## Tweaks
 
 Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each group is one line saying how many of its tweaks are applied; click it to open the group. Each tweak shows what it does and whether it's **applied**, **not applied** or **partly** applied (some of its values set), and *watched* when a check watches it. Its buttons show when you hover over it.

@@ -12,6 +12,7 @@ Windows switches things back without telling you: a startup entry here, a reinst
 - **Reports what's new:** new startup apps, Store apps, drivers, services and scheduled tasks (with who signed them), and hardware errors Windows logs.
 - **Reports what changed after each Windows update:** everything above that turned up between the install and the next restart, in one list.
 - **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, System Restore, gaming settings, drivers and hardware errors.
+- **Activity:** when the PC started, slept, woke, shut down and was signed into over the last week, and, with admin, unlocks and failed sign-ins.
 - **Startup apps:** turn them on or off like Task Manager, and get told if one turns back on.
 - **Tweaks:** Windows settings that make the PC lighter or more private, each with the exact script first and Undo.
 - **Updates apps through winget** when you press Update.

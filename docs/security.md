@@ -10,6 +10,8 @@ Checking is read-only. On each run argus reads:
 
 The System section also reads Defender's status and detection count, and lists leftover folders and adds up their sizes. None of this needs admin rights.
 
+Activity reads start, shutdown, sleep, wake and sign-in events from the System log when you open it, which needs no admin. Its **Show** for unlocks and failed sign-ins reads the Security log as admin, after a confirm; it only reads, and what it finds stays in the window until you close it.
+
 ## Changing
 
 argus only changes something when you ask it to:

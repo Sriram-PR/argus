@@ -45,7 +45,7 @@ The update downloads the new exe, refuses it if its SHA-256 doesn't match the pu
 ```
 argus.exe                     tray icon; runs the checks on a timer
 argus.exe --window [section]  open the window, optionally on checks, findings, apps,
-                              system, tweaks, log or settings (Home otherwise)
+                              system, activity, tweaks, log or settings (Home otherwise)
 argus.exe --check             run all checks once and exit
 argus.exe --keytest           log every key event for 20 seconds to keytest.log
 ```

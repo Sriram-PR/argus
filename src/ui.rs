@@ -1,7 +1,7 @@
 use crate::time::{Dur, Time};
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
-use crate::{apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, temp, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, temp, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -85,6 +85,7 @@ mod icon {
     pub const FINDINGS: char = '\u{EA80}';
     pub const APPS: char = '\u{ECAA}';
     pub const SYSTEM: char = '\u{E770}';
+    pub const ACTIVITY: char = '\u{E823}';
     pub const TWEAKS: char = '\u{E9E9}';
     pub const LOG: char = '\u{E81C}';
     pub const SETTINGS: char = '\u{E713}';
@@ -97,6 +98,7 @@ enum Tab {
     Findings,
     Apps,
     System,
+    Activity,
     Tweaks,
     Log,
     Settings,
@@ -116,6 +118,7 @@ impl Tab {
             Tab::Findings => "Findings",
             Tab::Apps => "Apps",
             Tab::System => "System",
+            Tab::Activity => "Activity",
             Tab::Tweaks => "Tweaks",
             Tab::Log => "Log",
             Tab::Settings => "Settings",
@@ -137,6 +140,8 @@ enum After {
     Recheck,
     RefreshMaint,
     Optimize,
+    /// Read the admin part of Activity back from the script's output.
+    Activity,
 }
 
 /// What the Undo next to the last message does: the opposite of the action that wrote it.
@@ -224,6 +229,10 @@ pub struct App {
     hardware_job: Job<usize>,
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
+    activity: Option<Result<Vec<activity::Event>, String>>,
+    activity_job: Job<Vec<activity::Event>>,
+    /// Unlocks and failed sign-ins, read once as admin and kept until the window closes.
+    activity_admin: Option<Vec<activity::Event>>,
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
@@ -298,6 +307,9 @@ impl App {
             hardware_job: None,
             leftovers: None,
             leftovers_job: None,
+            activity: None,
+            activity_job: None,
+            activity_admin: None,
             show_ignored: false,
             open_groups: Default::default(),
             show_all_drivers: false,
@@ -528,6 +540,17 @@ impl App {
                     self.tweak_states = None;
                     self.startup = None;
                 }
+                After::Activity => {
+                    let lines = self.output.as_ref().filter(|o| o.name == name).and_then(|o| o.lines.lock().ok().map(|v| v.clone())).unwrap_or_default();
+                    match r {
+                        Ok(_) => {
+                            let found = activity::parse(&lines);
+                            self.message = Some(format!("Read {} unlock{} and failed sign-in{} from the Security log.", found.len(), if found.len() == 1 { "" } else { "s" }, if found.len() == 1 { "" } else { "s" }));
+                            self.activity_admin = Some(found);
+                        }
+                        Err(e) => self.message = Some(format!("{name}: {}", e.trim_start_matches("FAILED: "))),
+                    }
+                }
                 After::RefreshMaint => {
                     let ok = r.is_ok();
                     if id.starts_with("winget-") {
@@ -678,6 +701,12 @@ impl App {
                 self.update_job = None;
             }
         }
+        if let Some(rx) = &self.activity_job {
+            if let Ok(r) = rx.try_recv() {
+                self.activity = Some(r);
+                self.activity_job = None;
+            }
+        }
         if let Some(rx) = &self.leftovers_job {
             if let Ok(r) = rx.try_recv() {
                 self.leftovers = r.ok();
@@ -719,6 +748,7 @@ impl App {
             (Tab::Findings, icon::FINDINGS),
             (Tab::Apps, icon::APPS),
             (Tab::System, icon::SYSTEM),
+            (Tab::Activity, icon::ACTIVITY),
             (Tab::Tweaks, icon::TWEAKS),
             (Tab::Log, icon::LOG),
             (Tab::Settings, icon::SETTINGS),
@@ -1537,6 +1567,106 @@ impl App {
 
         if want.is_some() {
             self.pending = want;
+        }
+    }
+
+    fn activity_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.activity.is_none() && self.activity_job.is_none() {
+            self.activity_job = Some(spawn_job(&ctx, || activity::read(7)));
+        }
+        ui.horizontal(|ui| {
+            fixed(ui, (ui.available_width() - 120.0).max(200.0), |ui| {
+                ui.add(egui::Label::new(RichText::new("When this PC started, slept, woke, shut down and was signed into in the last 7 days, from Windows' event logs.").color(dim())).wrap());
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.activity_job.is_some() {
+                    ui.label(RichText::new("reading…").color(dim()));
+                } else if text_button(ui, "Refresh").clicked() {
+                    self.activity_job = Some(spawn_job(&ctx, || activity::read(7)));
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let running = self.is_running("activity-admin");
+        let summary = match &self.activity_admin {
+            None => "Only administrators can read these, so Show asks Windows for admin".to_string(),
+            Some(v) => {
+                let failed = v.iter().filter(|e| e.kind == activity::Kind::FailedSignIn).count();
+                format!("{} unlock{}  ·  {failed} failed sign-in{}, in the list below", v.len() - failed, if v.len() - failed == 1 { "" } else { "s" }, if failed == 1 { "" } else { "s" })
+            }
+        };
+        let failed_any = self.activity_admin.as_ref().is_some_and(|v| v.iter().any(|e| e.kind == activity::Kind::FailedSignIn));
+        let label = if self.activity_admin.is_some() { "Read again" } else { "Show" };
+        let mut act = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Unlocks and failed sign-ins").font(semibold(14.5)).color(fg()));
+            ui.add_space(10.0);
+            fixed(ui, (ui.available_width() - 130.0).max(100.0), |ui| {
+                ui.add(egui::Label::new(RichText::new(&summary).color(if failed_any { signal() } else { dim() })).truncate());
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if running {
+                    ui.label(RichText::new("reading…").color(dim()));
+                } else if ui.add(flat_button(label, false)).clicked() {
+                    act = true;
+                }
+            });
+        });
+        if act {
+            self.pending = Some(Pending {
+                id: "activity-admin".into(),
+                name: "Read unlocks and failed sign-ins".into(),
+                kind: "MAINT",
+                plan: fix::Plan {
+                    summary: "Reads the last 7 days of sign-ins from Windows' Security log and lists unlocks and failed attempts. It only reads; nothing changes.".into(),
+                    action: fix::Action::Script { script: activity::admin_script(7), admin: true },
+                },
+                wait_minutes: 5,
+                after: After::Activity,
+            });
+        }
+        ui.add_space(8.0);
+        let mut events: Vec<activity::Event> = match &self.activity {
+            None => {
+                ui.label(RichText::new("Reading the event log…").color(dim()));
+                return;
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("Can't read the event log: {e}")).color(signal()));
+                return;
+            }
+            Some(Ok(v)) => v.clone(),
+        };
+        events.extend(self.activity_admin.iter().flatten().cloned());
+        events.sort_by_key(|e| std::cmp::Reverse(e.time));
+        if events.is_empty() {
+            ui.label(RichText::new("Nothing in the last 7 days.").color(dim()));
+            return;
+        }
+        let mut day = String::new();
+        for (i, e) in events.iter().enumerate() {
+            let d = e.time.format("%A %d %B");
+            if d != day {
+                ui.add_space(if day.is_empty() { 4.0 } else { 16.0 });
+                ui.label(RichText::new(&d).font(semibold(14.5)).color(fg()));
+                ui.add_space(2.0);
+                day = d;
+            }
+            let (title, note) = describe(e, &events[i + 1..]);
+            let bad = matches!(e.kind, activity::Kind::FailedSignIn | activity::Kind::Unclean);
+            let w = ui.available_width();
+            list_row(ui, |row, _| {
+                fixed(row, 64.0, |ui| {
+                    ui.label(RichText::new(e.time.format("%H:%M")).color(dim()));
+                });
+                fixed(row, 230.0, |ui| {
+                    ui.label(RichText::new(title).color(if bad { signal() } else { fg() }));
+                });
+                fixed(row, (w - 64.0 - 230.0 - 24.0).max(80.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&note).color(dim())).truncate()).on_hover_text(&note);
+                });
+            });
         }
     }
 
@@ -3344,6 +3474,7 @@ impl eframe::App for App {
                                 self.cleanup_page(ui);
                             }
                             Tab::Tweaks => self.optimize_page(ui),
+                            Tab::Activity => self.activity_page(ui),
                             _ => self.settings_page(ui),
                         }
                     });
@@ -3630,6 +3761,7 @@ pub fn run(tab: Option<&str>) {
         Some("optimize" | "tweaks") => Tab::Tweaks,
         Some("apps") => Tab::Apps,
         Some("log") => Tab::Log,
+        Some("activity") => Tab::Activity,
         Some("settings") => Tab::Settings,
         Some("checks") => Tab::Checks,
         _ => Tab::Home,
@@ -3974,4 +4106,30 @@ fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui, 
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, rect));
     ui.add_space(10.0);
+}
+
+/// A row's title and note; `older` is everything before it, newest first, for how long a sleep lasted.
+fn describe(e: &activity::Event, older: &[activity::Event]) -> (String, String) {
+    use activity::Kind;
+    match e.kind {
+        Kind::Stop => {
+            let restart = e.detail.starts_with("restart");
+            let note = e.detail.split_once(", ").map(|(_, rest)| rest.to_string()).unwrap_or_default();
+            ((if restart { "Restarted" } else { "Shut down" }).to_string(), note)
+        }
+        Kind::Wake => {
+            let slept = older.iter().take_while(|o| o.kind != Kind::Wake).find(|o| matches!(o.kind, Kind::Sleep | Kind::Hibernate)).map(|o| e.time - o.time);
+            let mut parts = vec![];
+            if let Some(d) = slept {
+                let m = d.num_minutes();
+                parts.push(if m < 60 { format!("asleep {m} min") } else { format!("asleep {} h {} min", m / 60, m % 60) });
+            }
+            if !e.detail.is_empty() {
+                parts.push(format!("woken by {}", e.detail));
+            }
+            (e.kind.label().to_string(), parts.join("  ·  "))
+        }
+        Kind::Unclean => (e.kind.label().to_string(), "a crash, a power cut or holding the power button".to_string()),
+        _ => (e.kind.label().to_string(), e.detail.clone()),
+    }
 }

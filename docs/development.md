@@ -26,6 +26,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/ui.rs` | the window |
 | `src/notify.rs` | notifications and the `argus:` link |
 | `src/fix.rs` | default fixes, running confirmed scripts (as admin when needed) |
+| `src/activity.rs` | reading starts, sleeps, wakes, shutdowns and sign-ins from the event logs |
 | `src/apps.rs` | the list of preinstalled apps Apps can remove |
 | `src/winget.rs` | reading winget's update list and the update script |
 | `src/setup.rs` | export and import of checks, mutes and settings |
