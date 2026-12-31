@@ -1112,6 +1112,28 @@ impl App {
         if want_update.is_some() {
             self.pending = want_update;
         }
+        separator(ui);
+        let mut want_restore: Option<Pending> = None;
+        ui.horizontal(|ui| {
+            group_heading(ui, "System Restore");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if text_button(ui, "Open System Restore").on_hover_text("Windows' own tool for going back to a restore point").clicked() {
+                    let _ = std::process::Command::new("rstrui.exe").spawn();
+                }
+                ui.add_space(12.0);
+                if !self.is_running("restore-create") && text_button(ui, "Create one now…").clicked() {
+                    want_restore = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
+                }
+                ui.add_space(12.0);
+                if !self.is_running("restore-list") && text_button(ui, "Show restore points…").clicked() {
+                    want_restore = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
+                }
+            });
+        });
+        ui.label(RichText::new("Restore points let Windows go back to an earlier state. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(DIM).size(12.5));
+        if want_restore.is_some() {
+            self.pending = want_restore;
+        }
         if let Some(Ok(n)) = &self.hardware {
             separator(ui);
             group_heading(ui, "Hardware");
@@ -3217,3 +3239,16 @@ fn removed_group(block: &str) -> String {
 }
 
 const WAKE_TIMERS_OFF: &str = "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setactive SCHEME_CURRENT\n'wake timers turned off'";
+
+const RESTORE_LIST: &str = "$points = @(Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending)\nif (-not $points) { 'No restore points (System Restore may be off for drive C:).' }\nforeach ($p in $points) { '{0}  {1}' -f ([Management.ManagementDateTimeConverter]::ToDateTime($p.CreationTime).ToString('dd MMM yyyy HH:mm')), $p.Description }";
+
+fn restore_pending(id: &str, name: &str, script: String, summary: &str) -> Pending {
+    Pending {
+        id: id.into(),
+        name: name.into(),
+        kind: "MAINT",
+        plan: fix::Plan { summary: summary.into(), action: fix::Action::Script { script, admin: true } },
+        wait_minutes: 10,
+        after: After::RefreshMaint,
+    }
+}
