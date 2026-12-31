@@ -32,7 +32,7 @@ Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*
 
 Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
-**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove…** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first so Settings → Backups can bring it back.
+**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove…** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first. **Removed checks → Show**, at the bottom of the tab, lists the last 30 removed, each with **Add back** and **Forget**.
 
 ## Findings
 
@@ -92,7 +92,7 @@ Check each folder before deleting it: some belong to apps that are still install
 
 **Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
 
-**Watched after removal → Show** lists every removed app argus watches, from the `[watch]` list and the check. **Open in Store** searches the Microsoft Store for it, to reinstall it, and **Stop watching** takes it off both lists, so a reinstalled app isn't reported as back. The check goes too once nothing is left in it.
+**Watched after removal → Show** lists every removed app argus watches, from the `[watch]` list and the check. **Open in Store** searches the Microsoft Store for it, to reinstall it, and **Stop watching** takes it off both lists, so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. Apps you stopped watching stay in the list marked *not watched*, with **Watch again**.
 
 ## Log
 

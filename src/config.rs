@@ -253,7 +253,8 @@ pub fn watch_removed_apps(names: &[String]) -> Result<(), String> {
 fn merged_pattern(old: &str, names: &[String]) -> String {
     let mut parts: Vec<String> = old.split('|').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
     for n in names {
-        let escaped = regex::escape(n);
+        // A name with a backslash is a part of the pattern already, like one Stop watching took out.
+        let escaped = if n.contains('\\') { n.clone() } else { regex::escape(n) };
         if !parts.iter().any(|p| p == n || *p == escaped) {
             parts.push(escaped);
         }
@@ -352,6 +353,21 @@ fn with_removed_apps(text: &str, names: &[String]) -> String {
     s
 }
 
+/// The `[[check]]` block with this id, as written in checks.toml.
+pub fn check_block(id: &str) -> Option<String> {
+    let text = std::fs::read_to_string(checks_file()).ok()?;
+    let target = format!("id = \"{id}\"");
+    let lines: Vec<&str> = text.lines().collect();
+    let start = (0..lines.len()).find(|&i| {
+        lines[i].trim() == "[[check]]" && {
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+            lines[i..end].iter().any(|l| l.trim() == target)
+        }
+    })?;
+    let end = (start + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+    Some(lines[start..end].join("\n").trim_end().to_string())
+}
+
 /// Removes the `[[check]]` with this id from checks.toml, leaving the rest of the file as written.
 pub fn remove_check(id: &str) -> Result<bool, String> {
     let path = checks_file();
@@ -447,6 +463,9 @@ mod tests {
         let cfg = parse(&none).unwrap();
         assert!(cfg.watch.removed_store_apps.is_empty() && !cfg.checks.iter().any(|c| c.id == "removed-store"));
         assert!(cfg.checks.iter().any(|c| c.id == "a"));
+        // Watch again puts the part back as it was, not escaped twice.
+        let back = parse(&with_removed_apps(&none, &[r"Microsoft\.Copilot".to_string()])).unwrap();
+        assert_eq!(watched_removed_apps(&back), vec![r"Microsoft\.Copilot"]);
     }
 
     #[test]

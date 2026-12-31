@@ -152,6 +152,7 @@ pub struct App {
     app_updates_job: Job<Vec<winget::Upgrade>>,
     show_skipped: bool,
     show_watched_apps: bool,
+    show_removed_checks: bool,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -215,6 +216,7 @@ impl App {
             app_updates_job: None,
             show_skipped: false,
             show_watched_apps: false,
+            show_removed_checks: false,
             show_credits: false,
             update: None,
             update_job: None,
@@ -809,6 +811,53 @@ impl App {
         if want_fix.is_some() {
             self.pending = want_fix;
         }
+        if !self.st.removed_checks.is_empty() {
+            separator(ui);
+            ui.horizontal(|ui| {
+                group_heading(ui, &format!("Removed checks ({})", self.st.removed_checks.len()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if text_button(ui, if self.show_removed_checks { "Hide" } else { "Show" }).clicked() {
+                        self.show_removed_checks = !self.show_removed_checks;
+                    }
+                });
+            });
+            if self.show_removed_checks {
+                let (mut add_back, mut forget): (Option<usize>, Option<usize>) = (None, None);
+                for (i, r) in self.st.removed_checks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&r.name).color(FG)).truncate()).on_hover_text(&r.toml);
+                        ui.label(RichText::new(r.time.format("removed %d %b %H:%M").to_string()).color(DIM).size(12.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Forget").clicked() {
+                                forget = Some(i);
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Add back").clicked() {
+                                add_back = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = add_back {
+                    let r = self.st.removed_checks[i].clone();
+                    self.message = Some(match config::add_check(&r.toml) {
+                        Ok(()) => {
+                            let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
+                            self.reload_state();
+                            self.cfg = config::load();
+                            state::log("INFO", format!("Added back check: {}", r.name));
+                            format!("Added back: {}. It's checked on the next run.", r.name)
+                        }
+                        Err(e) => format!("Couldn't add it back: {e}"),
+                    });
+                }
+                if let Some(i) = forget {
+                    let r = self.st.removed_checks[i].clone();
+                    let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
+                    self.reload_state();
+                }
+            }
+        }
     }
 
     fn maintenance_page(&mut self, ui: &mut egui::Ui) {
@@ -1287,7 +1336,8 @@ impl App {
             }
         }
         let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
-        if !watched.is_empty() {
+        let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
+        if !watched.is_empty() || !unwatched.is_empty() {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Watched after removal ({})", watched.len())).color(DIM));
@@ -1297,6 +1347,30 @@ impl App {
             });
             if self.show_watched_apps {
                 ui.label(RichText::new("argus tells you if Windows brings one of these back. Stop watching one you want to keep installed.").color(DIM).size(12.5));
+                let mut rewatch: Option<String> = None;
+                for part in &unwatched {
+                    let plain = part.replace('\\', "");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(format!("{plain}  (not watched)")).color(DIM)).truncate()).on_hover_text(part);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Watch again").clicked() {
+                                rewatch = Some(part.clone());
+                            }
+                        });
+                    });
+                }
+                if let Some(part) = rewatch {
+                    self.message = Some(match config::watch_removed_apps(std::slice::from_ref(&part)) {
+                        Ok(()) => {
+                            let _ = state::update(|s| s.unwatched_apps.retain(|u| *u != part));
+                            self.reload_state();
+                            self.cfg = config::load();
+                            state::log("INFO", format!("Watching removed app again: {part}"));
+                            format!("Watching {} again.", part.replace('\\', ""))
+                        }
+                        Err(e) => format!("Couldn't change the watch list: {e}"),
+                    });
+                }
                 let mut unwatch: Option<String> = None;
                 for part in &watched {
                     let plain = part.replace('\\', "");
@@ -1318,6 +1392,12 @@ impl App {
                 if let Some(part) = unwatch {
                     self.message = Some(match config::unwatch_removed_app(&part) {
                         Ok(()) => {
+                            let p = part.clone();
+                            let _ = state::update(|s| {
+                                s.unwatched_apps.retain(|u| *u != p);
+                                s.unwatched_apps.insert(0, p);
+                            });
+                            self.reload_state();
                             state::log("INFO", format!("Stopped watching removed app: {part}"));
                             self.cfg = config::load();
                             format!("No longer watching {}.", part.replace('\\', ""))
@@ -2273,16 +2353,21 @@ impl App {
             });
         });
         if remove {
+            let block = config::check_block(&id);
             self.message = Some(match config::backup_current().and_then(|_| config::remove_check(&id)) {
                 Ok(true) => {
                     let _ = state::update(|s| {
                         s.results.retain(|r| r.id != id);
                         s.muted.retain(|m| *m != id);
+                        if let Some(toml) = block {
+                            s.removed_checks.insert(0, state::RemovedCheck { time: chrono::Local::now(), name: name.clone(), toml });
+                            s.removed_checks.truncate(30);
+                        }
                     });
                     self.reload_state();
                     self.cfg = config::load();
                     state::log("INFO", format!("Removed check: {name}"));
-                    format!("Removed: {name}. The previous checks.toml is in backups.")
+                    format!("Removed: {name}. Checks → Removed checks can add it back.")
                 }
                 Ok(false) => format!("{name} wasn't found in checks.toml."),
                 Err(e) => format!("Couldn't remove the check: {e}"),

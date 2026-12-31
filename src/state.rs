@@ -28,6 +28,14 @@ pub struct Finding {
     pub dismissed: bool,
 }
 
+/// A check taken out of checks.toml from the Checks tab, kept so it can be added back.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RemovedCheck {
+    pub time: DateTime<Local>,
+    pub name: String,
+    pub toml: String,
+}
+
 /// Windows updates installed close together, and what argus found after them until the next restart.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UpdateReport {
@@ -119,6 +127,9 @@ pub struct AppState {
     /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
     pub tweak_undo: std::collections::BTreeMap<String, Vec<crate::optimize::Saved>>,
     pub update_reports: Vec<UpdateReport>,
+    pub removed_checks: Vec<RemovedCheck>,
+    /// Removed apps you stopped watching, as they were written in the pattern, so they can be watched again.
+    pub unwatched_apps: Vec<String>,
 }
 
 impl AppState {
