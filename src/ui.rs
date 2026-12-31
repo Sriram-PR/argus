@@ -3496,6 +3496,8 @@ fn setup_style(ctx: &egui::Context) {
         s.text_styles.insert(Heading, semibold(16.0));
         s.text_styles.insert(Monospace, FontId::monospace(12.5));
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
+        s.interaction.tooltip_delay = 0.25;
+        s.interaction.show_tooltips_only_when_still = false;
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
     });
 }
@@ -3546,7 +3548,7 @@ pub fn run(tab: Option<&str>) {
             .with_inner_size(size)
             .with_maximized(st.window_maximized)
             .with_min_inner_size([760.0, 480.0])
-            .with_icon(egui::IconData { rgba: tray::icon_rgba(tray::light_for(&state::load()), 64), width: 64, height: 64 }),
+            .with_icon(egui::IconData { rgba: tray::icon_rgba_inset(tray::light_for(&state::load()), 64, 16.0), width: 64, height: 64 }),
         ..Default::default()
     };
     let _ = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tab)))));

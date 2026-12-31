@@ -28,6 +28,11 @@ pub fn light_for(s: &state::AppState) -> Light {
 /// A square, like the mark in the window: grey before the first check, white when all is fine,
 /// red when something changed back, couldn't be checked, or is new.
 pub fn icon_rgba(light: Light, size: u32) -> Vec<u8> {
+    icon_rgba_inset(light, size, 1.0)
+}
+
+/// The square with `margin` transparent pixels on each side; the window's title bar uses a wide margin.
+pub fn icon_rgba_inset(light: Light, size: u32, margin: f32) -> Vec<u8> {
     let (r, g, b) = match light {
         Light::Grey => (110, 110, 112),
         Light::Green => (238, 238, 236),
@@ -35,7 +40,7 @@ pub fn icon_rgba(light: Light, size: u32) -> Vec<u8> {
     };
     let mut px = Vec::with_capacity((size * size * 4) as usize);
     // A one-pixel margin and a dark edge keep the square visible on light taskbars.
-    let (lo, hi) = (1.0, size as f32 - 1.0);
+    let (lo, hi) = (margin, size as f32 - margin);
     for y in 0..size {
         for x in 0..size {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
