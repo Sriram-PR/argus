@@ -2,6 +2,10 @@
 
 argus has two parts: the **tray app**, which runs the checks on a timer, sends notifications and handles Keep awake and the Copilot key; and the **window**, which you open by clicking the tray dot.
 
+## Undo
+
+Removing a check, stopping or restarting a watch, skipping an app update and dismissing a finding or update report each show a message with **Undo**, which reverses it. The item also stays where it was with the opposite button, so it can be reversed later too.
+
 ## Tray
 
 The dot is grey before the first check, light when everything is as you set it, and orange when something changed back or there's a new finding.
@@ -32,7 +36,7 @@ Groups where every check is fine fold into one line, such as *UPDATES · 6 fine*
 
 Problems also appear at the top under **Needs attention**, each with a **Fix…** button where a fix exists. A fix shows the exact PowerShell it will run before you confirm; admin fixes show the Windows admin prompt. While it runs, its output appears line by line in a panel at the top of the window, which stays until you close it. With two or more scripted fixes, **Fix all…** puts them in one script with one confirmation and at most one admin prompt. Each fix runs on its own, so one failing doesn't stop the rest. Fixes that open Settings aren't included. **Mute** hides a check's notifications while it keeps being checked. Hover a check to see what it reads.
 
-**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove…** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first. **Removed checks → Show**, at the bottom of the tab, lists the last 30 removed, each with **Add back** and **Forget**.
+**Add check…** builds a check without editing `checks.toml`: pick a service and how it should start, or enter a registry key and value, read its current value and adjust what it should be. A value that isn't set becomes a check that it stays unset. New checks go in the group *My checks*. **Remove…** (on hover) takes any check out of `checks.toml` after a confirm, backing the file up first. A removed check stays in its group, struck through, with **Add back** and **Forget** (the last 30 removed are kept).
 
 ## Findings
 
@@ -61,7 +65,7 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan**, **Full scan** and **Update definitions** run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with a link to Windows Update settings.
-- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included, until you **Unskip** it under **Skipped → Show**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
+- **App updates:** **Check for app updates** asks winget which installed apps have a newer version (it goes online, so it only runs when you press it). Each app shows its version and the new one, with **Update…**; **Update all…** does them one after another. **Skip** leaves an app out, Update all included; it stays in the list marked *skipped*, with **Unskip**. Skipped apps are part of an exported setup. Updates run as you through winget, and an installer that needs admin asks Windows for it.
 - **Hardware:** hardware errors Windows logged in the last 30 days.
 - **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
@@ -92,7 +96,7 @@ Check each folder before deleting it: some belong to apps that are still install
 
 **Preinstalled apps** lists the common apps that come with Windows or the PC (Copilot, News, Weather, Clipchamp, Teams, Outlook (new), Phone Link and others) that are installed for your account. Game Bar and the Xbox sign-in parts aren't listed, because games use them. Tick the ones you don't want and press **Remove…**. After a confirm, argus removes them for all accounts and from the default apps new accounts get (this needs admin). It then adds each removed app to `removed_store_apps` in `[watch]` and to the **Removed Store apps stay removed** check, creating that check if needed, so you hear about it if Windows brings one back. You can reinstall any of them from the Microsoft Store.
 
-**Watched after removal → Show** lists every removed app argus watches, from the `[watch]` list and the check. **Open in Store** searches the Microsoft Store for it, to reinstall it, and **Stop watching** takes it off both lists, so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. Apps you stopped watching stay in the list marked *not watched*, with **Watch again**.
+A removed app stays in the list, marked *removed, watched*, with **Open in Store** (a Store search for it, to reinstall) and **Stop watching**, which takes it off the `[watch]` list and the check so a reinstalled app isn't reported as back. The check goes too once nothing is left in it. An app you stopped watching stays as *removed, not watched*, with **Watch again**. Removed apps that aren't on argus's list, like ones in your own `checks.toml`, are under **Other removed apps argus watches → Show**, with the same buttons.
 
 ## Log
 

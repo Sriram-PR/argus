@@ -63,6 +63,16 @@ enum After {
     Optimize,
 }
 
+/// What the Undo next to the last message does: the opposite of the action that wrote it.
+enum Undo {
+    /// Watch (true) or stop watching (false) these removed apps.
+    AppWatch(Vec<String>, bool),
+    AddBack(state::RemovedCheck),
+    ToggleSkip(String),
+    ShowReport(chrono::DateTime<chrono::Local>),
+    ShowFinding(chrono::DateTime<chrono::Local>, String),
+}
+
 struct Pending {
     id: String,
     name: String,
@@ -150,9 +160,9 @@ pub struct App {
     /// Apps winget can update; only listed when you ask, since it goes online.
     app_updates: Option<Result<Vec<winget::Upgrade>, String>>,
     app_updates_job: Job<Vec<winget::Upgrade>>,
-    show_skipped: bool,
     show_watched_apps: bool,
-    show_removed_checks: bool,
+    /// Shown while the message it belongs to is.
+    undo: Option<(String, Undo)>,
     show_credits: bool,
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
@@ -214,9 +224,8 @@ impl App {
             removing: vec![],
             app_updates: None,
             app_updates_job: None,
-            show_skipped: false,
             show_watched_apps: false,
-            show_removed_checks: false,
+            undo: None,
             show_credits: false,
             update: None,
             update_job: None,
@@ -267,6 +276,81 @@ impl App {
         if self.store_apps_job.is_none() {
             self.store_apps_job = Some(spawn_job(ctx, apps::installed));
         }
+    }
+
+    /// Stops or restarts watching removed apps, by their parts of the pattern, with Undo for the other.
+    fn set_app_watch(&mut self, parts: &[String], on: bool) {
+        let plain = parts.iter().map(|p| p.replace('\\', "")).collect::<Vec<_>>().join(", ");
+        let result = if on { config::watch_removed_apps(parts) } else { parts.iter().try_for_each(|p| config::unwatch_removed_app(p)) };
+        match result {
+            Ok(()) => {
+                let list = parts.to_vec();
+                let _ = state::update(|s| {
+                    s.unwatched_apps.retain(|u| !list.contains(u));
+                    if !on {
+                        s.unwatched_apps.extend(list.iter().cloned());
+                    }
+                });
+                self.reload_state();
+                self.cfg = config::load();
+                state::log("INFO", format!("{} removed app: {plain}", if on { "Watching again" } else { "Stopped watching" }));
+                let msg = if on { format!("Watching {plain} again.") } else { format!("No longer watching {plain}.") };
+                self.say_with_undo(msg, Undo::AppWatch(parts.to_vec(), !on));
+            }
+            Err(e) => self.message = Some(format!("Couldn't change the watch list: {e}")),
+        }
+    }
+
+    fn run_undo(&mut self, u: Undo) {
+        match u {
+            Undo::AppWatch(parts, on) => self.set_app_watch(&parts, on),
+            Undo::AddBack(r) => self.add_back(&r),
+            Undo::ToggleSkip(id) => self.toggle_skip(&id),
+            Undo::ShowReport(t) => {
+                let _ = state::update(|s| s.update_reports.iter_mut().filter(|r| r.installed == t).for_each(|r| r.dismissed = false));
+                self.reload_state();
+                self.message = None;
+            }
+            Undo::ShowFinding(t, text) => {
+                let _ = state::update(|s| s.findings.iter_mut().filter(|f| f.time == t && f.text == text).for_each(|f| f.dismissed = false));
+                self.reload_state();
+                self.message = None;
+            }
+        }
+    }
+
+    fn add_back(&mut self, r: &state::RemovedCheck) {
+        self.message = Some(match config::add_check(&r.toml) {
+            Ok(()) => {
+                let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
+                self.reload_state();
+                self.cfg = config::load();
+                state::log("INFO", format!("Added back check: {}", r.name));
+                format!("Added back: {}. It's checked on the next run.", r.name)
+            }
+            Err(e) => format!("Couldn't add it back: {e}"),
+        });
+    }
+
+    fn toggle_skip(&mut self, id: &str) {
+        let id = id.to_string();
+        let skipped = state::update(|s| {
+            if s.settings.winget_skip.contains(&id) {
+                s.settings.winget_skip.retain(|x| *x != id);
+                false
+            } else {
+                s.settings.winget_skip.push(id.clone());
+                true
+            }
+        })
+        .unwrap_or(false);
+        self.reload_state();
+        self.say_with_undo(format!("{} {id}.", if skipped { "Skipping updates for" } else { "No longer skipping" }), Undo::ToggleSkip(id.clone()));
+    }
+
+    fn say_with_undo(&mut self, msg: String, undo: Undo) {
+        self.message = Some(msg.clone());
+        self.undo = Some((msg, undo));
     }
 
     fn is_running(&self, id: &str) -> bool { self.actions.iter().any(|a| a.id == id) }
@@ -710,20 +794,24 @@ impl App {
         separator(ui);
 
         let q = self.search.to_lowercase();
-        let mut groups: Vec<&str> = vec![];
-        for c in &cfg.checks {
-            if !groups.contains(&c.group.as_str()) {
-                groups.push(&c.group);
+        let removed: Vec<(String, state::RemovedCheck)> = self.st.removed_checks.iter().map(|r| (removed_group(&r.toml), r.clone())).filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect();
+        let mut groups: Vec<String> = vec![];
+        for g in cfg.checks.iter().map(|c| c.group.clone()).chain(removed.iter().map(|(g, _)| g.clone())) {
+            if !groups.contains(&g) {
+                groups.push(g);
             }
         }
-        for g in groups {
+        let (mut add_back, mut forget): (Option<state::RemovedCheck>, Option<state::RemovedCheck>) = (None, None);
+        for g in &groups {
+            let g = g.as_str();
+            let gone: Vec<&state::RemovedCheck> = removed.iter().filter(|(rg, _)| rg == g).map(|(_, r)| r).collect();
             let items: Vec<&Check> = cfg
                 .checks
                 .iter()
                 .filter(|c| c.group == g)
                 .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.kind.describe().to_lowercase().contains(&q))
                 .collect();
-            if items.is_empty() {
+            if items.is_empty() && gone.is_empty() {
                 continue;
             }
             ui.add_space(10.0);
@@ -739,7 +827,7 @@ impl App {
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                 row.label(RichText::new(g.to_uppercase()).size(11.5).color(DIM).extra_letter_spacing(1.2));
                 row.add_space(12.0);
-                row.label(RichText::new(format!("{} fine", items.len())).color(DIM));
+                row.label(RichText::new(if gone.is_empty() { format!("{} fine", items.len()) } else { format!("{} fine  ·  {} removed", items.len(), gone.len()) }).color(DIM));
                 row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(if open { "hide" } else { "show" }).color(if resp.hovered() { FG } else { DIM }));
                 });
@@ -804,59 +892,37 @@ impl App {
                 }
                 resp.on_hover_text(tip);
             }
+            for r in gone {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                let name_w = (w * 0.42).max(200.0);
+                fixed(&mut row, name_w, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&r.name).color(DIM).strikethrough()).truncate()).on_hover_text(&r.toml);
+                });
+                row.label(RichText::new(r.time.format("removed %d %b %H:%M").to_string()).color(DIM).size(12.5));
+                row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if text_button(ui, "Forget").on_hover_text("Stop showing it here").clicked() {
+                        forget = Some(r.clone());
+                    }
+                    ui.add_space(12.0);
+                    if text_button(ui, "Add back").clicked() {
+                        add_back = Some(r.clone());
+                    }
+                });
+            }
+        }
+        if let Some(r) = add_back {
+            self.add_back(&r);
+        }
+        if let Some(r) = forget {
+            let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
+            self.reload_state();
         }
         if let Some((id, m, name)) = mute_toggle {
             self.set_muted(&id, m, &name);
         }
         if want_fix.is_some() {
             self.pending = want_fix;
-        }
-        if !self.st.removed_checks.is_empty() {
-            separator(ui);
-            ui.horizontal(|ui| {
-                group_heading(ui, &format!("Removed checks ({})", self.st.removed_checks.len()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if text_button(ui, if self.show_removed_checks { "Hide" } else { "Show" }).clicked() {
-                        self.show_removed_checks = !self.show_removed_checks;
-                    }
-                });
-            });
-            if self.show_removed_checks {
-                let (mut add_back, mut forget): (Option<usize>, Option<usize>) = (None, None);
-                for (i, r) in self.st.removed_checks.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&r.name).color(FG)).truncate()).on_hover_text(&r.toml);
-                        ui.label(RichText::new(r.time.format("removed %d %b %H:%M").to_string()).color(DIM).size(12.5));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, "Forget").clicked() {
-                                forget = Some(i);
-                            }
-                            ui.add_space(12.0);
-                            if text_button(ui, "Add back").clicked() {
-                                add_back = Some(i);
-                            }
-                        });
-                    });
-                }
-                if let Some(i) = add_back {
-                    let r = self.st.removed_checks[i].clone();
-                    self.message = Some(match config::add_check(&r.toml) {
-                        Ok(()) => {
-                            let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
-                            self.reload_state();
-                            self.cfg = config::load();
-                            state::log("INFO", format!("Added back check: {}", r.name));
-                            format!("Added back: {}. It's checked on the next run.", r.name)
-                        }
-                        Err(e) => format!("Couldn't add it back: {e}"),
-                    });
-                }
-                if let Some(i) = forget {
-                    let r = self.st.removed_checks[i].clone();
-                    let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
-                    self.reload_state();
-                }
-            }
         }
     }
 
@@ -989,23 +1055,27 @@ impl App {
                 let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
                 let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
                 let skip_list = self.st.settings.winget_skip.clone();
-                let (skipped, active): (Vec<&winget::Upgrade>, Vec<&winget::Upgrade>) = list.iter().partition(|u| skip_list.contains(&u.id));
                 let mut toggle_skip: Option<String> = None;
-                if active.is_empty() {
-                    ui.label(RichText::new("Nothing to update except the apps you skip.").color(DIM));
-                }
-                for u in active {
+                for u in list {
+                    let skipped = skip_list.contains(&u.id);
+                    let col = if skipped { DIM } else { FG };
                     ui.horizontal(|ui| {
                         fixed(ui, name_w, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&u.name).color(FG)).truncate()).on_hover_text(&u.id);
+                            ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
                         });
                         fixed(ui, ver_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
                         });
                         fixed(ui, src_w, |ui| {
-                            ui.label(RichText::new(&u.source).color(DIM).size(12.5));
+                            ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(DIM).size(12.5));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if skipped {
+                                if text_button(ui, "Unskip").clicked() {
+                                    toggle_skip = Some(u.id.clone());
+                                }
+                                return;
+                            }
                             if !busy && text_button(ui, "Update…").clicked() {
                                 want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
                             }
@@ -1016,41 +1086,8 @@ impl App {
                         });
                     });
                 }
-                if !skipped.is_empty() {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Skipped ({})", skipped.len())).color(DIM));
-                        if text_button(ui, if self.show_skipped { "Hide" } else { "Show" }).clicked() {
-                            self.show_skipped = !self.show_skipped;
-                        }
-                    });
-                    if self.show_skipped {
-                        for u in skipped {
-                            ui.horizontal(|ui| {
-                                fixed(ui, name_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&u.name).color(DIM)).truncate()).on_hover_text(&u.id);
-                                });
-                                fixed(ui, ver_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(DIM)).truncate());
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if text_button(ui, "Unskip").clicked() {
-                                        toggle_skip = Some(u.id.clone());
-                                    }
-                                });
-                            });
-                        }
-                    }
-                }
                 if let Some(id) = toggle_skip {
-                    let _ = state::update(|s| {
-                        if s.settings.winget_skip.contains(&id) {
-                            s.settings.winget_skip.retain(|x| *x != id);
-                        } else {
-                            s.settings.winget_skip.push(id.clone());
-                        }
-                    });
-                    self.reload_state();
+                    self.toggle_skip(&id);
                 }
             }
         }
@@ -1292,6 +1329,9 @@ impl App {
         if self.store_apps.is_none() {
             self.scan_store_apps(&ctx);
         }
+        let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
+        let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
+        let matches = |part: &str, names: &[&str]| regex::Regex::new(&format!("(?i){part}")).is_ok_and(|re| names.iter().any(|n| re.is_match(n)));
         ui.horizontal(|ui| {
             group_heading(ui, "Preinstalled apps");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1304,7 +1344,7 @@ impl App {
                     };
                     let labels: Vec<&str> = self.remove_pick.iter().copied().collect();
                     let mut p = script("remove-apps", &format!("Remove {}", labels.join(", ")), fix::remove_store_apps_script(&names), true, 15);
-                    p.plan.summary = "Removes them for all accounts and from the default apps new accounts get. argus then adds them to its watch list and tells you if Windows brings one back. You can reinstall any of them from the Microsoft Store.".into();
+                    p.plan.summary = "Removes them for all accounts and from the default apps new accounts get. They stay in this list, marked removed, with Open in Store to reinstall. argus tells you if Windows brings one back.".into();
                     self.removing = names;
                     want = Some(p);
                 }
@@ -1312,6 +1352,9 @@ impl App {
         });
         ui.label(RichText::new("Apps that come with Windows or the PC. Removing one doesn't affect Windows itself.").color(DIM).size(12.5));
         ui.add_space(6.0);
+        let mut unwatch: Vec<String> = vec![];
+        let mut rewatch: Vec<String> = vec![];
+        let mut used: Vec<String> = vec![];
         match &self.store_apps {
             None => {
                 ui.label(RichText::new("Listing apps…").color(DIM));
@@ -1320,92 +1363,89 @@ impl App {
                 ui.label(RichText::new(format!("Can't list Store apps: {e}")).color(SIGNAL));
             }
             Some(Ok(installed)) => {
-                let found = apps::present(installed);
-                if found.is_empty() {
-                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
-                }
-                for (p, names) in found {
+                let mut any = false;
+                for p in apps::PREINSTALLED {
+                    let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
+                    let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
+                    let u_parts: Vec<String> = unwatched.iter().filter(|u| matches(u, p.names)).cloned().collect();
+                    used.extend(w_parts.iter().chain(u_parts.iter()).cloned());
+                    if inst.is_empty() && w_parts.is_empty() && u_parts.is_empty() {
+                        continue;
+                    }
+                    any = true;
                     ui.horizontal(|ui| {
-                        let mut on = self.remove_pick.contains(p.label);
-                        if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
-                            if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
-                        }
-                        ui.add(egui::Label::new(RichText::new(names.join(", ")).color(DIM).size(12.5)).truncate());
-                    });
-                }
-            }
-        }
-        let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
-        let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
-        if !watched.is_empty() || !unwatched.is_empty() {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Watched after removal ({})", watched.len())).color(DIM));
-                if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
-                    self.show_watched_apps = !self.show_watched_apps;
-                }
-            });
-            if self.show_watched_apps {
-                ui.label(RichText::new("argus tells you if Windows brings one of these back. Stop watching one you want to keep installed.").color(DIM).size(12.5));
-                let mut rewatch: Option<String> = None;
-                for part in &unwatched {
-                    let plain = part.replace('\\', "");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(format!("{plain}  (not watched)")).color(DIM)).truncate()).on_hover_text(part);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, "Watch again").clicked() {
-                                rewatch = Some(part.clone());
+                        if !inst.is_empty() {
+                            let mut on = self.remove_pick.contains(p.label);
+                            if ui.checkbox(&mut on, RichText::new(p.label).color(FG)).changed() {
+                                if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
                             }
-                        });
-                    });
-                }
-                if let Some(part) = rewatch {
-                    self.message = Some(match config::watch_removed_apps(std::slice::from_ref(&part)) {
-                        Ok(()) => {
-                            let _ = state::update(|s| s.unwatched_apps.retain(|u| *u != part));
-                            self.reload_state();
-                            self.cfg = config::load();
-                            state::log("INFO", format!("Watching removed app again: {part}"));
-                            format!("Watching {} again.", part.replace('\\', ""))
+                            ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(DIM).size(12.5)).truncate());
+                            return;
                         }
-                        Err(e) => format!("Couldn't change the watch list: {e}"),
-                    });
-                }
-                let mut unwatch: Option<String> = None;
-                for part in &watched {
-                    let plain = part.replace('\\', "");
-                    let label = apps::PREINSTALLED.iter().find(|p| p.names.iter().any(|n| n.eq_ignore_ascii_case(&plain))).map(|p| p.label.to_string()).unwrap_or_else(|| plain.clone());
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&label).color(FG)).truncate()).on_hover_text(part);
+                        ui.add(egui::Label::new(RichText::new(p.label).color(DIM)).truncate());
+                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(DIM).size(12.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, "Stop watching").clicked() {
-                                unwatch = Some(part.clone());
+                            if w_parts.is_empty() {
+                                if text_button(ui, "Watch again").clicked() {
+                                    rewatch.extend(u_parts.iter().cloned());
+                                }
+                            } else if text_button(ui, "Stop watching").on_hover_text("For an app you want to reinstall and keep").clicked() {
+                                unwatch.extend(w_parts.iter().cloned());
                             }
                             ui.add_space(12.0);
                             if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
-                                let url = format!("ms-windows-store://search/?query={}", label.replace(' ', "%20").replace('&', "%26"));
+                                let url = format!("ms-windows-store://search/?query={}", p.label.replace(' ', "%20").replace('&', "%26"));
                                 let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
                             }
                         });
                     });
                 }
-                if let Some(part) = unwatch {
-                    self.message = Some(match config::unwatch_removed_app(&part) {
-                        Ok(()) => {
-                            let p = part.clone();
-                            let _ = state::update(|s| {
-                                s.unwatched_apps.retain(|u| *u != p);
-                                s.unwatched_apps.insert(0, p);
-                            });
-                            self.reload_state();
-                            state::log("INFO", format!("Stopped watching removed app: {part}"));
-                            self.cfg = config::load();
-                            format!("No longer watching {}.", part.replace('\\', ""))
+                if !any {
+                    ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(DIM));
+                }
+            }
+        }
+        // Watched apps that aren't on argus's list, like ones written into checks.toml by hand.
+        let mut others: Vec<(String, bool)> = watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
+        others.sort_by_key(|(p, _)| p.to_lowercase());
+        if !others.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Other removed apps argus watches ({})", others.iter().filter(|o| o.1).count())).color(DIM));
+                if text_button(ui, if self.show_watched_apps { "Hide" } else { "Show" }).clicked() {
+                    self.show_watched_apps = !self.show_watched_apps;
+                }
+            });
+            if self.show_watched_apps {
+                for (part, on) in &others {
+                    let plain = part.replace('\\', "");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&plain).color(if *on { FG } else { DIM })).truncate()).on_hover_text(part);
+                        if !on {
+                            ui.label(RichText::new("not watched").color(DIM).size(12.5));
                         }
-                        Err(e) => format!("Couldn't change the watch list: {e}"),
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if *on {
+                                if text_button(ui, "Stop watching").clicked() {
+                                    unwatch.push(part.clone());
+                                }
+                            } else if text_button(ui, "Watch again").clicked() {
+                                rewatch.push(part.clone());
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Open in Store").clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(format!("ms-windows-store://search/?query={}", plain.replace(' ', "%20"))).spawn();
+                            }
+                        });
                     });
                 }
             }
+        }
+        if !unwatch.is_empty() {
+            self.set_app_watch(&unwatch, false);
+        }
+        if !rewatch.is_empty() {
+            self.set_app_watch(&rewatch, true);
         }
 
         if want.is_some() {
@@ -1473,6 +1513,7 @@ impl App {
         if let Some(t) = dismiss_report {
             let _ = state::update(|s| s.update_reports.iter_mut().filter(|r| r.installed == t).for_each(|r| r.dismissed = true));
             self.reload_state();
+            self.say_with_undo("Update report dismissed.".into(), Undo::ShowReport(t));
         }
         let mut dismiss: Option<usize> = None;
         let mut any = false;
@@ -1519,6 +1560,7 @@ impl App {
                 }
             });
             self.reload_state();
+            self.say_with_undo("Finding dismissed.".into(), Undo::ShowFinding(target.time, target.text));
         }
     }
 
@@ -2367,11 +2409,16 @@ impl App {
                     self.reload_state();
                     self.cfg = config::load();
                     state::log("INFO", format!("Removed check: {name}"));
-                    format!("Removed: {name}. Checks → Removed checks can add it back.")
+                    format!("Removed: {name}. It stays in its group, dimmed, with Add back.")
                 }
                 Ok(false) => format!("{name} wasn't found in checks.toml."),
                 Err(e) => format!("Couldn't remove the check: {e}"),
             });
+            if let (Some(msg), Some(r)) = (self.message.clone(), self.st.removed_checks.first().filter(|r| r.name == name).cloned()) {
+                if msg.starts_with("Removed: ") {
+                    self.undo = Some((msg, Undo::AddBack(r)));
+                }
+            }
         }
         if remove || close {
             self.remove_confirm = None;
@@ -2663,14 +2710,27 @@ impl eframe::App for App {
             self.header(ui);
             separator(ui);
             if let Some(msg) = self.message.clone() {
+                let mut do_undo = false;
+                let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(msg).color(FG));
+                    if can_undo {
+                        ui.add_space(12.0);
+                        if text_button(ui, "Undo").clicked() {
+                            do_undo = true;
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if text_button(ui, "×").clicked() {
                             self.message = None;
                         }
                     });
                 });
+                if do_undo {
+                    if let Some((_, u)) = self.undo.take() {
+                        self.run_undo(u);
+                    }
+                }
                 ui.add_space(8.0);
             }
             self.output_panel(ui);
@@ -3068,4 +3128,13 @@ fn winget_pending(id: &str, name: &str, ids: &[String]) -> Pending {
         wait_minutes: 30,
         after: After::RefreshMaint,
     }
+}
+
+/// The group a removed check was in, from its saved `[[check]]` block.
+fn removed_group(block: &str) -> String {
+    block
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("check")?.as_array()?.first()?.get("group")?.as_str().map(String::from))
+        .unwrap_or_else(|| "Removed".into())
 }
