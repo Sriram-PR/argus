@@ -3920,15 +3920,16 @@ impl App {
 impl App {
     fn title_bar(&self, ui: &mut egui::Ui) {
         use egui::ViewportCommand;
-        const HEIGHT: f32 = 32.0;
-        const CONTROL_WIDTH: f32 = 46.0;
+        // Slim, so the page gets the room; the window buttons still span its full height.
+        const HEIGHT: f32 = 22.0;
+        const CONTROL_WIDTH: f32 = 38.0;
         egui::Panel::top("compact-title-bar").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel())).show(ui, |ui| {
             let rect = ui.max_rect();
             let painter = ui.painter();
-            let name = painter.layout_no_wrap(TITLE.to_string(), semibold(13.5), fg());
-            let mark = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(8.0));
-            painter.rect_filled(mark, CornerRadius::ZERO, signal());
-            painter.galley(egui::pos2(mark.right() + 8.0, rect.center().y - name.size().y / 2.0), name, fg());
+            let name = painter.layout_no_wrap(TITLE.to_string(), semibold(12.0), fg());
+            let mark = egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(7.0));
+            painter.rect_filled(mark, CornerRadius::same(1), signal());
+            painter.galley(egui::pos2(mark.right() + 7.0, rect.center().y - name.size().y / 2.0), name, fg());
             let drag_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 4.0, rect.top() + 3.0), egui::pos2(rect.right() - 3.0 * CONTROL_WIDTH, rect.bottom() - 1.0));
             let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
             if drag.double_clicked() {
