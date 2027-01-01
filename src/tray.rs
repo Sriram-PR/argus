@@ -491,4 +491,103 @@ mod tests {
         assert_eq!(first_run(None, 60, at(20)), at(20));
         assert_eq!(first_run(Some(at(0)), 1, at(2)), at(5));
     }
+
+    fn state(last_run: bool, results: &[(&str, state::Status)], findings: &[bool]) -> state::AppState {
+        let t = Time::local(2027, 1, 1, 12, 0, 0);
+        state::AppState {
+            last_run: last_run.then_some(t),
+            results: results.iter().map(|(id, status)| state::CheckResult { id: id.to_string(), status: *status, detail: String::new(), items: vec![], since: t }).collect(),
+            findings: findings.iter().map(|&dismissed| state::Finding { time: t, text: "f".into(), dismissed }).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn pixel(px: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * size + x) * 4) as usize;
+        px[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn light_follows_the_results() {
+        use state::Status::*;
+        assert!(light_for(&state(false, &[("a", Changed)], &[false])) == Light::Grey);
+        assert!(light_for(&state(true, &[], &[])) == Light::Green);
+        assert!(light_for(&state(true, &[("a", Ok)], &[true])) == Light::Green);
+        assert!(light_for(&state(true, &[("a", CantCheck)], &[])) == Light::Amber);
+        assert!(light_for(&state(true, &[], &[false])) == Light::Amber);
+        assert!(light_for(&state(true, &[("a", CantCheck), ("b", Changed)], &[false])) == Light::Red);
+    }
+
+    #[test]
+    fn muted_checks_dont_light_the_icon() {
+        let mut s = state(true, &[("a", state::Status::Changed)], &[]);
+        s.muted.push("a".into());
+        assert!(light_for(&s) == Light::Green);
+    }
+
+    #[test]
+    fn icon_colour_per_light() {
+        let centre = |l| pixel(&icon_rgba(l, 32), 32, 16, 16);
+        assert_eq!(centre(Light::Grey), [110, 110, 112, 255]);
+        assert_eq!(centre(Light::Green), [238, 238, 236, 255]);
+        assert_eq!(centre(Light::Amber), [255, 69, 46, 255]);
+        assert_eq!(centre(Light::Red), [255, 69, 46, 255]);
+    }
+
+    #[test]
+    fn icon_has_a_clear_margin_and_dark_edge() {
+        for size in [16, 32, 64] {
+            let px = icon_rgba(Light::Green, size);
+            assert_eq!(px.len(), (size * size * 4) as usize);
+            assert_eq!(pixel(&px, size, 0, 0)[3], 0);
+            assert_eq!(pixel(&px, size, size - 1, size / 2)[3], 0);
+            assert_eq!(pixel(&px, size, 1, size / 2), [18, 18, 18, 255]);
+            assert_eq!(pixel(&px, size, size / 2, size - 2), [18, 18, 18, 255]);
+        }
+        let px = icon_rgba_inset(Light::Red, 64, 16.0);
+        assert_eq!(pixel(&px, 64, 15, 32)[3], 0);
+        assert_eq!(pixel(&px, 64, 16, 32), [18, 18, 18, 255]);
+        assert_eq!(pixel(&px, 64, 32, 32), [255, 69, 46, 255]);
+    }
+
+    #[test]
+    fn tooltip_says_what_needs_a_look() {
+        use state::Status::*;
+        assert_eq!(tooltip(&state(false, &[], &[])), "argus: waiting for first check\nLast check: not yet");
+        let when = Time::local(2027, 1, 1, 12, 0, 0).format("%d %b %H:%M");
+        assert_eq!(tooltip(&state(true, &[("a", Ok)], &[true])), format!("argus: all good\nLast check: {when}"));
+        assert_eq!(tooltip(&state(true, &[("a", Changed), ("b", Changed), ("c", CantCheck)], &[false])), format!("argus: 2 changed, 1 can't check, 1 new finding(s)\nLast check: {when}"));
+        assert_eq!(tooltip(&state(true, &[("c", CantCheck)], &[])), format!("argus: 1 can't check\nLast check: {when}"));
+    }
+
+    #[test]
+    fn icon_png_holds_the_icon_pixels() {
+        // 128 px makes more than one stored deflate block.
+        let size = 128u32;
+        let png = icon_png(Light::Red, size);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(&png[16..20], &size.to_be_bytes());
+        assert_eq!(&png[20..24], &size.to_be_bytes());
+        // The IEND chunk and its well-known CRC.
+        assert_eq!(&png[png.len() - 12..], &[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        let idat_len = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+        assert_eq!(&png[37..41], b"IDAT");
+        let z = &png[41..41 + idat_len];
+        let (mut raw, mut i) = (vec![], 2);
+        loop {
+            let last = z[i] == 1;
+            let len = u16::from_le_bytes([z[i + 1], z[i + 2]]) as usize;
+            assert_eq!(u16::from_le_bytes([z[i + 3], z[i + 4]]), !(len as u16));
+            raw.extend_from_slice(&z[i + 5..i + 5 + len]);
+            i += 5 + len;
+            if last {
+                break;
+            }
+        }
+        assert_eq!(z.len(), i + 4);
+        let rgba = icon_rgba(Light::Red, size);
+        let rows: Vec<u8> = rgba.chunks(size as usize * 4).flat_map(|r| std::iter::once(0).chain(r.iter().copied())).collect();
+        assert_eq!(raw, rows);
+    }
 }

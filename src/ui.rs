@@ -657,7 +657,7 @@ impl App {
                             // What it found is in the Activity list now, so the raw lines aren't needed.
                             self.output = None;
                         }
-                        Err(e) => self.message = Some(format!("{name}: {}", e.trim_start_matches("FAILED: "))),
+                        Err(e) => self.message = Some(format!("{name} failed: {}", e.trim_start_matches("FAILED: "))),
                     }
                 }
                 After::RefreshMaint => {
@@ -665,7 +665,7 @@ impl App {
                     if id.starts_with("winget-") {
                         self.message = Some(match &r {
                             Ok(_) => format!("{name}: done."),
-                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
                         if self.app_updates_job.is_none() {
                             self.app_updates_job = Some(spawn_job(ctx, winget::list));
@@ -677,14 +677,14 @@ impl App {
                                 "{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.",
                                 out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")
                             ),
-                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
                     }
                     if id == "remove-apps" {
                         self.message = Some(match &r {
                             Ok(_) => format!("{name}: done."),
-                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
                         self.remove_pick.clear();
                         self.scan_store_apps(ctx);
@@ -725,10 +725,13 @@ impl App {
                         // A new point makes the list out of date until it's read again.
                         self.restore_points = None;
                     }
-                    self.message = Some(match r {
-                        Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
-                        Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
-                    });
+                    // The actions above wrote their own message; the rest say their script's last line.
+                    if !(id.starts_with("winget-") || id.starts_with("temp-") || id == "remove-apps") {
+                        self.message = Some(match r {
+                            Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
+                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                        });
+                    }
                     self.refresh_info(ctx);
                 }
             }
@@ -1393,7 +1396,7 @@ impl App {
         };
         // Offered only when it would move the end later, so it can never shorten a pause.
         let new_end = now + Dur::days(maint::PAUSE_DAYS);
-        let extends = p.end.is_none_or(|end| !p.active() || new_end - end >= Dur::hours(12));
+        let extends = p.would_extend(new_end, now);
         let pausing = self.is_running("pause-updates");
         let (open, act) = section_row(
             ui,
@@ -4346,7 +4349,7 @@ fn figure_inner(ui: &mut egui::Ui, f: &Fig) -> bool {
 
 /// A week of check runs as ticks: short for fine, tall and red when a run found problems.
 fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
-    const SLOTS: usize = 7 * 24;
+    const SLOTS: usize = TIMELINE_SLOTS;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 124.0), Sense::hover());
     let p = ui.painter();
@@ -4354,12 +4357,7 @@ fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
     let inner = rect.shrink2(Vec2::new(18.0, 16.0));
     let strip = egui::Rect::from_min_size(inner.min, Vec2::new(inner.width(), inner.height() - 22.0));
     let start = now - crate::time::Dur::days(7);
-    // One slot per hour; a slot holds the worst run in it.
-    let mut slots: Vec<Option<u32>> = vec![None; SLOTS];
-    for r in runs.iter().filter(|r| r.time >= start && r.time <= now) {
-        let i = (((r.time - start).num_minutes() / 60) as usize).min(SLOTS - 1);
-        slots[i] = Some(slots[i].map_or(r.problems, |p| p.max(r.problems)));
-    }
+    let slots = timeline_slots(runs, now);
     let step = strip.width() / SLOTS as f32;
     let x_of = |i: usize| strip.left() + step * (i as f32 + 0.5);
     for (i, slot) in slots.iter().enumerate() {
@@ -4394,6 +4392,19 @@ fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
             resp.on_hover_text(format!("{}  ·  {what}", from.format("%a %d %b %H:00")));
         }
     }
+}
+
+const TIMELINE_SLOTS: usize = 7 * 24;
+
+/// The week before `now` in hourly slots, oldest first; a slot holds the most problems any run in it found.
+fn timeline_slots(runs: &[state::Run], now: Time) -> Vec<Option<u32>> {
+    let start = now - crate::time::Dur::days(7);
+    let mut slots: Vec<Option<u32>> = vec![None; TIMELINE_SLOTS];
+    for r in runs.iter().filter(|r| r.time >= start && r.time <= now) {
+        let i = (((r.time - start).num_minutes() / 60) as usize).min(TIMELINE_SLOTS - 1);
+        slots[i] = Some(slots[i].map_or(r.problems, |p| p.max(r.problems)));
+    }
+    slots
 }
 
 /// A small round button with one character, like the (?) beside page titles.
@@ -4518,7 +4529,11 @@ fn default_window_size() -> [f32; 2] {
     if !ok || scale <= 0.0 {
         return [1200.0, 820.0];
     }
-    let (w, h) = ((r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale);
+    fit_window((r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale)
+}
+
+/// The window size for a work area of `w` by `h` points.
+fn fit_window(w: f32, h: f32) -> [f32; 2] {
     [(w * 0.85).max(1200.0).min(w), (h * 0.9).max(820.0).min(h)]
 }
 
@@ -4619,29 +4634,6 @@ fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), add);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restore_points_read_from_the_output() {
-        let out = "OK\n01 Jan 2027 04:10\targus: before Turn off activity history\n22 Dec 2026 01:28\tInstalled DirectX";
-        assert_eq!(
-            restore_points(out),
-            vec![("01 Jan 2027 04:10".to_string(), "argus: before Turn off activity history".to_string()), ("22 Dec 2026 01:28".to_string(), "Installed DirectX".to_string())]
-        );
-        assert!(restore_points("OK\nNo restore points (System Restore may be off for drive C:).").is_empty());
-    }
-
-    #[test]
-    fn log_lines_split_by_word_in_both_formats() {
-        assert_eq!(log_parts("2026-12-10 22:00  OK         nothing changed"), ("2026-12-10 22:00", "OK", "nothing changed"));
-        assert_eq!(log_parts("2026-12-10 21:56  OK - nothing changed"), ("2026-12-10 21:56", "OK", "nothing changed"));
-        assert_eq!(log_parts("2026-12-10 22:00  MAINT      Quick scan: OK"), ("2026-12-10 22:00", "MAINT", "Quick scan: OK"));
-        assert_eq!(log_label("MAINT"), "action");
-    }
-}
-
 thread_local! {
     static PATTERNS: std::cell::RefCell<std::collections::HashMap<String, Option<regex::Regex>>> = Default::default();
 }
@@ -4683,6 +4675,236 @@ const MESSAGE_FADE: Duration = Duration::from_secs(8);
 
 /// Whether a message reports something going wrong, so it stays and shows in red.
 fn is_failure(msg: &str) -> bool {
-    let m = msg.to_lowercase();
+    // "failed sign-ins" is what the Activity page reads from the Security log, not a failure.
+    let m = msg.to_lowercase().replace("failed sign-in", "");
     ["failed", "couldn't", "can't", "could not", "error", "declined"].iter().any(|w| m.contains(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity::{Event, Kind};
+    use crate::time::Dur;
+
+    fn at(h: i8, m: i8) -> Time {
+        Time::local(2027, 1, 1, h, m, 0)
+    }
+
+    fn ev(time: Time, kind: Kind, detail: &str) -> Event {
+        Event { time, kind, detail: detail.into() }
+    }
+
+    #[test]
+    fn restore_points_read_from_the_output() {
+        let out = "OK\n01 Jan 2027 04:10\targus: before Turn off activity history\n22 Dec 2026 01:28\tInstalled DirectX";
+        assert_eq!(
+            restore_points(out),
+            vec![("01 Jan 2027 04:10".to_string(), "argus: before Turn off activity history".to_string()), ("22 Dec 2026 01:28".to_string(), "Installed DirectX".to_string())]
+        );
+        assert!(restore_points("OK\nNo restore points (System Restore may be off for drive C:).").is_empty());
+    }
+
+    #[test]
+    fn restore_points_trim_crlf_and_keep_later_tabs() {
+        assert_eq!(restore_points("OK\r\n01 Jan 2027 04:10\ta\tb \r\n"), vec![("01 Jan 2027 04:10".to_string(), "a\tb".to_string())]);
+        assert!(restore_points("").is_empty());
+    }
+
+    #[test]
+    fn log_lines_split_by_word_in_both_formats() {
+        assert_eq!(log_parts("2026-12-10 22:00  OK         nothing changed"), ("2026-12-10 22:00", "OK", "nothing changed"));
+        assert_eq!(log_parts("2026-12-10 21:56  OK - nothing changed"), ("2026-12-10 21:56", "OK", "nothing changed"));
+        assert_eq!(log_parts("2026-12-10 22:00  MAINT      Quick scan: OK"), ("2026-12-10 22:00", "MAINT", "Quick scan: OK"));
+        assert_eq!(log_parts("2026-12-10 22:00  HEARTBEAT"), ("2026-12-10 22:00", "HEARTBEAT", ""));
+        assert_eq!(log_parts("2026-12-10 22:00  CHANGED    Caf\u{e9}: \u{4f60}\u{597d}"), ("2026-12-10 22:00", "CHANGED", "Caf\u{e9}: \u{4f60}\u{597d}"));
+    }
+
+    #[test]
+    fn short_or_odd_log_lines_are_all_text() {
+        assert_eq!(log_parts(""), ("", "", ""));
+        assert_eq!(log_parts("short line"), ("", "", "short line"));
+        assert_eq!(log_parts("2026-12-10 22:00"), ("2026-12-10 22:00", "", ""));
+        // Byte 16 falls inside the two-byte "\u{e9}", so there's no time to split off.
+        let l = "abcdefghijklmno\u{e9} rest";
+        assert_eq!(log_parts(l), ("", "", l));
+    }
+
+    #[test]
+    fn log_labels_are_plain_words() {
+        assert_eq!(log_label("MAINT"), "action");
+        assert_eq!(log_label("CANTCHECK"), "can't check");
+        assert_eq!(log_label("HEARTBEAT"), "still running");
+        assert_eq!(log_label("SOMETHING"), "SOMETHING");
+        assert_eq!(log_label(""), "");
+    }
+
+    #[test]
+    fn failures_are_told_from_results() {
+        for m in [
+            "Check failed: timed out",
+            "Fix failed for Game Mode: Access is denied",
+            "Update definitions failed: FAILED: no network",
+            "Couldn't export: disk full",
+            "The admin prompt was declined or could not be shown. Nothing was changed.",
+            "Can't reach winget",
+            "Read unlocks and failed sign-ins failed: Access is denied",
+        ] {
+            assert!(is_failure(m), "{m}");
+        }
+        for m in [
+            "Checked. Nothing new.",
+            "Checked. 2 new problem(s), 1 new finding(s).",
+            "Clear temp files: freed 0 MB. What's left changed in the last day or is in use, so an open app may still need it.",
+            "Update definitions: updated from 1.421.1 to 1.421.2",
+            "Fixed: Game Mode. Re-checking.",
+            "Game Mode: done.",
+            "Read 3 unlocks and failed sign-ins from the Security log.",
+            "Read 1 unlock and failed sign-in from the Security log.",
+        ] {
+            assert!(!is_failure(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn patterns_match_case_insensitively() {
+        assert!(pattern_matches("steam", &["Steam"]));
+        assert!(pattern_matches("^Microsoft\\.Xbox", &["Other", "microsoft.XboxApp"]));
+        assert!(!pattern_matches("^Xbox", &["Microsoft.XboxApp"]));
+        assert!(!pattern_matches("steam", &[]));
+    }
+
+    #[test]
+    fn invalid_patterns_match_nothing() {
+        assert!(!pattern_matches("(unclosed", &["(unclosed"]));
+        // Asked again, the kept result is used.
+        assert!(!pattern_matches("(unclosed", &["anything"]));
+    }
+
+    #[test]
+    fn stops_say_restart_or_shut_down() {
+        let e = ev(at(22, 0), Kind::Stop, "restart, asked by Start for PC\\me");
+        assert_eq!(describe(&e, &[]), ("Restarted".to_string(), "asked by Start for PC\\me".to_string()));
+        let e = ev(at(22, 0), Kind::Stop, "shut down, asked by Start for PC\\me");
+        assert_eq!(describe(&e, &[]), ("Shut down".to_string(), "asked by Start for PC\\me".to_string()));
+        assert_eq!(describe(&ev(at(22, 0), Kind::Stop, ""), &[]), ("Shut down".to_string(), String::new()));
+    }
+
+    #[test]
+    fn wakes_say_how_long_the_sleep_was() {
+        let wake = ev(at(12, 0), Kind::Wake, "Power button");
+        let older = [ev(at(11, 0), Kind::SignOut, "me"), ev(at(10, 30), Kind::Sleep, "")];
+        assert_eq!(describe(&wake, &older).1, "asleep 1 h 30 min  ·  woken by Power button");
+        let older = [ev(at(11, 15), Kind::Hibernate, "")];
+        assert_eq!(describe(&ev(at(12, 0), Kind::Wake, ""), &older).1, "asleep 45 min");
+        assert_eq!(describe(&ev(at(12, 0), Kind::Wake, "Power button"), &[]), ("Woke up".to_string(), "woken by Power button".to_string()));
+    }
+
+    #[test]
+    fn a_wake_never_counts_a_sleep_before_the_previous_wake() {
+        let older = [ev(at(11, 0), Kind::Wake, ""), ev(at(10, 0), Kind::Sleep, "")];
+        assert_eq!(describe(&ev(at(12, 0), Kind::Wake, ""), &older).1, "");
+    }
+
+    #[test]
+    fn other_events_show_their_label_and_detail() {
+        assert_eq!(describe(&ev(at(9, 0), Kind::SignIn, "me"), &[]), ("Signed in".to_string(), "me".to_string()));
+        assert_eq!(describe(&ev(at(9, 0), Kind::Unclean, "ignored"), &[]).1, "a crash, a power cut or holding the power button");
+    }
+
+    #[test]
+    fn driver_classes_get_names() {
+        assert_eq!(driver_kind("Display"), ("Display", true));
+        assert_eq!(driver_kind("NET"), ("Network", true));
+        assert_eq!(driver_kind("Image"), ("Camera", true));
+        assert_eq!(driver_kind("DiskDrive"), ("Storage", true));
+        assert_eq!(driver_kind("SoftwareComponent"), ("Software", false));
+        assert_eq!(driver_kind("USB"), ("USB", false));
+        assert_eq!(driver_kind("Printer"), ("Other", false));
+        assert_eq!(driver_kind(""), ("Other", false));
+    }
+
+    #[test]
+    fn help_links_point_at_headings_in_the_guide() {
+        let guide = include_str!("../docs/using-argus.md");
+        let tabs = [Tab::Home, Tab::Checks, Tab::Findings, Tab::Apps, Tab::System, Tab::Activity, Tab::Tweaks, Tab::Log, Tab::Settings];
+        for t in tabs {
+            let url = t.help_url();
+            assert!(url.starts_with("https://github.com/Sriram-PR/argus/blob/"), "{url}");
+            assert!(url.contains("/docs/using-argus.md#"), "{url}");
+            let anchor = url.rsplit_once('#').unwrap().1;
+            assert!(guide.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.trim().to_lowercase() == anchor)), "no heading for #{anchor}");
+        }
+    }
+
+    #[test]
+    fn help_links_use_the_tag_only_for_tagged_builds() {
+        let url = Tab::Home.help_url();
+        if crate::update::BUILD.is_empty() {
+            assert!(url.contains(&format!("/blob/v{}/", crate::update::CURRENT)), "{url}");
+        } else {
+            assert!(url.contains("/blob/main/"), "{url}");
+        }
+    }
+
+    #[test]
+    fn window_fills_most_of_a_large_screen() {
+        assert_eq!(fit_window(2000.0, 1200.0), [1700.0, 1080.0]);
+        assert_eq!(fit_window(1300.0, 900.0), [1200.0, 820.0]);
+    }
+
+    #[test]
+    fn window_never_outgrows_a_small_screen() {
+        assert_eq!(fit_window(1024.0, 700.0), [1024.0, 700.0]);
+        assert_eq!(fit_window(1250.0, 700.0), [1200.0, 700.0]);
+    }
+
+    #[test]
+    fn timeline_keeps_the_worst_run_per_hour() {
+        let now = Time::local(2027, 1, 8, 12, 0, 0);
+        let run = |t: Time, problems| state::Run { time: t, problems };
+        let runs = [
+            run(now - Dur::days(7) + Dur::minutes(10), 0),
+            run(now - Dur::days(7) + Dur::minutes(50), 2),
+            run(now - Dur::days(7) + Dur::minutes(30), 1),
+            run(now - Dur::hours(3), 0),
+            run(now, 4),
+            run(now - Dur::days(8), 9),
+            run(now + Dur::minutes(1), 9),
+        ];
+        let slots = timeline_slots(&runs, now);
+        assert_eq!(slots.len(), 7 * 24);
+        assert_eq!(slots[0], Some(2));
+        assert_eq!(slots[7 * 24 - 3], Some(0));
+        // A run at this moment would be slot 168; it goes in the last one.
+        assert_eq!(slots[7 * 24 - 1], Some(4));
+        assert_eq!(slots.iter().filter(|s| s.is_some()).count(), 3);
+        assert!(timeline_slots(&[], now).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn ago_reads_naturally() {
+        let now = Time::local(2027, 1, 5, 12, 0, 0);
+        assert_eq!(ago(now, now - Dur::minutes(5)), format!("{} (5 min ago)", (now - Dur::minutes(5)).format("%d %b %H:%M")));
+        assert!(ago(now, now - Dur::hours(3)).ends_with("(3 h ago)"));
+        assert!(ago(now, now - Dur::hours(30)).ends_with("(yesterday)"));
+        assert!(ago(now, now - Dur::days(3)).ends_with("(3 days ago)"));
+        // A time a little ahead, from a clock change, isn't shown as negative.
+        assert!(ago(now, now + Dur::minutes(2)).ends_with("(0 min ago)"));
+    }
+
+    #[test]
+    fn short_ago_reads_naturally() {
+        let now = Time::local(2027, 1, 5, 12, 0, 0);
+        assert_eq!(short_ago(now, now - Dur::minutes(59)), "just now");
+        assert_eq!(short_ago(now, now - Dur::hours(2)), "2 h ago");
+        assert_eq!(short_ago(now, now - Dur::days(1)), "1 day ago");
+        assert_eq!(short_ago(now, now - Dur::days(4)), "4 days ago");
+    }
+
+    #[test]
+    fn removed_checks_keep_their_group() {
+        assert_eq!(removed_group("[[check]]\nid = \"a\"\nname = \"A\"\ngroup = \"Privacy\"\n"), "Privacy");
+        assert_eq!(removed_group("[[check]]\nid = \"a\"\n"), "Removed");
+        assert_eq!(removed_group("not toml ["), "Removed");
+    }
 }
