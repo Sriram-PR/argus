@@ -52,8 +52,8 @@ argus.exe --keytest           log every key event for 20 seconds to keytest.log
 
 ## Removing argus
 
-1. In **Settings → General**, turn off **Start with Windows**.
-2. Right-click the tray dot and choose **Quit (stop watching)**.
+1. In **Settings → General**, turn off **Start with Windows** and **Show in Start menu**.
+2. Right-click the tray icon and choose **Quit (stop watching)**.
 3. Delete `argus.exe` and the `%LOCALAPPDATA%\argus` folder.
 4. Remove what argus registered for your account (all under `HKCU`, no admin needed):
 

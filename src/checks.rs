@@ -429,6 +429,19 @@ pub fn crash_findings(events: &[Crash]) -> Vec<String> {
     out
 }
 
+/// One finding per distinct error and minute: both threads of a core often report the same error
+/// together, and identical lines would be impossible to tell apart.
+fn whea_findings(lines: &[(String, String)]) -> Vec<String> {
+    let mut counted: Vec<(&str, &str, usize)> = vec![];
+    for (line, when) in lines {
+        match counted.iter_mut().find(|(l, w, _)| l == line && w == when) {
+            Some(c) => c.2 += 1,
+            None => counted.push((line, when, 1)),
+        }
+    }
+    counted.into_iter().map(|(line, when, n)| if n == 1 { format!("{line} ({when})") } else { format!("{line} ({when}, {n} times)") }).collect()
+}
+
 pub fn whea_line(msg: &str) -> String {
     whea_line_with(msg, crate::cpu::map())
 }
@@ -843,10 +856,8 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         findings.extend(crash_findings(crashes));
     }
     if let Some(whea) = snap.as_ref().ok().and_then(|s| s.whea.as_ref()) {
-        for e in whea {
-            let when = Time::parse(&e.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
-            findings.push(format!("{} ({when})", whea_line(&e.msg)));
-        }
+        let lines: Vec<(String, String)> = whea.iter().map(|e| (whea_line(&e.msg), Time::parse(&e.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default())).collect();
+        findings.extend(whea_findings(&lines));
     }
     let updates_now: Vec<(Time, String)> = snap.as_ref().ok().and_then(|s| s.updates.as_ref()).map(|u| {
         let mut v: Vec<(Time, String)> = u.iter()
@@ -1070,6 +1081,13 @@ mod tests {
                 "App crashed: Other.exe",
             ]
         );
+    }
+
+    #[test]
+    fn identical_hardware_errors_in_one_minute_are_one_finding() {
+        let l = |line: &str, when: &str| (line.to_string(), when.to_string());
+        let found = super::whea_findings(&[l("Hardware error on P-core 5", "01 Jan 14:27"), l("Hardware error on P-core 5", "01 Jan 14:27"), l("Hardware error on P-core 5", "01 Jan 14:37")]);
+        assert_eq!(found, ["Hardware error on P-core 5 (01 Jan 14:27, 2 times)", "Hardware error on P-core 5 (01 Jan 14:37)"]);
     }
 
     #[test]

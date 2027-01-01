@@ -233,6 +233,8 @@ pub struct App {
     activity_job: Job<Vec<activity::Event>>,
     /// Unlocks and failed sign-ins, read once as admin and kept until the window closes.
     activity_admin: Option<Vec<activity::Event>>,
+    /// System Restore points as (when, description), newest first, once read as admin.
+    restore_points: Option<Vec<(String, String)>>,
     show_ignored: bool,
     open_groups: std::collections::HashSet<String>,
     show_all_drivers: bool,
@@ -310,6 +312,7 @@ impl App {
             activity: None,
             activity_job: None,
             activity_admin: None,
+            restore_points: None,
             show_ignored: false,
             open_groups: Default::default(),
             show_all_drivers: false,
@@ -412,7 +415,11 @@ impl App {
                 self.message = None;
             }
             Undo::ShowFinding(t, text) => {
-                let _ = state::update(|s| s.findings.iter_mut().filter(|f| f.time == t && f.text == text).for_each(|f| f.dismissed = false));
+                let _ = state::update(|s| {
+                    if let Some(f) = s.findings.iter_mut().find(|f| f.time == t && f.text == text && f.dismissed) {
+                        f.dismissed = false;
+                    }
+                });
                 self.reload_state();
                 self.message = None;
             }
@@ -601,12 +608,21 @@ impl App {
                             self.scan_leftovers(ctx);
                         }
                     }
-                    self.message = Some(match r {
-                        // The list itself is in the output panel; the last line would just be the oldest point.
-                        Ok(t) if id == "restore-list" => {
-                            let n = t.lines().skip(1).filter(|l| l.get(..2).is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))).count();
-                            if n == 0 { format!("{name}: none found.") } else { format!("{name}: {n} found, newest first, in the panel below.") }
+                    // The list goes into the System Restore section, not the message bar or the output panel.
+                    if id == "restore-list" {
+                        if let Ok(t) = &r {
+                            self.restore_points = Some(restore_points(t));
+                            self.output = None;
+                            self.open_sections.insert("restore".into());
+                            self.refresh_info(ctx);
+                            continue;
                         }
+                    }
+                    if id == "restore-create" && r.is_ok() {
+                        // A new point makes the list out of date until it's read again.
+                        self.restore_points = None;
+                    }
+                    self.message = Some(match r {
                         Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                     });
@@ -1252,7 +1268,13 @@ impl App {
 
         // System Restore
         let (running_list, running_create) = (self.is_running("restore-list"), self.is_running("restore-create"));
-        let (open, act) = section_row(ui, &mut self.open_sections, "restore", "System Restore", "Restore points let Windows go back to an earlier state", dim(), (!running_list).then_some("Show"));
+        let summary = match &self.restore_points {
+            None => "Restore points let Windows go back to an earlier state".to_string(),
+            Some(v) if v.is_empty() => "No restore points (System Restore may be off for C:)".to_string(),
+            Some(v) => format!("{} restore point{}  ·  newest {}", v.len(), if v.len() == 1 { "" } else { "s" }, v[0].0),
+        };
+        let label = if self.restore_points.is_some() { "Read again" } else { "Show" };
+        let (open, act) = section_row(ui, &mut self.open_sections, "restore", "System Restore", &summary, dim(), (!running_list).then_some(label));
         if act {
             want = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
         }
@@ -1268,6 +1290,17 @@ impl App {
                     }
                 });
                 ui.label(RichText::new("Listing and creating restore points needs admin. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
+                if let Some(points) = &self.restore_points {
+                    ui.add_space(6.0);
+                    for (when, what) in points {
+                        list_row(ui, |row| {
+                            fixed(row, 170.0, |ui| {
+                                ui.label(RichText::new(when).color(dim()));
+                            });
+                            row.add(egui::Label::new(RichText::new(what).color(fg())).truncate());
+                        });
+                    }
+                }
             });
         }
 
@@ -1809,7 +1842,8 @@ impl App {
         if let Some(i) = dismiss {
             let target = self.st.findings[i].clone();
             let _ = state::update(|s| {
-                if let Some(f) = s.findings.iter_mut().find(|f| f.time == target.time && f.text == target.text) {
+                // Two findings can read the same; take one that's still showing.
+                if let Some(f) = s.findings.iter_mut().find(|f| f.time == target.time && f.text == target.text && !f.dismissed) {
                     f.dismissed = true;
                 }
             });
@@ -2100,7 +2134,7 @@ impl App {
             });
         }
 
-        let (open, _) = section_row(ui, &mut self.open_sections, "set-general", "General", &format!("Notifications {}  ·  start with Windows {}  ·  Copilot key as Right Ctrl {}", onoff(s.notifications), onoff(self.startup_enabled), onoff(s.remap_copilot)), dim(), None);
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-general", "General", &format!("Notifications {}  ·  start with Windows {}  ·  in Start {}  ·  Copilot key as Right Ctrl {}", onoff(s.notifications), onoff(self.startup_enabled), onoff(start_menu_link().exists()), onoff(s.remap_copilot)), dim(), None);
         if open {
             section_body(ui, |ui| {
                 setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
@@ -2118,6 +2152,16 @@ impl App {
                             self.message = Some(e);
                         }
                         self.startup_enabled = startup_entry_enabled();
+                    }
+                });
+                let mut in_start = start_menu_link().exists();
+                setting_row(ui, "Show in Start menu", "Adds argus to Start and to Windows search, with its icon. Only for your account.", |ui| {
+                    if toggle(ui, &mut in_start) {
+                        self.message = Some(match set_start_menu(in_start) {
+                            Ok(()) if in_start => "argus is in Start now. Windows search may take a minute to find it.".into(),
+                            Ok(()) => "argus is no longer in Start.".into(),
+                            Err(e) => format!("Couldn't change the Start menu entry: {e}"),
+                        });
                     }
                 });
             });
@@ -3759,6 +3803,36 @@ fn set_startup_entry(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The Start menu shortcut, in this account's own Start menu folder.
+fn start_menu_link() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Start Menu\Programs\argus.lnk")
+}
+
+/// Adds or removes the Start menu shortcut, which opens the window. Shortcuts are made through
+/// Windows' own WScript.Shell, since a .lnk file is a binary format of its own.
+fn set_start_menu(on: bool) -> Result<(), String> {
+    let link = start_menu_link();
+    if !on {
+        std::fs::remove_file(&link).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| e.to_string())?;
+        state::log("INFO", "argus removed from the Start menu");
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = '{exe}'; $s.Arguments = '--window'; $s.IconLocation = '{exe},0'; $s.Description = 'argus'; $s.WorkingDirectory = '{dir}'; $s.Save()",
+        link = q(&link),
+        exe = q(&exe),
+        dir = exe.parent().map(q).unwrap_or_default(),
+    );
+    let out = checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().map_err(|e| e.to_string())?;
+    if !link.exists() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    state::log("INFO", "argus added to the Start menu");
+    Ok(())
+}
+
 pub fn run(tab: Option<&str>) {
     let tab = tab.map(|t| t.trim_start_matches(&format!("{}:", crate::notify::PROTOCOL)).trim_matches('/'));
     let tab = match tab {
@@ -3833,7 +3907,12 @@ fn removed_group(block: &str) -> String {
 
 const WAKE_TIMERS_OFF: &str = "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setactive SCHEME_CURRENT\n'wake timers turned off'";
 
-const RESTORE_LIST: &str = "$points = @(Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending)\nif (-not $points) { 'No restore points (System Restore may be off for drive C:).' }\nforeach ($p in $points) { '{0}  {1}' -f ([Management.ManagementDateTimeConverter]::ToDateTime($p.CreationTime).ToString('dd MMM yyyy HH:mm')), $p.Description }";
+const RESTORE_LIST: &str = "$points = @(Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending)\nif (-not $points) { 'No restore points (System Restore may be off for drive C:).' }\nforeach ($p in $points) { \"{0}`t{1}\" -f ([Management.ManagementDateTimeConverter]::ToDateTime($p.CreationTime).ToString('dd MMM yyyy HH:mm', [Globalization.CultureInfo]::InvariantCulture)), $p.Description }";
+
+/// Reads `RESTORE_LIST`'s output: each point is "when<TAB>description"; other lines are skipped.
+fn restore_points(output: &str) -> Vec<(String, String)> {
+    output.lines().filter_map(|l| l.split_once('\t')).map(|(when, what)| (when.trim().to_string(), what.trim().to_string())).collect()
+}
 
 fn restore_pending(id: &str, name: &str, script: String, summary: &str) -> Pending {
     Pending {
@@ -4182,6 +4261,13 @@ fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_points_read_from_the_output() {
+        let out = "OK\n01 Jan 2027 04:10\targus: before Turn off activity history\n22 Dec 2026 01:28\tInstalled DirectX";
+        assert_eq!(restore_points(out), vec![("01 Jan 2027 04:10".to_string(), "argus: before Turn off activity history".to_string()), ("22 Dec 2026 01:28".to_string(), "Installed DirectX".to_string())]);
+        assert!(restore_points("OK\nNo restore points (System Restore may be off for drive C:).").is_empty());
+    }
 
     #[test]
     fn log_lines_split_by_word_in_both_formats() {
