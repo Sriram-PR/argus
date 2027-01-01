@@ -9,7 +9,7 @@ pub struct Leftover {
 }
 
 /// Windows' own folders, which no uninstall entry names.
-const WINDOWS_OWN: &[&str] = &[
+pub const WINDOWS_OWN: &[&str] = &[
     "packages",
     "comms",
     "connecteddevicesplatform",
@@ -56,11 +56,11 @@ const WINDOWS_OWN: &[&str] = &[
     "cache",
 ];
 
-fn norm(s: &str) -> String {
+pub fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase()
 }
 
-fn roots() -> Vec<PathBuf> {
+pub fn roots() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut r = vec![];
     if let Some(p) = env("APPDATA") {
@@ -78,12 +78,12 @@ fn roots() -> Vec<PathBuf> {
     r
 }
 
-struct InUse {
+pub struct InUse {
     paths: Vec<String>,
     names: Vec<String>,
 }
 
-fn in_use() -> InUse {
+pub fn in_use() -> InUse {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     let mut paths = vec![];
     let mut names = vec![];
@@ -145,7 +145,7 @@ pub fn running_programs() -> Vec<String> {
     out
 }
 
-fn is_used(dir: &Path, name: &str, u: &InUse) -> bool {
+pub fn is_used(dir: &Path, name: &str, u: &InUse) -> bool {
     let full = format!("{}\\", dir.display()).to_lowercase();
     let bare = dir.display().to_string().to_lowercase();
     if u.paths.iter().any(|p| p.starts_with(&full) || *p == bare) {

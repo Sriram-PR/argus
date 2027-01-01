@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, programs, setup, startup, temp, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, programs, setup, startup, temp, traces, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -342,6 +342,11 @@ pub struct App {
     programs: Option<Vec<programs::Program>>,
     programs_job: Job<Vec<programs::Program>>,
     program_filter: String,
+    /// The program an Uninstall is running for, kept to look for what it leaves once it's gone.
+    uninstalling: Option<programs::Program>,
+    /// What the last uninstalled program left behind: the program, and the traces once found.
+    left_behind: Option<(programs::Program, Option<Vec<traces::Trace>>)>,
+    traces_job: Job<Vec<traces::Trace>>,
     activity: Option<Result<Vec<activity::Event>, String>>,
     activity_job: Job<Vec<activity::Event>>,
     /// Unlocks and failed sign-ins, read once as admin and kept until the window closes.
@@ -430,6 +435,9 @@ impl App {
             programs: None,
             programs_job: None,
             program_filter: String::new(),
+            uninstalling: None,
+            left_behind: None,
+            traces_job: None,
             activity: None,
             activity_job: None,
             activity_admin: None,
@@ -498,6 +506,15 @@ impl App {
         if self.programs_job.is_none() {
             self.programs_job = Some(spawn_job(ctx, || Ok(programs::list())));
         }
+    }
+
+    /// Looks for what `p` left behind, against the install folders of every other program still listed.
+    fn find_traces(&mut self, ctx: &egui::Context, p: programs::Program) {
+        let others: Vec<String> = self.programs.iter().flatten().filter(|o| !(o.key == p.key && o.scope == p.scope)).map(|o| o.location.clone()).filter(|l| !l.is_empty()).collect();
+        let prog = p.clone();
+        self.left_behind = Some((p, None));
+        self.open_sections.insert("programs".into());
+        self.traces_job = Some(spawn_job(ctx, move || Ok(traces::find(&prog, &others))));
     }
 
     fn scan_store_apps(&mut self, ctx: &egui::Context) {
@@ -768,6 +785,9 @@ impl App {
                             Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         };
                         self.toast(Some("uninstall"), text, failed, None);
+                        if let Some(p) = self.uninstalling.take().filter(|p| r.is_ok() && p.id() == id) {
+                            self.find_traces(ctx, p);
+                        }
                         self.scan_programs(ctx);
                     }
                     if id == "remove-apps" {
@@ -945,6 +965,14 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.programs = r.ok();
                 self.programs_job = None;
+            }
+        }
+        if let Some(rx) = &self.traces_job {
+            if let Ok(r) = rx.try_recv() {
+                if let Some((_, found)) = &mut self.left_behind {
+                    *found = Some(r.unwrap_or_default());
+                }
+                self.traces_job = None;
             }
         }
         if let Some(rx) = &self.hardware_job {
@@ -2902,6 +2930,8 @@ impl App {
             self.scan_programs(&ctx);
         }
         let mut want: Option<Pending> = None;
+        let mut find_for: Option<programs::Program> = None;
+        let mut uninstall_pick: Option<programs::Program> = None;
         if open {
             section_body(ui, |ui| {
                 ui.label(
@@ -2912,6 +2942,32 @@ impl App {
                     .size(12.5),
                 );
                 ui.add_space(6.0);
+                let mut close_left = false;
+                if let Some((p, found)) = &self.left_behind {
+                    let note = match found {
+                        None => format!("Looking for what {} left behind…", p.name),
+                        Some(t) if t.is_empty() => format!("{} left nothing behind that argus can tell is its own.", p.name),
+                        Some(t) => format!("{} left {} thing{} behind:", p.name, t.len(), if t.len() == 1 { "" } else { "s" }),
+                    };
+                    toolbar(ui, &note, |ui| {
+                        if found.is_some() && bordered_button(ui, "Close").clicked() {
+                            close_left = true;
+                        }
+                    });
+                    for t in found.iter().flatten() {
+                        list_row(ui, |ui| {
+                            fixed(ui, 130.0, |ui| {
+                                ui.label(RichText::new(t.kind.label()).color(dim()).size(12.5));
+                            });
+                            let size = if t.bytes > 0 { format!("  ·  {}", leftovers::human_size(t.bytes)) } else { String::new() };
+                            ui.add(egui::Label::new(RichText::new(format!("{}{size}", t.name)).color(fg())).truncate()).on_hover_text(trace_hover(t));
+                        });
+                    }
+                    ui.add_space(10.0);
+                }
+                if close_left {
+                    self.left_behind = None;
+                }
                 let Some(list) = &self.programs else {
                     ui.label(RichText::new("Listing programs…").color(dim()));
                     return;
@@ -2924,7 +2980,7 @@ impl App {
                     ui.label(RichText::new("No program matches.").color(dim()));
                 }
                 let w = ui.available_width();
-                let (pub_w, size_w, act_w) = (300.0, 80.0, 150.0);
+                let (pub_w, size_w, act_w) = (300.0, 80.0, 280.0);
                 let name_w = (w - pub_w - size_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
                 for p in shown {
                     let id = p.id();
@@ -2947,6 +3003,7 @@ impl App {
                                 busy_note(ui, "uninstalling…");
                             } else if let Some(script) = programs::uninstall_script(p) {
                                 if !busy && text_button(ui, "Uninstall").clicked() {
+                                    uninstall_pick = Some(p.clone());
                                     let who = if p.admin() { "It needs admin, because it's installed for every account." } else { "It runs as you, because it's installed for your account only." };
                                     want = Some(Pending {
                                         id: id.clone(),
@@ -2961,15 +3018,22 @@ impl App {
                                     });
                                 }
                             } else {
-                                ui.label(RichText::new("uninstaller missing").color(dim()).size(12.5))
-                                    .on_hover_text("The uninstaller this entry names isn't on the PC, so argus won't run anything for it.");
+                                if text_button(ui, "Find leftovers").on_hover_text("Look for what it left behind; nothing is removed").clicked() {
+                                    find_for = Some(p.clone());
+                                }
+                                ui.add_space(12.0);
+                                ui.label(RichText::new("uninstaller missing").color(dim()).size(12.5)).on_hover_text("The uninstaller this entry names isn't on the PC, so argus won't run it.");
                             }
                         });
                     });
                 }
             });
         }
+        if let Some(p) = find_for {
+            self.find_traces(&ctx, p);
+        }
         if want.is_some() {
+            self.uninstalling = uninstall_pick;
             self.pending = want;
         }
     }
@@ -5036,6 +5100,16 @@ fn pattern_matches(part: &str, names: &[&str]) -> bool {
 
 /// A line at the top of a section's details: a note on the left and buttons for the whole list on
 /// the right, lined up with the button on the section's own line.
+/// Where a trace points, what identifies it when that differs, and whether removing it needs admin.
+fn trace_hover(t: &traces::Trace) -> String {
+    let mut lines = vec![t.path.clone()];
+    if t.id != t.path && t.id != t.name {
+        lines.push(t.id.clone());
+    }
+    lines.push(if t.admin { "Removing it needs admin" } else { "Removing it needs no admin" }.into());
+    lines.join("\n")
+}
+
 fn toolbar(ui: &mut egui::Ui, note: &str, buttons: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(RichText::new(note).color(dim()));
