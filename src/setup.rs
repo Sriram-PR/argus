@@ -84,20 +84,53 @@ pub fn pick_file() -> Result<Option<(String, Setup)>, String> {
 mod tests {
     use super::*;
 
+    fn sample() -> Setup {
+        let mut settings = state::Settings { gpu_by_power: vec![r"C:\Games\x.exe".into()], winget_skip: vec!["Vendor.App".into()], theme: "paper".into(), ..Default::default() };
+        settings.quiet_hours = false;
+        settings.quiet_from = 1;
+        Setup { argus_setup: 1, exported: "31 Dec 2026".into(), checks: crate::config::PRESETS[0].toml.to_string(), muted: vec!["disk-c".into()], settings }
+    }
+
     #[test]
-    fn round_trip() {
-        let s = Setup {
-            argus_setup: 1,
-            exported: "31 Dec 2026".into(),
-            checks: crate::config::PRESETS[0].toml.to_string(),
-            muted: vec!["disk-c".into()],
-            settings: state::Settings { gpu_by_power: vec![r"C:\Games\x.exe".into()], ..Default::default() },
-        };
+    fn export_then_import_gives_the_same_setup() {
+        let s = sample();
         let back = read(&serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.checks, s.checks);
         assert_eq!(back.muted, s.muted);
-        assert_eq!(back.settings.gpu_by_power, s.settings.gpu_by_power);
-        assert!(back.summary().contains("1 muted, 1 app in Graphics per app"));
-        assert!(read("{\"argus_setup\":2}").is_err());
-        assert!(read("not json").is_err());
+        assert_eq!(back.exported, s.exported);
+        assert_eq!(serde_json::to_value(&back.settings).unwrap(), serde_json::to_value(&s.settings).unwrap());
+    }
+
+    #[test]
+    fn summary_counts() {
+        let mut s = sample();
+        let n = crate::config::parse(&s.checks).unwrap().checks.len();
+        assert_eq!(s.summary(), format!("{n} checks, 1 muted, 1 app in Graphics per app, exported 31 Dec 2026"));
+        s.settings.gpu_by_power.push("y.exe".into());
+        s.checks = "broken [".into();
+        assert!(s.summary().starts_with("0 checks, 1 muted, 2 apps in"));
+    }
+
+    fn refusal(text: &str) -> String {
+        read(text).err().expect("refused")
+    }
+
+    #[test]
+    fn bad_files_are_refused() {
+        assert!(refusal("not json").starts_with("not an argus setup file"));
+        assert!(read("{\"argus_setup\":1}").is_err());
+        let mut v = serde_json::to_value(sample()).unwrap();
+        v["argus_setup"] = 2.into();
+        assert!(refusal(&v.to_string()).contains("newer argus"));
+        v["argus_setup"] = 1.into();
+        v["checks"] = "[[check]]\nid = \"a\"\n".into();
+        assert!(refusal(&v.to_string()).starts_with("its checks don't load"));
+    }
+
+    #[test]
+    fn older_setup_file_gets_default_settings() {
+        let text = r#"{"argus_setup":1,"exported":"1 Dec 2026","checks":"","muted":[],"settings":{"interval_minutes":15}}"#;
+        let s = read(text).unwrap();
+        assert_eq!((s.settings.interval_minutes, s.settings.quiet_from, s.settings.theme.as_str()), (15, 23, "ink"));
     }
 }

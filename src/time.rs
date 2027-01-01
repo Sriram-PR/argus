@@ -141,4 +141,34 @@ mod tests {
         assert_eq!(t.format("%H:%M:%S%.3f"), "09:07:03.000");
         assert_eq!(t.date().to_string(), "2027-01-05");
     }
+
+    #[test]
+    fn reads_the_formats_argus_meets() {
+        let utc = Time::parse("2026-12-31T07:51:22Z").unwrap();
+        for same in ["2026-12-31T18:51:22+11:00", "2026-12-31T02:51:22-05:00", "2026-12-31T07:51:22.000Z", " 2026-12-31T07:51:22Z\n", "2026-12-31T07:51:22+00:00"] {
+            assert_eq!(Time::parse(same), Some(utc), "{same}");
+        }
+        assert!(Time::parse("2026-12-31T07:51:22.5Z").unwrap() > utc);
+        // Without an offset the moment is unknown, so it isn't guessed.
+        for bad in ["", "2026-12-31", "2026-12-31T07:51:22", "2026-13-01T00:00:00Z", "31 Dec 2026"] {
+            assert!(Time::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn saved_as_utc_text() {
+        let t = Time::parse("2026-12-31T18:51:22.5+11:00").unwrap();
+        assert_eq!(serde_json::to_string(&t).unwrap(), "\"2026-12-31T07:51:22.5Z\"");
+        assert!(serde_json::from_str::<Time>("\"soon\"").unwrap_err().to_string().contains("not a time: soon"));
+        assert_eq!(serde_json::from_str::<Option<Time>>("null").unwrap(), None);
+    }
+
+    #[test]
+    fn extremes_saturate_instead_of_panicking() {
+        let t = Time::parse("2027-01-01T00:00:00Z").unwrap();
+        assert!(t + Dur::days(10_000_000) > t);
+        assert!(t - Dur::days(10_000_000) < t);
+        assert_eq!((t - Dur::hours(50) - t).num_days(), -2);
+        assert!(!t.format("%Q").is_empty(), "a bad format falls back to plain text");
+    }
 }

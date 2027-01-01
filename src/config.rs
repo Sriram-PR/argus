@@ -184,14 +184,17 @@ impl Kind {
 
 /// Copies checks.toml to backups\checks-<time>.toml, if there is one. Returns the backup's path.
 pub fn backup_current() -> Result<Option<PathBuf>, String> {
-    let path = checks_file();
+    backup_file(&checks_file(), &backups_dir())
+}
+
+fn backup_file(path: &std::path::Path, dir: &std::path::Path) -> Result<Option<PathBuf>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    std::fs::create_dir_all(backups_dir()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp = Time::now().format("%Y%m%d-%H%M%S");
-    let to = (1..).map(|n| backups_dir().join(if n == 1 { format!("checks-{stamp}.toml") } else { format!("checks-{stamp}-{n}.toml") })).find(|p| !p.exists()).unwrap();
-    std::fs::copy(&path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
+    let to = (1..).map(|n| dir.join(if n == 1 { format!("checks-{stamp}.toml") } else { format!("checks-{stamp}-{n}.toml") })).find(|p| !p.exists()).unwrap();
+    std::fs::copy(path, &to).map_err(|e| format!("could not back up checks.toml: {e}"))?;
     Ok(Some(to))
 }
 
@@ -214,7 +217,11 @@ pub struct Backup {
 
 /// Saved copies of checks.toml, newest first.
 pub fn backups() -> Vec<Backup> {
-    let mut list: Vec<Backup> = std::fs::read_dir(backups_dir())
+    backups_in(&backups_dir())
+}
+
+fn backups_in(dir: &std::path::Path) -> Vec<Backup> {
+    let mut list: Vec<Backup> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -241,14 +248,19 @@ pub fn restore_backup(from: &std::path::Path) -> Result<Option<PathBuf>, String>
 /// Appends a check to checks.toml, refusing anything that would leave the file unreadable.
 pub fn add_check(check: &str) -> Result<(), String> {
     let path = checks_file();
-    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    std::fs::write(&path, with_check(&text, check)?).map_err(|e| e.to_string())
+}
+
+fn with_check(text: &str, check: &str) -> Result<String, String> {
+    let mut text = text.to_string();
     if !text.ends_with('\n') {
         text.push('\n');
     }
     text.push('\n');
     text.push_str(check);
     parse(&text)?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())
+    Ok(text)
 }
 
 const REMOVED_CHECK: &str = "removed-store";
@@ -368,7 +380,10 @@ fn with_removed_apps(text: &str, names: &[String]) -> String {
 
 /// The `[[check]]` block with this id, as written in checks.toml.
 pub fn check_block(id: &str) -> Option<String> {
-    let text = std::fs::read_to_string(checks_file()).ok()?;
+    block_in(&std::fs::read_to_string(checks_file()).ok()?, id)
+}
+
+fn block_in(text: &str, id: &str) -> Option<String> {
     let target = format!("id = \"{id}\"");
     let lines: Vec<&str> = text.lines().collect();
     let start = (0..lines.len()).find(|&i| {
@@ -420,14 +435,20 @@ fn without_check(text: &str, id: &str) -> (String, bool) {
 }
 
 /// Adds a check built as a table, renaming its id if it's taken. Returns the id it was added under.
-pub fn add_check_table(mut check: toml::Table) -> Result<String, String> {
+pub fn add_check_table(check: toml::Table) -> Result<String, String> {
     let taken: Vec<String> = load().map(|c| c.checks.into_iter().map(|c| c.id).collect()).unwrap_or_default();
+    let (id, text) = table_text(check, &taken)?;
+    add_check(&text)?;
+    Ok(id)
+}
+
+/// The check as TOML text, under a free id. Returns the id and the text.
+fn table_text(mut check: toml::Table, taken: &[String]) -> Result<(String, String), String> {
     let base = check.get("id").and_then(|v| v.as_str()).unwrap_or("check").to_string();
     let id = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|i| !taken.contains(i)).unwrap();
     check.insert("id".into(), id.clone().into());
     let text = toml::to_string(&toml::Table::from_iter([("check".to_string(), toml::Value::Array(vec![check.into()]))])).map_err(|e| e.to_string())?;
-    add_check(&text)?;
-    Ok(id)
+    Ok((id, text))
 }
 
 pub fn load() -> Result<Config, String> {
@@ -540,5 +561,110 @@ mod tests {
             })
             .collect();
         assert_eq!(got, [Expected::Int(0), Expected::Bool(true), Expected::Text("0".into())]);
+    }
+
+    const TWO: &str =
+        "[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"process_absent\"\nprocess = \"x\"\n\n[[check]]\nid = \"b\"\nname = \"B\"\ngroup = \"G\"\nkind = \"disk_free\"\ndrive = \"C:\"\nmin_gb = 20\n";
+
+    fn ids(text: &str) -> Vec<String> {
+        parse(text).unwrap().checks.into_iter().map(|c| c.id).collect()
+    }
+
+    #[test]
+    fn optional_fields_take_defaults() {
+        let cfg = parse(TWO).unwrap();
+        let a = &cfg.checks[0];
+        assert_eq!((a.group.as_str(), a.note.as_str(), a.fix.is_none(), a.fix_admin.is_none()), ("Other", "", true, true));
+        assert!(matches!(cfg.checks[1].kind, Kind::DiskFree { min_gb: 20, .. }));
+        assert!(cfg.watch.removed_store_apps.is_empty());
+        let empty = parse("").unwrap();
+        assert!(empty.checks.is_empty());
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong() {
+        let missing = parse("[[check]]\nid = \"a\"\nkind = \"process_absent\"\nprocess = \"x\"\n").unwrap_err();
+        assert!(missing.starts_with("checks.toml has an error") && missing.contains("line") && missing.contains("name"), "{missing}");
+        let kind = parse("[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"nonsense\"\n").unwrap_err();
+        assert!(kind.contains("nonsense"), "{kind}");
+        let syntax = parse("[[check]]\nid = \"a\nname = \"A\"\n").unwrap_err();
+        assert!(syntax.contains("line 2"), "{syntax}");
+    }
+
+    #[test]
+    fn removed_check_can_be_added_back() {
+        let block = block_in(TWO, "a").unwrap();
+        assert_eq!(block, "[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"process_absent\"\nprocess = \"x\"");
+        let (without, removed) = without_check(TWO, "a");
+        assert!(removed);
+        assert_eq!(ids(&without), ["b"]);
+        assert_eq!(ids(&with_check(&without, &block).unwrap()), ["b", "a"]);
+        assert!(block_in(TWO, "nope").is_none());
+        // Only the exact id counts, not one that starts the same.
+        assert!(block_in(TWO, "b").unwrap().contains("min_gb = 20") && block_in(&TWO.replace("\"b\"", "\"ab\""), "a").unwrap().contains("process"));
+    }
+
+    #[test]
+    fn adding_a_check_refuses_a_broken_file() {
+        assert!(with_check(TWO, "[[check]]\nid = \"a\"\nname = \"Again\"\nkind = \"process_absent\"\nprocess = \"y\"\n").unwrap_err().contains("used twice"));
+        assert!(with_check(TWO, "[[check]]\nid = \"c\"\n").is_err());
+        // A file without a final newline still gets the new check on its own line.
+        let added = with_check(TWO.trim_end(), "[[check]]\nid = \"c\"\nname = \"C\"\nkind = \"process_absent\"\nprocess = \"z\"\n").unwrap();
+        assert_eq!(ids(&added), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn built_check_gets_a_free_id() {
+        let mut t = toml::Table::new();
+        for (k, v) in [("id", "tweak-x"), ("name", "X"), ("kind", "registry"), ("path", r"HKCU\Software\X"), ("value", "v")] {
+            t.insert(k.into(), v.into());
+        }
+        t.insert("expected".into(), 1.into());
+        let (id, text) = table_text(t.clone(), &["a".into()]).unwrap();
+        assert_eq!(id, "tweak-x");
+        let (id, text2) = table_text(t, &["tweak-x".into(), "tweak-x-2".into()]).unwrap();
+        assert_eq!(id, "tweak-x-3");
+        let both = with_check(&with_check(TWO, &text).unwrap(), &text2).unwrap();
+        let cfg = parse(&both).unwrap();
+        let c = cfg.checks.iter().find(|c| c.id == "tweak-x-3").unwrap();
+        assert!(matches!(&c.kind, Kind::Registry { path, expected: Expected::Int(1), .. } if path == r"HKCU\Software\X"));
+    }
+
+    #[test]
+    fn backups_round_trip() {
+        let root = std::env::temp_dir().join(format!("argus-backups-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (file, dir) = (root.join("checks.toml"), root.join("backups"));
+        assert_eq!(backup_file(&file, &dir), Ok(None));
+        std::fs::write(&file, TWO).unwrap();
+        let first = backup_file(&file, &dir).unwrap().unwrap();
+        std::fs::write(&file, "not toml [").unwrap();
+        // Two backups in the same second must not overwrite each other.
+        let second = backup_file(&file, &dir).unwrap().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), TWO);
+        let list = backups_in(&dir);
+        assert_eq!(list.len(), 2);
+        let count = |p: &PathBuf| list.iter().find(|b| &b.path == p).unwrap().checks;
+        assert_eq!((count(&first), count(&second)), (Some(2), None));
+        assert!(backups_in(&root.join("none")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merged_pattern_escapes_and_dedupes() {
+        assert_eq!(merged_pattern("", &["A.B".into()]), r"A\.B");
+        assert_eq!(merged_pattern(r" A\.B | | C ", &["A.B".into(), "C".into(), "D+".into()]), r"A\.B|C|D\+");
+    }
+
+    #[test]
+    fn watch_section_is_created_when_missing() {
+        let out = with_removed_apps(TWO, &["Clipchamp.Clipchamp".into()]);
+        let cfg = parse(&out).unwrap();
+        assert_eq!(cfg.watch.removed_store_apps, r"Clipchamp\.Clipchamp");
+        assert_eq!(ids(&out), ["a", "b", "removed-store"]);
+        let empty = parse(&with_removed_apps("", &["X".into()])).unwrap();
+        assert_eq!(watched_removed_apps(&empty), ["X"]);
     }
 }

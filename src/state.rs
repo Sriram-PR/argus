@@ -184,28 +184,39 @@ fn yes() -> bool {
 }
 
 pub fn load() -> AppState {
-    let path = config::state_file();
-    if let Ok(text) = std::fs::read_to_string(&path) {
+    let (s, problem) = load_from(&config::state_file());
+    if let Some(p) = problem {
+        log("ERROR", p);
+    }
+    s
+}
+
+/// The state in this file, or a fresh one. An unreadable file is moved aside and the returned text says where.
+fn load_from(path: &std::path::Path) -> (AppState, Option<String>) {
+    if let Ok(text) = std::fs::read_to_string(path) {
         match serde_json::from_str::<AppState>(&text) {
-            Ok(s) => return s,
+            Ok(s) => return (s, None),
             Err(e) => {
                 // Moved aside so the next save can't overwrite it.
                 let bad = path.with_file_name(format!("app-state.bad-{}.json", Time::now().format("%Y%m%d-%H%M%S")));
-                if std::fs::rename(&path, &bad).is_ok() {
-                    log("ERROR", format!("app-state.json was unreadable ({e}), moved to {} and started fresh", bad.display()));
+                if std::fs::rename(path, &bad).is_ok() {
+                    return (AppState::default(), Some(format!("app-state.json was unreadable ({e}), moved to {} and started fresh", bad.display())));
                 }
             }
         }
     }
-    AppState::default()
+    (AppState::default(), None)
 }
 
 pub fn save(s: &AppState) -> Result<(), String> {
-    let path = config::state_file();
+    save_to(&config::state_file(), s)
+}
+
+fn save_to(path: &std::path::Path, s: &AppState) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, text).map_err(|e| format!("could not write state: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("could not save state: {e}"))
+    std::fs::rename(&tmp, path).map_err(|e| format!("could not save state: {e}"))
 }
 
 /// Loads, changes and saves the state while holding the lock, so the tray and the window never overwrite each other.
@@ -328,7 +339,11 @@ fn trim_log(path: &std::path::Path) {
 
 pub fn read_log_tail(max: usize) -> Vec<String> {
     let Ok(bytes) = std::fs::read(config::log_file()) else { return vec![] };
-    let text = String::from_utf8_lossy(&bytes);
+    tail(&bytes, max)
+}
+
+fn tail(bytes: &[u8], max: usize) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
     let lines: Vec<String> = text.lines().map(|l| l.trim_start_matches('\u{feff}').to_string()).collect();
     let start = lines.len().saturating_sub(max);
     lines[start..].to_vec()
@@ -338,10 +353,152 @@ pub fn read_log_tail(max: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("argus-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
     fn welcome_only_on_a_new_install() {
         assert!(!AppState::default().setup_done);
         let old: AppState = serde_json::from_str("{}").unwrap();
         assert!(old.setup_done, "a state file from before the welcome counts as set up");
+    }
+
+    #[test]
+    fn settings_defaults() {
+        let s = Settings::default();
+        assert_eq!((s.interval_minutes, s.first_check_delay_seconds), (60, 120));
+        assert_eq!((s.quiet_hours, s.quiet_from, s.quiet_to), (true, 23, 8));
+        assert_eq!((s.theme.as_str(), s.vpn_words.as_str()), ("ink", "vpn, wireguard"));
+        assert!(s.notifications && s.defer_while_gaming && s.game_warnings && s.monthly_notice);
+        assert!(!s.awake && s.awake_until.is_none() && !s.awake_screen && !s.remap_copilot);
+    }
+
+    #[test]
+    fn older_partial_state_keeps_its_data() {
+        // Written before quiet hours, themes and several lists existed, with a field since removed.
+        let old = r#"{
+            "settings": { "interval_minutes": 30, "notifications": false, "gone_setting": 1 },
+            "muted": ["disk-c"],
+            "results": [{ "id": "a", "status": "Changed", "detail": "d", "since": "2026-12-31T18:51:22.157601800+11:00" }],
+            "findings": [{ "time": "2026-12-31T07:51:22Z", "text": "new app" }],
+            "update_reports": [{ "installed": "2026-12-30T10:00:00Z", "titles": ["KB1"] }],
+            "known_drivers": { "x.sys": "1.0" },
+            "last_daily_log": "2026-12-31",
+            "tweak_undo": { "t": [{ "path": "HKCU\\X", "name": "v", "value": null }] }
+        }"#;
+        let s: AppState = serde_json::from_str(old).unwrap();
+        assert_eq!((s.settings.interval_minutes, s.settings.notifications), (30, false));
+        assert_eq!((s.settings.quiet_from, s.settings.quiet_to, s.settings.theme.as_str()), (23, 8, "ink"));
+        assert_eq!(s.muted, ["disk-c"]);
+        assert!(s.results[0].items.is_empty() && s.results[0].status == Status::Changed);
+        assert_eq!(s.results[0].since, Time::parse("2026-12-31T07:51:22.1576018Z").unwrap());
+        assert!(!s.findings[0].dismissed);
+        assert!(!s.update_reports[0].done && s.update_reports[0].found.is_empty());
+        assert_eq!(s.known_drivers["x.sys"], "1.0");
+        assert!(s.tweak_undo["t"][0].key_existed && s.setup_done);
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = temp("save");
+        let path = dir.join("app-state.json");
+        let mut s = AppState { muted: vec!["a".into()], setup_done: true, window_size: Some([800.0, 600.0]), ..Default::default() };
+        s.settings.quiet_from = 22;
+        s.settings.gpu_by_power = vec![r"C:\Games\x.exe".into()];
+        s.last_run = Time::parse("2027-01-01T10:00:00Z");
+        s.removed_checks.push(RemovedCheck { time: Time::parse("2027-01-01T09:00:00Z").unwrap(), name: "A".into(), toml: "[[check]]\nid = \"a\"".into() });
+        save_to(&path, &s).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+        let (back, problem) = load_from(&path);
+        assert!(problem.is_none());
+        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&s).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_state_is_moved_aside() {
+        let dir = temp("bad");
+        let path = dir.join("app-state.json");
+        let (fresh, problem) = load_from(&path);
+        assert!(problem.is_none() && !fresh.setup_done, "no file means a new install");
+        std::fs::write(&path, "{ \"muted\": [").unwrap();
+        let (s, problem) = load_from(&path);
+        assert!(s.muted.is_empty() && problem.unwrap().contains("app-state.bad-"));
+        assert!(!path.exists());
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "{ \"muted\": [");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_skip_muted_and_dismissed() {
+        let r = |id: &str, status| CheckResult { id: id.into(), status, detail: String::new(), items: vec![], since: Time::now() };
+        let f = |dismissed| Finding { time: Time::now(), text: String::new(), dismissed };
+        let s = AppState {
+            muted: vec!["m".into()],
+            results: vec![r("a", Status::Changed), r("m", Status::Changed), r("b", Status::CantCheck), r("c", Status::Ok)],
+            findings: vec![f(false), f(true)],
+            ..Default::default()
+        };
+        assert_eq!(s.counts(), (1, 1, 1));
+        assert!(s.is_muted("m") && !s.is_muted("a"));
+        assert_eq!(s.result("b").map(|r| r.status), Some(Status::CantCheck));
+    }
+
+    #[test]
+    fn log_keeps_the_newest_lines() {
+        let dir = temp("log");
+        let path = dir.join("argus.log");
+        let text: String = (0..2201).map(|i| format!("line {i}\r\n")).collect();
+        std::fs::write(&path, &text).unwrap();
+        trim_log(&path);
+        let left = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(left.lines().count(), 2000);
+        assert!(left.starts_with("line 201\r\n") && left.ends_with("line 2200\r\n"));
+        // At the limit nothing is cut.
+        std::fs::write(&path, &text[..text.find("line 2200").unwrap()]).unwrap();
+        trim_log(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2200);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_tail_drops_bom() {
+        assert_eq!(tail("\u{feff}a\r\nb\r\nc\r\n".as_bytes(), 5), ["a", "b", "c"]);
+        assert_eq!(tail(b"a\nb\nc\n", 2), ["b", "c"]);
+        assert!(tail(b"", 3).is_empty());
+    }
+
+    #[test]
+    fn single_instance_is_exclusive() {
+        let name = format!("Local\\argus-test-{}", std::process::id());
+        assert!(!SingleInstance::is_running(&name));
+        let first = SingleInstance::try_new(&name).unwrap();
+        assert!(SingleInstance::try_new(&name).is_none());
+        assert!(SingleInstance::is_running(&name));
+        drop(first);
+        assert!(!SingleInstance::is_running(&name));
+        assert!(SingleInstance::try_new(&name).is_some());
+    }
+
+    #[test]
+    fn lock_waits_for_the_holder() {
+        let name = format!("Local\\argus-test-lock-{}", std::process::id());
+        let held = Lock::acquire(&name);
+        let other = name.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let _g = Lock::acquire(&other);
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "got the lock while it was held");
+        drop(held);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+        t.join().unwrap();
     }
 }

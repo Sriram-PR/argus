@@ -136,9 +136,24 @@ mod tests {
     fn only_vxyz_tags() {
         assert_eq!(parse_tag("v0.2.0"), Some((0, 2, 0)));
         assert_eq!(parse_tag("v10.0.12"), Some((10, 0, 12)));
-        for bad in ["0.2.0", "v0.2", "v0.2.0-beta", "v0.2.0.1", "release-1", "v.1.2", "v1..2"] {
+        for bad in ["0.2.0", "v0.2", "v0.2.0-beta", "v0.2.0.1", "release-1", "v.1.2", "v1..2", "V0.2.0", " v0.2.0", "v0.2.0 ", "v+1.2.3", "v1.2.x", "v99999999999999999999.0.0", "v"] {
             assert_eq!(parse_tag(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn versions_compare_as_numbers() {
+        assert!(parse_tag("v0.2.10") > parse_tag("v0.2.9"));
+        assert!(parse_tag("v1.0.0") > parse_tag("v0.99.99"));
+        let list = vec![rel("v0.2.9", false, false, true), rel("v0.2.10", false, false, true), rel("v0.2.2", false, false, true)];
+        assert_eq!(newest(list, (0, 2, 1)).map(|r| r.version), Some("0.2.10".into()));
+    }
+
+    #[test]
+    fn this_build_has_a_version() {
+        // Without one every release, older ones too, would be offered as an update.
+        assert!(parse_tag(&format!("v{CURRENT}")).is_some(), "{CURRENT}");
+        assert!(BUILD.is_empty() || BUILD.starts_with(" (dev"), "{BUILD}");
     }
 
     #[test]
@@ -151,11 +166,65 @@ mod tests {
             rel("v0.4.0", false, false, false),
             rel("latest", false, false, true),
         ];
-        assert_eq!(newest(list, (0, 1, 0)).map(|r| r.version), Some("0.2.1".into()));
+        let r = newest(list, (0, 1, 0)).unwrap();
+        assert_eq!((r.version.as_str(), r.exe_url.as_str(), r.sha_url.as_str()), ("0.2.1", "e", "s"));
     }
 
     #[test]
     fn nothing_when_up_to_date() {
         assert!(newest(vec![rel("v0.1.0", false, false, true)], (0, 1, 0)).is_none());
+        assert!(newest(vec![rel("v0.0.9", false, false, true)], (0, 1, 0)).is_none());
+        assert!(newest(vec![], (0, 1, 0)).is_none());
+    }
+
+    #[test]
+    fn reads_github_answers() {
+        let list = r#"[{"tag_name":"v0.2.0","draft":false,"prerelease":false,"html_url":"https://x/r","id":5,"body":"notes","assets":[{"name":"argus.exe","browser_download_url":"https://x/e","size":1},{"name":"argus.exe.sha256","browser_download_url":"https://x/s"}]}]"#;
+        let Ok(Answer::Releases(list)) = serde_json::from_str::<Answer>(list) else { panic!("releases not read") };
+        assert_eq!(newest(list, (0, 1, 0)).map(|r| r.page), Some("https://x/r".into()));
+        assert!(matches!(serde_json::from_str::<Answer>("[]"), Ok(Answer::Releases(l)) if l.is_empty()));
+        assert!(matches!(serde_json::from_str::<Answer>(r#"{"error":"rate limited"}"#), Ok(Answer::Failed { error }) if error == "rate limited"));
+    }
+
+    fn release(exe_url: &str) -> Release {
+        Release { version: "0.2.1".into(), exe_url: exe_url.into(), sha_url: "https://x/s".into(), page: String::new() }
+    }
+
+    #[test]
+    fn install_script_checks_before_swapping() {
+        let s = install_script(&release("https://x/it's.exe")).unwrap();
+        assert!(s.contains("-Uri 'https://x/it''s.exe'"), "quotes in URLs are escaped");
+        let check = s.find("if ($got -ne $want)").unwrap();
+        assert!(s[check..].starts_with("if ($got -ne $want) { Remove-Item $new; throw"));
+        assert!(check < s.find("Rename-Item $exe").unwrap() && check < s.find("Remove-Item $old").unwrap());
+        assert!(s.contains("'updated to 0.2.1, restarting'"));
+    }
+
+    /// Runs the script's own checksum lines on a local file, without downloading anything. `sha` is the
+    /// PowerShell for the .sha256 file's text. Returns whether it matched and whether the download was kept.
+    fn verify(name: &str, sha: &str) -> (bool, bool) {
+        let dir = std::env::temp_dir().join(format!("argus-update-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = dir.join("argus.exe.new");
+        std::fs::write(&new, "the new exe").unwrap();
+        let script = install_script(&release("https://x/e")).unwrap();
+        let lines: Vec<&str> = script.lines().filter(|l| ["$want =", "Remove-Item \"$new.sha256\"", "$got =", "if ($got"].iter().any(|p| l.starts_with(p))).collect();
+        assert_eq!(lines.len(), 4, "the checksum lines changed");
+        let body = format!("$ErrorActionPreference = 'Stop'\n$new = '{}'\nSet-Content \"$new.sha256\" ({sha})\n{}\n'matched'", new.display(), lines.join("\n"));
+        let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &body]).output().unwrap();
+        let matched = String::from_utf8_lossy(&out.stdout).contains("matched");
+        let kept = new.exists();
+        assert!(!dir.join("argus.exe.new.sha256").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        (matched, kept)
+    }
+
+    #[test]
+    fn install_script_refuses_a_wrong_checksum() {
+        // Published .sha256 files read "HASH  argus.exe"; Get-FileHash gives it in capitals.
+        assert_eq!(verify("good", "(Get-FileHash $new -Algorithm SHA256).Hash + '  argus.exe'"), (true, true));
+        let wrong = format!("'{}  argus.exe'", "0".repeat(64));
+        assert_eq!(verify("bad", &wrong), (false, false), "a mismatch must stop and delete the download");
     }
 }
