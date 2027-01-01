@@ -287,8 +287,19 @@ fn merged_pattern(old: &str, names: &[String]) -> String {
     parts.join("|")
 }
 
+/// The string value of a `key = value` line, in any TOML quoting and with any trailing comment.
 fn literal_value(line: &str) -> String {
-    line.split_once('=').map(|(_, v)| v.trim().trim_matches(['\'', '"']).to_string()).unwrap_or_default()
+    let parsed = toml::from_str::<toml::Table>(line).ok().and_then(|t| t.values().next().and_then(|v| v.as_str()).map(str::to_string));
+    parsed.unwrap_or_else(|| line.split_once('=').map(|(_, v)| v.trim().trim_matches(['\'', '"']).to_string()).unwrap_or_default())
+}
+
+/// A TOML string for `s`: single-quoted when it can be, so regex backslashes stay readable.
+fn toml_string(s: &str) -> String {
+    if s.contains('\'') || s.contains('\n') {
+        toml::Value::String(s.to_string()).to_string()
+    } else {
+        format!("'{s}'")
+    }
 }
 
 fn key_line(lines: &[String], from: usize, key: &str) -> Option<usize> {
@@ -331,7 +342,7 @@ fn without_part(old: &str, part: &str) -> String {
 fn without_removed_app(text: &str, part: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     if let Some(j) = lines.iter().position(|l| l.trim() == "[watch]").and_then(|w| key_line(&lines, w, "removed_store_apps")) {
-        lines[j] = format!("removed_store_apps = '{}'", without_part(&literal_value(&lines[j]), part));
+        lines[j] = format!("removed_store_apps = {}", toml_string(&without_part(&literal_value(&lines[j]), part)));
     }
     let mut s = lines.join("\n");
     s.push('\n');
@@ -341,7 +352,7 @@ fn without_removed_app(text: &str, part: &str) -> String {
             // An empty pattern would match every app.
             return without_check(&s, REMOVED_CHECK).0;
         }
-        lines[j] = format!("pattern = '{left}'");
+        lines[j] = format!("pattern = {}", toml_string(&left));
         s = lines.join("\n");
         s.push('\n');
     }
@@ -352,16 +363,16 @@ fn with_removed_apps(text: &str, names: &[String]) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     match lines.iter().position(|l| l.trim() == "[watch]") {
         Some(w) => match key_line(&lines, w, "removed_store_apps") {
-            Some(j) => lines[j] = format!("removed_store_apps = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
-            None => lines.insert(w + 1, format!("removed_store_apps = '{}'", merged_pattern("", names))),
+            Some(j) => lines[j] = format!("removed_store_apps = {}", toml_string(&merged_pattern(&literal_value(&lines[j]), names))),
+            None => lines.insert(w + 1, format!("removed_store_apps = {}", toml_string(&merged_pattern("", names)))),
         },
         None => {
             let at = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
-            lines.insert(at, format!("[watch]\nremoved_store_apps = '{}'\n", merged_pattern("", names)));
+            lines.insert(at, format!("[watch]\nremoved_store_apps = {}\n", toml_string(&merged_pattern("", names))));
         }
     }
     match removed_check_start(&lines).and_then(|i| key_line(&lines, i, "pattern")) {
-        Some(j) => lines[j] = format!("pattern = '{}'", merged_pattern(&literal_value(&lines[j]), names)),
+        Some(j) => lines[j] = format!("pattern = {}", toml_string(&merged_pattern(&literal_value(&lines[j]), names))),
         None => {
             while lines.last().is_some_and(|l| l.trim().is_empty()) {
                 lines.pop();
@@ -475,6 +486,16 @@ pub fn parse(text: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_line_is_read_in_any_quoting() {
+        assert_eq!(literal_value(r"removed_store_apps = 'A|B\.C'"), r"A|B\.C");
+        assert_eq!(literal_value(r#"removed_store_apps = "A|B\\.C" # my list"#), r"A|B\.C");
+        assert_eq!(literal_value("removed_store_apps = 'A' # note"), "A");
+        assert_eq!(toml_string(r"A|B\.C"), r"'A|B\.C'");
+        let odd = toml_string("it's");
+        assert_eq!(literal_value(&format!("k = {odd}")), "it's", "a value with a quote still round-trips");
+    }
 
     #[test]
     fn removed_apps_are_watched() {
