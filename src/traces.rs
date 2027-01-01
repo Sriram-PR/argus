@@ -16,6 +16,8 @@ pub enum Kind {
     Service,
     Startup,
     Shortcut,
+    /// A program's own file, such as a portable app's .exe.
+    File,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Kind::Service => "Service",
             Kind::Startup => "Startup entry",
             Kind::Shortcut => "Shortcut",
+            Kind::File => "Program file",
         }
     }
 }
@@ -79,12 +82,16 @@ pub fn clean(p: &str) -> String {
 }
 
 pub fn inside(path: &str, root: &str) -> bool {
-    let (p, r) = (clean(path), clean(root));
-    !r.is_empty() && (p == r || p.starts_with(&format!("{r}\\")))
+    under(&clean(path), &clean(root))
+}
+
+/// `inside` for paths already through `clean`, for loops over many of them.
+pub fn under(p: &str, r: &str) -> bool {
+    !r.is_empty() && (p == r || (p.len() > r.len() && p.starts_with(r) && p.as_bytes()[r.len()] == b'\\'))
 }
 
 /// Folders that hold many programs' files or Windows itself, so never one program's install folder.
-fn system_roots() -> Vec<String> {
+pub fn system_roots() -> Vec<String> {
     let mut v: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "PUBLIC", "SystemRoot", "SystemDrive"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -180,13 +187,13 @@ pub fn rule_field<'a>(rule: &'a str, field: &str) -> Option<&'a str> {
 }
 
 /// Rules in the firewall's own store only; Store-app, service-hardening and Group Policy rules live elsewhere.
-fn firewall(root: &str, out: &mut Vec<Trace>) {
+fn firewall(m: &dyn Fn(&str) -> bool, out: &mut Vec<Trace>) {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
     let Ok(k) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules", KEY_READ) else { return };
     for (id, v) in k.enum_values().flatten() {
         let rule = v.to_string();
         let Some(app) = rule_field(&rule, "App") else { continue };
-        if inside(app, root) {
+        if m(app) {
             let name = rule_field(&rule, "Name").filter(|n| !n.starts_with('@')).unwrap_or(&id).to_string();
             out.push(Trace { kind: Kind::FirewallRule, name, path: expand_env(app), id, admin: true, bytes: 0 });
         }
@@ -194,7 +201,7 @@ fn firewall(root: &str, out: &mut Vec<Trace>) {
 }
 
 /// Programs' own services only: not drivers, not per-user service templates, not Windows'.
-fn services(root: &str, out: &mut Vec<Trace>) {
+fn services(m: &dyn Fn(&str) -> bool, out: &mut Vec<Trace>) {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
     let Ok(all) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ) else { return };
     for name in all.enum_keys().flatten() {
@@ -205,49 +212,50 @@ fn services(root: &str, out: &mut Vec<Trace>) {
         }
         let image = program_path(&k.get_value::<String, _>("ImagePath").unwrap_or_default());
         let dll = k.open_subkey_with_flags("Parameters", KEY_READ).and_then(|p| p.get_value::<String, _>("ServiceDll")).map(|d| expand_env(&d)).unwrap_or_default();
-        if let Some(path) = [image, dll].into_iter().find(|p| !p.is_empty() && inside(p, root)) {
+        if let Some(path) = [image, dll].into_iter().find(|p| !p.is_empty() && m(p)) {
             let shown = k.get_value::<String, _>("DisplayName").ok().filter(|d| !d.starts_with('@')).unwrap_or_else(|| name.clone());
             out.push(Trace { kind: Kind::Service, name: shown, path, id: name, admin: true, bytes: 0 });
         }
     }
 }
 
-fn startup(root: &str, out: &mut Vec<Trace>) {
+fn startup(m: &dyn Fn(&str) -> bool, out: &mut Vec<Trace>) {
     use crate::startup::Place;
     for e in crate::startup::list() {
         // Startup-folder shortcuts are found with the other shortcuts.
         let Place::Run(hive) = e.place else { continue };
         let path = program_path(&e.command);
-        if inside(&path, root) {
+        if m(&path) {
             out.push(Trace { kind: Kind::Startup, admin: e.admin(), id: format!(r"{hive}\{}", e.name), name: e.name, path, bytes: 0 });
         }
     }
 }
 
-fn from_shell(s: &Shell, root: &str, out: &mut Vec<Trace>) {
+fn from_shell(s: &Shell, m: &dyn Fn(&str) -> bool, out: &mut Vec<Trace>) {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     for t in &s.tasks {
-        if let Some(exe) = t.exec.iter().find(|e| inside(&program_path(e), root)) {
+        if let Some(exe) = t.exec.iter().find(|e| m(&program_path(e))) {
             let id = format!("{}{}", t.path, t.name);
             out.push(Trace { kind: Kind::Task, name: id.clone(), path: program_path(exe), id, admin: true, bytes: 0 });
         }
     }
     for l in &s.links {
-        if !l.target.is_empty() && inside(&l.target, root) {
+        if !l.target.is_empty() && m(&l.target) {
             out.push(Trace { kind: Kind::Shortcut, name: l.path.clone(), path: l.target.clone(), id: l.path.clone(), admin: !inside(&l.path, &home), bytes: 0 });
         }
     }
 }
 
-/// Folders in AppData and ProgramData named like the program, or `Publisher\Program`, that no installed
-/// program claims. Run after the uninstall, so the program itself no longer counts as installed.
-fn named_folders(p: &Program, root: Option<&str>, out: &mut Vec<Trace>) {
-    let key = name_key(&p.name);
-    if key.len() <= 4 {
+/// Folders in AppData and ProgramData named like the program (any of `names`), or `Publisher\Program`,
+/// that no installed program claims. Run after the uninstall, so the program no longer counts as installed.
+pub fn named_folders(names: &[&str], publisher: &str, root: Option<&str>, used: &leftovers::InUse, out: &mut Vec<Trace>) {
+    let mut keys: Vec<String> = names.iter().map(|n| name_key(n)).filter(|k| k.len() > 4).collect();
+    keys.sort();
+    keys.dedup();
+    if keys.is_empty() {
         return;
     }
-    let publisher = norm(&p.publisher);
-    let used = leftovers::in_use();
+    let publisher = norm(publisher);
     let roots: Vec<std::path::PathBuf> = ["APPDATA", "LOCALAPPDATA", "ProgramData"].iter().filter_map(|k| std::env::var_os(k).map(Into::into)).collect();
     let mut found: Vec<std::path::PathBuf> = vec![];
     for base in roots {
@@ -256,18 +264,27 @@ fn named_folders(p: &Program, root: Option<&str>, out: &mut Vec<Trace>) {
                 continue;
             }
             let n = norm(&e.file_name().to_string_lossy());
-            if n == key {
+            if keys.contains(&n) {
                 found.push(e.path());
             } else if publisher.len() > 4 && n == publisher {
                 found.extend(
-                    std::fs::read_dir(e.path()).into_iter().flatten().flatten().filter(|s| s.file_type().is_ok_and(|t| t.is_dir()) && norm(&s.file_name().to_string_lossy()) == key).map(|s| s.path()),
+                    std::fs::read_dir(e.path())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|s| s.file_type().is_ok_and(|t| t.is_dir()) && keys.contains(&norm(&s.file_name().to_string_lossy())))
+                        .map(|s| s.path()),
                 );
             }
         }
     }
     for dir in found {
         let shown = dir.display().to_string();
-        if root.is_some_and(|r| inside(&shown, r)) || leftovers::is_used(&dir, &dir.file_name().unwrap_or_default().to_string_lossy(), &used) {
+        // argus's own data folder, where its backups are, is never one to remove.
+        if inside(&shown, &crate::config::data_dir().display().to_string())
+            || root.is_some_and(|r| inside(&shown, r))
+            || leftovers::is_used(&dir, &dir.file_name().unwrap_or_default().to_string_lossy(), used)
+        {
             continue;
         }
         use std::os::windows::fs::MetadataExt;
@@ -276,6 +293,18 @@ fn named_folders(p: &Program, root: Option<&str>, out: &mut Vec<Trace>) {
         }
         out.push(Trace { kind: Kind::Folder, admin: leftovers::needs_admin(&dir), bytes: leftovers::size_of(&dir), name: shown.clone(), path: shown.clone(), id: shown });
     }
+}
+
+/// Every firewall rule, service, Run entry, task and shortcut with the program it points to, to match
+/// many programs against without reading them all again.
+pub fn everything() -> Vec<Trace> {
+    let mut out = vec![];
+    let any = |_: &str| true;
+    firewall(&any, &mut out);
+    services(&any, &mut out);
+    startup(&any, &mut out);
+    from_shell(&shell(), &any, &mut out);
+    out
 }
 
 /// Everything `p` left behind, given the install folders of the programs still installed.
@@ -288,12 +317,13 @@ pub fn find(p: &Program, others: &[String]) -> Vec<Trace> {
             let shown = dir.display().to_string();
             out.push(Trace { kind: Kind::Folder, admin: leftovers::needs_admin(dir), bytes: leftovers::size_of(dir), name: shown.clone(), path: shown.clone(), id: shown });
         }
-        firewall(r, &mut out);
-        services(r, &mut out);
-        startup(r, &mut out);
-        from_shell(&shell(), r, &mut out);
+        let m = |p: &str| inside(p, r);
+        firewall(&m, &mut out);
+        services(&m, &mut out);
+        startup(&m, &mut out);
+        from_shell(&shell(), &m, &mut out);
     }
-    named_folders(p, root.as_deref(), &mut out);
+    named_folders(&[&p.name], &p.publisher, root.as_deref(), &leftovers::in_use(), &mut out);
     out
 }
 
@@ -332,6 +362,10 @@ fn remove_one(t: &Trace) -> String {
     match t.kind {
         Kind::Folder => format!(
             "$p = {p}\n[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')\n$done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $p }})",
+            p = q(&t.path)
+        ),
+        Kind::File => format!(
+            "$p = {p}\n[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')\n$done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $p }})",
             p = q(&t.path)
         ),
         Kind::Shortcut => {
@@ -544,7 +578,7 @@ mod tests {
             ],
         };
         let mut out = vec![];
-        from_shell(&s, r"c:\program files\acme", &mut out);
+        from_shell(&s, &|p| inside(p, r"c:\program files\acme"), &mut out);
         let got: Vec<(Kind, &str, bool)> = out.iter().map(|t| (t.kind, t.id.as_str(), t.admin)).collect();
         assert_eq!(got.len(), 3, "{got:?}");
         assert_eq!(got[0], (Kind::Task, r"\AcmeUpdate", true));
@@ -571,6 +605,7 @@ mod tests {
             trace(Kind::Task, r"\Acme\Update 'x'"),
             trace(Kind::FirewallRule, "{9505EE0C-1111-2222-3333-444455556666}"),
             trace(Kind::Service, "AcmeSvc"),
+            trace(Kind::File, r"C:\Users\Me\Downloads\Acme O'Brien.exe"),
         ];
         parses(&remove_script(&all, &dir));
         parses(&restore_script(&dir));
@@ -607,7 +642,9 @@ mod tests {
         std::fs::create_dir_all(menu.join("Acme")).unwrap();
         let link = menu.join("Acme").join("Acme.lnk");
         std::fs::write(&link, "not really a shortcut").unwrap();
-        let items = [trace(Kind::Folder, &folder.display().to_string()), trace(Kind::Shortcut, &link.display().to_string())];
+        let exe = root.join("portable app.exe");
+        std::fs::write(&exe, "MZ").unwrap();
+        let items = [trace(Kind::Folder, &folder.display().to_string()), trace(Kind::Shortcut, &link.display().to_string()), trace(Kind::File, &exe.display().to_string())];
         // The test folder stands in for the Start menu, so its emptied Acme folder goes too.
         let menus = start_menus().iter().map(|m| q(m)).collect::<Vec<_>>().join(", ");
         let swap = vec![(format!("@({menus})"), format!("@({})", q(&clean(&menu.display().to_string()))))];
@@ -615,13 +652,14 @@ mod tests {
             &items,
             &swap,
             || {
-                assert!(!folder.exists() && !link.exists());
+                assert!(!folder.exists() && !link.exists() && !exe.exists());
                 assert!(!menu.join("Acme").exists(), "the emptied Start menu folder went too");
                 assert!(menu.exists(), "the Start menu itself stays");
             },
             || assert_eq!(std::fs::read_to_string(folder.join("sub").join("a.txt")).unwrap(), "x"),
         );
         assert!(link.exists());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -731,10 +769,11 @@ Disabled|kept|C:\Acme\acme.exe --update"
             let others: Vec<String> = all.iter().filter(|o| o.key != p.key).map(|o| o.location.clone()).filter(|l| !l.is_empty()).collect();
             let Some(root) = own_folder(&p.location, &system_roots(), &others) else { continue };
             let mut out = vec![];
-            firewall(&root, &mut out);
-            services(&root, &mut out);
-            startup(&root, &mut out);
-            from_shell(&s, &root, &mut out);
+            let m = |p: &str| inside(p, &root);
+            firewall(&m, &mut out);
+            services(&m, &mut out);
+            startup(&m, &mut out);
+            from_shell(&s, &m, &mut out);
             if !out.is_empty() {
                 println!("{} ({root})", p.name);
                 for t in out {

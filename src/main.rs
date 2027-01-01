@@ -20,6 +20,7 @@ mod leftovers;
 mod maint;
 mod notify;
 mod optimize;
+mod portable;
 mod programs;
 mod setup;
 mod startup;

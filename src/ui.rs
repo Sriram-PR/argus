@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, programs, setup, startup, temp, traces, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, portable, programs, setup, startup, temp, traces, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -347,6 +347,11 @@ pub struct App {
     /// What the last uninstalled program left behind: the program, and the traces once found.
     left_behind: Option<(programs::Program, Option<Vec<traces::Trace>>)>,
     traces_job: Job<Vec<traces::Trace>>,
+    /// Which section the left-behind list belongs to ("programs" or "portable"), and whether that program is running.
+    left_behind_from: &'static str,
+    left_behind_running: bool,
+    portable: Option<Vec<portable::Portable>>,
+    portable_job: Job<Vec<portable::Portable>>,
     /// Which of the traces are ticked, by kind and id.
     trace_pick: std::collections::HashSet<String>,
     /// The last removal of traces: its backup folder, and whether putting it back needs admin.
@@ -444,6 +449,10 @@ impl App {
             uninstalling: None,
             left_behind: None,
             traces_job: None,
+            left_behind_from: "programs",
+            left_behind_running: false,
+            portable: None,
+            portable_job: None,
             trace_pick: Default::default(),
             traces_removed: None,
             traces_removing: None,
@@ -525,8 +534,17 @@ impl App {
             self.traces_removed = None;
         }
         self.left_behind = Some((p, None));
+        self.left_behind_from = "programs";
+        self.left_behind_running = false;
         self.open_sections.insert("programs".into());
         self.traces_job = Some(spawn_job(ctx, move || Ok(traces::find(&prog, &others))));
+    }
+
+    fn scan_portable(&mut self, ctx: &egui::Context) {
+        if self.portable_job.is_none() {
+            let ignored = self.st.ignored_portable.clone();
+            self.portable_job = Some(spawn_job(ctx, move || Ok(portable::find(&ignored))));
+        }
     }
 
     fn scan_store_apps(&mut self, ctx: &egui::Context) {
@@ -816,7 +834,9 @@ impl App {
                         if let Some((dir, admin)) = self.traces_removing.take().filter(|(d, _)| id == "remove-traces" && d.join("removed.json").exists()) {
                             self.traces_removed = Some((dir, admin));
                         }
-                        if let Some((p, _)) = self.left_behind.clone() {
+                        if self.left_behind_from == "portable" {
+                            self.scan_portable(ctx);
+                        } else if let Some((p, _)) = self.left_behind.clone() {
                             let kept = self.traces_removed.clone();
                             self.find_traces(ctx, p);
                             self.traces_removed = kept;
@@ -997,6 +1017,21 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.programs = r.ok();
                 self.programs_job = None;
+            }
+        }
+        if let Some(rx) = &self.portable_job {
+            if let Ok(r) = rx.try_recv() {
+                let list = r.unwrap_or_default();
+                // A portable program under review gets what's left of it now.
+                if let (Some((p, found)), "portable") = (&mut self.left_behind, self.left_behind_from) {
+                    let now = list.iter().find(|g| portable::key(g) == p.key);
+                    self.left_behind_running = now.is_some_and(|g| g.running);
+                    let t = now.map(|g| g.traces.clone()).unwrap_or_default();
+                    self.trace_pick = t.iter().map(trace_key).collect();
+                    *found = Some(t);
+                }
+                self.portable = Some(list);
+                self.portable_job = None;
             }
         }
         if let Some(rx) = &self.traces_job {
@@ -2946,7 +2981,224 @@ impl App {
         }
         self.preinstalled_section(ui);
         self.programs_section(ui);
+        self.portable_section(ui);
         self.app_updates_section(ui);
+    }
+
+    /// What a program left behind, ticked for removal, with Remove, Put back and Close; returns the action to confirm.
+    fn traces_block(&mut self, ui: &mut egui::Ui) -> Option<Pending> {
+        let mut want: Option<Pending> = None;
+        let mut close_left = false;
+        let (mut remove_now, mut put_back) = (false, false);
+        if let Some((p, found)) = &self.left_behind {
+            let note = match found {
+                None => format!("Looking for what {} left behind…", p.name),
+                Some(t) if t.is_empty() => format!("{} left nothing behind that argus can tell is its own.", p.name),
+                Some(t) => format!("{} left {} thing{} behind:", p.name, t.len(), if t.len() == 1 { "" } else { "s" }),
+            };
+            let working = self.is_running("remove-traces") || self.is_running("restore-traces");
+            let picked = found.iter().flatten().filter(|t| self.trace_pick.contains(&trace_key(t))).count();
+            let running = self.left_behind_running;
+            toolbar(ui, &note, |ui| {
+                if working {
+                    busy_note(ui, "working…");
+                    return;
+                }
+                if found.is_some() && bordered_button(ui, "Close").clicked() {
+                    close_left = true;
+                }
+                if self.traces_removed.is_some() {
+                    ui.add_space(14.0);
+                    if bordered_button(ui, "Put back").on_hover_text("Restore everything the last removal took, from its backup").clicked() {
+                        put_back = true;
+                    }
+                }
+                if running {
+                    ui.add_space(14.0);
+                    busy_note(ui, "it's running; close it to remove it");
+                } else if picked > 0 {
+                    ui.add_space(14.0);
+                    if bordered_button(ui, &format!("Remove {picked}")).clicked() {
+                        remove_now = true;
+                    }
+                }
+            });
+            for t in found.iter().flatten() {
+                list_row(ui, |ui| {
+                    let key = trace_key(t);
+                    let mut on = self.trace_pick.contains(&key);
+                    if ui.checkbox(&mut on, "").changed() {
+                        if on {
+                            self.trace_pick.insert(key);
+                        } else {
+                            self.trace_pick.remove(&key);
+                        }
+                    }
+                    fixed(ui, 130.0, |ui| {
+                        ui.label(RichText::new(t.kind.label()).color(dim()).size(12.5));
+                    });
+                    let size = if t.bytes > 0 { format!("  ·  {}", leftovers::human_size(t.bytes)) } else { String::new() };
+                    ui.add(egui::Label::new(RichText::new(format!("{}{size}", t.name)).color(fg())).truncate()).on_hover_text(trace_hover(t));
+                });
+            }
+            ui.add_space(10.0);
+        }
+        if close_left {
+            self.left_behind = None;
+            self.traces_removed = None;
+        }
+        if remove_now {
+            if let Some((p, Some(found))) = &self.left_behind {
+                let items: Vec<traces::Trace> = found.iter().filter(|t| self.trace_pick.contains(&trace_key(t))).cloned().collect();
+                let dir = traces::removal_dir(&p.name);
+                let admin = items.iter().any(|t| t.admin);
+                want = Some(Pending {
+                    id: "remove-traces".into(),
+                    name: format!("Remove what {} left behind", p.name),
+                    kind: "MAINT",
+                    plan: fix::Plan {
+                        summary: format!(
+                            "Removes {}. Folders and shortcuts go to the Recycle Bin; everything else is backed up in {} first, and Put back restores it all.",
+                            traces_summary(&items),
+                            dir.display()
+                        ),
+                        action: fix::Action::Script { script: traces::remove_script(&items, &dir), admin },
+                    },
+                    wait_minutes: 10,
+                    after: After::RefreshMaint,
+                });
+                self.traces_removing = Some((dir, admin));
+            }
+        }
+        if put_back {
+            if let (Some((p, _)), Some((dir, admin))) = (&self.left_behind, &self.traces_removed) {
+                want = Some(Pending {
+                    id: "restore-traces".into(),
+                    name: format!("Put back what was removed for {}", p.name),
+                    kind: "MAINT",
+                    plan: fix::Plan {
+                        summary: format!("Restores what the last removal took, from {}.", dir.display()),
+                        action: fix::Action::Script { script: traces::restore_script(dir), admin: *admin },
+                    },
+                    wait_minutes: 10,
+                    after: After::RefreshMaint,
+                });
+            }
+        }
+        want
+    }
+
+    fn portable_section(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let scanning = self.portable_job.is_some();
+        let summary = match (&self.portable, scanning) {
+            (_, true) => "looking…".to_string(),
+            (None, _) => "Not checked yet: it reads the firewall, startup, tasks and services, so it runs when you ask".to_string(),
+            (Some(l), _) if l.is_empty() => "none left anything behind".to_string(),
+            (Some(l), _) => format!("{} left something behind", l.len()),
+        };
+        let (open, act) =
+            section_row(ui, &mut self.open_sections, "portable", "Portable programs", &summary, dim(), (!scanning).then_some(if self.portable.is_some() { "Check again" } else { "Check" }));
+        if act {
+            self.scan_portable(&ctx);
+            self.open_sections.insert("portable".into());
+        }
+        let mut want: Option<Pending> = None;
+        let mut review: Option<portable::Portable> = None;
+        let mut ignore: Option<String> = None;
+        let mut unignore = false;
+        if open {
+            section_body(ui, |ui| {
+                ui.label(RichText::new("Programs you ran without installing them, from Downloads or a folder of their own, that left something behind: firewall rules, startup entries, tasks, services or AppData folders. Review shows what, to remove it with a backup.").color(dim()).size(12.5));
+                ui.add_space(6.0);
+                if self.left_behind_from == "portable" {
+                    if let Some(p) = self.traces_block(ui) {
+                        want = Some(p);
+                    }
+                }
+                let Some(list) = &self.portable else { return };
+                if !self.st.ignored_portable.is_empty() {
+                    let n = self.st.ignored_portable.len();
+                    toolbar(ui, &format!("{n} ignored"), |ui| {
+                        if bordered_button(ui, "Show them again").clicked() {
+                            unignore = true;
+                        }
+                    });
+                }
+                let w = ui.available_width();
+                let (where_w, act_w) = ((w * 0.45).max(200.0), 200.0);
+                let name_w = (w - where_w - act_w - 2.0 * ui.spacing().item_spacing.x).max(140.0);
+                for g in list {
+                    let gone = !g.exists();
+                    ui.horizontal(|ui| {
+                        fixed(ui, name_w, |ui| {
+                            let tag = if g.running {
+                                "  ·  running"
+                            } else if gone {
+                                "  ·  gone"
+                            } else {
+                                ""
+                            };
+                            ui.add(egui::Label::new(RichText::new(format!("{}{tag}", g.name)).color(fg())).truncate()).on_hover_text(if g.company.is_empty() {
+                                g.name.clone()
+                            } else {
+                                format!("{} ({})", g.name, g.company)
+                            });
+                        });
+                        fixed(ui, where_w, |ui| {
+                            let place = if g.folder.is_empty() { g.exes[0].clone() } else { g.folder.clone() };
+                            ui.add(egui::Label::new(RichText::new(place).color(dim()).size(12.5)).truncate()).on_hover_text(g.exes.join("\n"));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Review").clicked() {
+                                review = Some(g.clone());
+                            }
+                            ui.add_space(12.0);
+                            if text_button(ui, "Ignore").on_hover_text("Leave it out of this list; Show them again brings it back").clicked() {
+                                ignore = Some(portable::key(g));
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if let Some(g) = review {
+            let stand_in = programs::Program {
+                key: portable::key(&g),
+                scope: programs::Scope::User,
+                name: g.name.clone(),
+                publisher: g.company.clone(),
+                version: String::new(),
+                location: g.folder.clone(),
+                size_kb: 0,
+                uninstall: None,
+            };
+            self.trace_pick = g.traces.iter().map(trace_key).collect();
+            if self.left_behind.as_ref().is_none_or(|(l, _)| l.key != stand_in.key) {
+                self.traces_removed = None;
+            }
+            self.left_behind = Some((stand_in, Some(g.traces.clone())));
+            self.left_behind_from = "portable";
+            self.left_behind_running = g.running;
+        }
+        if let Some(k) = ignore {
+            let _ = state::update(|s| s.ignored_portable.push(k.clone()));
+            self.reload_state();
+            if let Some(l) = &mut self.portable {
+                l.retain(|g| portable::key(g) != k);
+            }
+            if self.left_behind_from == "portable" && self.left_behind.as_ref().is_some_and(|(p, _)| p.key == k) {
+                self.left_behind = None;
+            }
+        }
+        if unignore {
+            let _ = state::update(|s| s.ignored_portable.clear());
+            self.reload_state();
+            self.scan_portable(&ctx);
+        }
+        if want.is_some() {
+            self.pending = want;
+        }
     }
 
     fn programs_section(&mut self, ui: &mut egui::Ui) {
@@ -2976,97 +3228,9 @@ impl App {
                     .size(12.5),
                 );
                 ui.add_space(6.0);
-                let mut close_left = false;
-                let (mut remove_now, mut put_back) = (false, false);
-                if let Some((p, found)) = &self.left_behind {
-                    let note = match found {
-                        None => format!("Looking for what {} left behind…", p.name),
-                        Some(t) if t.is_empty() => format!("{} left nothing behind that argus can tell is its own.", p.name),
-                        Some(t) => format!("{} left {} thing{} behind:", p.name, t.len(), if t.len() == 1 { "" } else { "s" }),
-                    };
-                    let working = self.is_running("remove-traces") || self.is_running("restore-traces");
-                    let picked = found.iter().flatten().filter(|t| self.trace_pick.contains(&trace_key(t))).count();
-                    toolbar(ui, &note, |ui| {
-                        if working {
-                            busy_note(ui, "working…");
-                            return;
-                        }
-                        if found.is_some() && bordered_button(ui, "Close").clicked() {
-                            close_left = true;
-                        }
-                        if self.traces_removed.is_some() {
-                            ui.add_space(14.0);
-                            if bordered_button(ui, "Put back").on_hover_text("Restore everything the last removal took, from its backup").clicked() {
-                                put_back = true;
-                            }
-                        }
-                        if picked > 0 {
-                            ui.add_space(14.0);
-                            if bordered_button(ui, &format!("Remove {picked}")).clicked() {
-                                remove_now = true;
-                            }
-                        }
-                    });
-                    for t in found.iter().flatten() {
-                        list_row(ui, |ui| {
-                            let key = trace_key(t);
-                            let mut on = self.trace_pick.contains(&key);
-                            if ui.checkbox(&mut on, "").changed() {
-                                if on {
-                                    self.trace_pick.insert(key);
-                                } else {
-                                    self.trace_pick.remove(&key);
-                                }
-                            }
-                            fixed(ui, 130.0, |ui| {
-                                ui.label(RichText::new(t.kind.label()).color(dim()).size(12.5));
-                            });
-                            let size = if t.bytes > 0 { format!("  ·  {}", leftovers::human_size(t.bytes)) } else { String::new() };
-                            ui.add(egui::Label::new(RichText::new(format!("{}{size}", t.name)).color(fg())).truncate()).on_hover_text(trace_hover(t));
-                        });
-                    }
-                    ui.add_space(10.0);
-                }
-                if close_left {
-                    self.left_behind = None;
-                    self.traces_removed = None;
-                }
-                if remove_now {
-                    if let Some((p, Some(found))) = &self.left_behind {
-                        let items: Vec<traces::Trace> = found.iter().filter(|t| self.trace_pick.contains(&trace_key(t))).cloned().collect();
-                        let dir = traces::removal_dir(&p.name);
-                        let admin = items.iter().any(|t| t.admin);
-                        want = Some(Pending {
-                            id: "remove-traces".into(),
-                            name: format!("Remove what {} left behind", p.name),
-                            kind: "MAINT",
-                            plan: fix::Plan {
-                                summary: format!(
-                                    "Removes {}. Folders and shortcuts go to the Recycle Bin; everything else is backed up in {} first, and Put back restores it all.",
-                                    traces_summary(&items),
-                                    dir.display()
-                                ),
-                                action: fix::Action::Script { script: traces::remove_script(&items, &dir), admin },
-                            },
-                            wait_minutes: 10,
-                            after: After::RefreshMaint,
-                        });
-                        self.traces_removing = Some((dir, admin));
-                    }
-                }
-                if put_back {
-                    if let (Some((p, _)), Some((dir, admin))) = (&self.left_behind, &self.traces_removed) {
-                        want = Some(Pending {
-                            id: "restore-traces".into(),
-                            name: format!("Put back what was removed for {}", p.name),
-                            kind: "MAINT",
-                            plan: fix::Plan {
-                                summary: format!("Restores what the last removal took, from {}.", dir.display()),
-                                action: fix::Action::Script { script: traces::restore_script(dir), admin: *admin },
-                            },
-                            wait_minutes: 10,
-                            after: After::RefreshMaint,
-                        });
+                if self.left_behind_from == "programs" {
+                    if let Some(p) = self.traces_block(ui) {
+                        want = Some(p);
                     }
                 }
                 let Some(list) = &self.programs else {
@@ -5208,7 +5372,7 @@ fn trace_key(t: &traces::Trace) -> String {
 /// "2 folders, 1 firewall rule and 3 shortcuts".
 fn traces_summary(items: &[traces::Trace]) -> String {
     use traces::Kind;
-    let parts: Vec<String> = [Kind::Folder, Kind::FirewallRule, Kind::Task, Kind::Service, Kind::Startup, Kind::Shortcut]
+    let parts: Vec<String> = [Kind::File, Kind::Folder, Kind::FirewallRule, Kind::Task, Kind::Service, Kind::Startup, Kind::Shortcut]
         .into_iter()
         .filter_map(|k| {
             let n = items.iter().filter(|t| t.kind == k).count();

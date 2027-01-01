@@ -79,7 +79,7 @@ pub fn roots() -> Vec<PathBuf> {
 }
 
 pub struct InUse {
-    paths: Vec<String>,
+    pub paths: Vec<String>,
     names: Vec<String>,
 }
 
