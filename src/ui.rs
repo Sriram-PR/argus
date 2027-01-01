@@ -873,7 +873,7 @@ impl App {
                 }
             });
         }
-        if problems.len() > 3 && text_button(ui, &format!("and {} more", problems.len() - 3)).clicked() {
+        if problems.len() > 3 && bordered_button(ui, &format!("and {} more", problems.len() - 3)).clicked() {
             go = Some(Tab::Checks);
         }
 
@@ -1240,7 +1240,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.info_job.is_some() {
                             ui.label(RichText::new("reading…").color(dim()));
-                        } else if text_button(ui, "Refresh").clicked() {
+                        } else if bordered_button(ui, "Refresh").clicked() {
                             self.refresh_info(&ctx);
                         }
                     });
@@ -1355,9 +1355,12 @@ impl App {
         let (open, _) = section_row(ui, &mut self.open_sections, "drivers", "Drivers", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
-                if driver_count > 0 && text_button(ui, &if self.show_all_drivers { "show main hardware only".to_string() } else { format!("show all {driver_count}") }).clicked() {
-                    self.show_all_drivers = !self.show_all_drivers;
-                }
+                let shown = if self.show_all_drivers { "All of them, with software components, system devices and USB".to_string() } else { "The main hardware; the rest are software components, system devices and USB".to_string() };
+                toolbar(ui, &shown, |ui| {
+                    if driver_count > 0 && bordered_button(ui, &if self.show_all_drivers { "Main hardware only".to_string() } else { format!("Show all {driver_count}") }).clicked() {
+                        self.show_all_drivers = !self.show_all_drivers;
+                    }
+                });
                 ui.add_space(4.0);
                 match &self.drivers {
                     Some(list) if list.is_empty() => {
@@ -1495,7 +1498,7 @@ impl App {
                             });
                             faint_buttons(false);
                         }
-                        if list.len() > 5 && text_button(ui, &if self.show_all_leftovers { "show the largest 5".to_string() } else { format!("show all {}", list.len()) }).clicked() {
+                        if list.len() > 5 && bordered_button(ui, &if self.show_all_leftovers { "Show the largest 5".to_string() } else { format!("Show all {}", list.len()) }).clicked() {
                             self.show_all_leftovers = !self.show_all_leftovers;
                         }
                     }
@@ -1528,7 +1531,7 @@ impl App {
                     ui.horizontal(|ui| {
                         group_heading(ui, &format!("Ignored ({})", self.st.ignored_leftovers.len()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, if self.show_ignored { "Hide" } else { "Show" }).clicked() {
+                            if bordered_button(ui, if self.show_ignored { "Hide" } else { "Show" }).clicked() {
                                 self.show_ignored = !self.show_ignored;
                             }
                         });
@@ -1597,7 +1600,7 @@ impl App {
                             ui.label(RichText::new("Windows' own temporary files").color(fg()));
                             ui.label(RichText::new("needs admin").color(dim()).size(12.5));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !busy && text_button(ui, "Clean").clicked() {
+                                if !busy && bordered_button(ui, "Clean").clicked() {
                                     let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
                                     p.plan.summary = "Deletes what's in Windows' temp folder and Windows Update's downloads that hasn't changed for a day. Windows downloads an update again if it still needs it. Windows Update is stopped for a moment while its folder is cleaned.".into();
                                     want = Some(p);
@@ -1630,7 +1633,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.activity_job.is_some() {
                     ui.label(RichText::new("reading…").color(dim()));
-                } else if text_button(ui, "Refresh").clicked() {
+                } else if bordered_button(ui, "Refresh").clicked() {
                     self.activity_job = Some(spawn_job(&ctx, || activity::read(7)));
                 }
             });
@@ -1662,7 +1665,7 @@ impl App {
         if failed_any {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.").color(dim()));
-                if text_button(ui, "Open sign-in options").clicked() {
+                if bordered_button(ui, "Open sign-in options").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg("ms-settings:signinoptions").spawn();
                 }
             });
@@ -1730,7 +1733,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new("New apps, drivers, services, scheduled tasks and hardware errors, and removed apps Windows brought back.").color(dim())).truncate());
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Dismiss all").clicked() {
+                if bordered_button(ui, "Dismiss all").clicked() {
                     let _ = state::update(|s| {
                         s.findings.iter_mut().for_each(|f| f.dismissed = true);
                         s.update_reports.iter_mut().filter(|r| r.done).for_each(|r| r.dismissed = true);
@@ -1870,7 +1873,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // Lines up with the (?) above, which leaves room for the other pages' scroll bar.
                 ui.add_space(14.0);
-                if text_button(ui, "Open file").clicked() {
+                if bordered_button(ui, "Open file").clicked() {
                     let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
                 }
             });
@@ -1969,22 +1972,22 @@ impl App {
                 let data = config::data_dir().display().to_string();
                 let mut reload = false;
                 setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
-                    if text_button(ui, "Open folder").clicked() {
+                    if bordered_button(ui, "Open folder").clicked() {
                         let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
                     }
                     ui.add_space(14.0);
-                    if text_button(ui, "Reload").clicked() {
+                    if bordered_button(ui, "Reload").clicked() {
                         reload = true;
                     }
                     ui.add_space(14.0);
-                    if text_button(ui, "Edit").clicked() {
+                    if bordered_button(ui, "Edit").clicked() {
                         let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
                     }
                 });
                 let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
                 if backup_count > 0 {
                     setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
-                        if text_button(ui, "Restore").clicked() {
+                        if bordered_button(ui, "Restore").clicked() {
                             self.backup_picker = true;
                         }
                     });
@@ -1994,17 +1997,17 @@ impl App {
                         ui.label(RichText::new("waiting for the file dialog…").color(dim()));
                         return;
                     }
-                    if text_button(ui, "Import").clicked() {
+                    if bordered_button(ui, "Import").clicked() {
                         self.import_job = Some(spawn_job(ui.ctx(), setup::pick_file));
                     }
                     ui.add_space(14.0);
-                    if text_button(ui, "Export").clicked() {
+                    if bordered_button(ui, "Export").clicked() {
                         self.export_job = Some(spawn_job(ui.ctx(), setup::export_to_file));
                     }
                 });
                 setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
                     for p in config::PRESETS.iter().rev() {
-                        if text_button(ui, p.name).on_hover_text(p.description).clicked() {
+                        if bordered_button(ui, p.name).on_hover_text(p.description).clicked() {
                             self.preset_confirm = Some(p.id);
                         }
                         ui.add_space(14.0);
@@ -2227,7 +2230,7 @@ impl App {
                             }
                         }
                         ui.add_space(10.0);
-                        if text_button(ui, "Release notes").clicked() {
+                        if bordered_button(ui, "Release notes").clicked() {
                             let _ = std::process::Command::new("explorer.exe").arg(&r.page).spawn();
                         }
                     }
@@ -2247,7 +2250,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(fg()));
         ui.horizontal(|ui| {
-            if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {
+            if bordered_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {
                 self.show_font_license = !self.show_font_license;
             }
         });
@@ -2322,7 +2325,7 @@ impl App {
             });
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if text_button(ui, "Browse for another app").clicked() {
+                if bordered_button(ui, "Browse for another app").clicked() {
                     browse = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2470,9 +2473,13 @@ impl App {
                     }
                     Some(Ok(list)) => {
                         let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
-                        if !busy && ids.len() > 1 && text_button(ui, &format!("Update all {}", ids.len())).clicked() {
-                            want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
-                        }
+                        let skipped = list.len() - ids.len();
+                        let note = if skipped == 0 { format!("{} can update", ids.len()) } else { format!("{} can update  ·  {skipped} skipped", ids.len()) };
+                        toolbar(ui, &note, |ui| {
+                            if !busy && ids.len() > 1 && bordered_button(ui, &format!("Update all {}", ids.len())).clicked() {
+                                want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
+                            }
+                        });
                         let w = ui.available_width();
                         let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
                         let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
@@ -2536,7 +2543,7 @@ impl App {
         }
         let watched = self.cfg.as_ref().map(config::watched_removed_apps).unwrap_or_default();
         let unwatched: Vec<String> = self.st.unwatched_apps.iter().filter(|u| !watched.contains(u)).cloned().collect();
-        let matches = |part: &str, names: &[&str]| regex::Regex::new(&format!("(?i){part}")).is_ok_and(|re| names.iter().any(|n| re.is_match(n)));
+        let matches = |part: &str, names: &[&str]| pattern_matches(part, names);
         let summary = match &self.store_apps {
             None => "listing…".to_string(),
             Some(Err(_)) => "can't list Store apps".to_string(),
@@ -2582,7 +2589,7 @@ impl App {
                         let removed_count = removed_count + if installed_pass { 0 } else { watched.iter().chain(unwatched.iter()).filter(|w| !used.contains(*w)).count() };
                         if !installed_pass && removed_count > 0 {
                             ui.add_space(6.0);
-                            if text_button(ui, &if self.show_removed_apps { format!("hide {removed_count} removed") } else { format!("show {removed_count} removed") }).clicked() {
+                            if bordered_button(ui, &if self.show_removed_apps { format!("Hide {removed_count} removed") } else { format!("Show {removed_count} removed") }).clicked() {
                                 self.show_removed_apps = !self.show_removed_apps;
                             }
                         }
@@ -3743,6 +3750,15 @@ fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     r
 }
 
+/// For actions on a whole section or list, which need to stand out from the per-row links.
+fn bordered_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let r = ui.add(flat_button(label, false));
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r
+}
+
 fn flat_button(label: &str, primary: bool) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).color(if primary { bg() } else { fg() }))
         .fill(if primary { fg() } else { bg() })
@@ -4291,4 +4307,32 @@ mod tests {
         assert_eq!(log_parts("2026-12-10 22:00  MAINT      Quick scan: OK"), ("2026-12-10 22:00", "MAINT", "Quick scan: OK"));
         assert_eq!(log_label("MAINT"), "action");
     }
+}
+
+thread_local! {
+    static PATTERNS: std::cell::RefCell<std::collections::HashMap<String, Option<regex::Regex>>> = Default::default();
+}
+
+/// Whether a watched-app pattern matches any of the names. Each pattern is compiled once and kept,
+/// since the Apps page asks this thousands of times a frame.
+fn pattern_matches(part: &str, names: &[&str]) -> bool {
+    PATTERNS.with(|p| {
+        let mut p = p.borrow_mut();
+        let re = p.entry(part.to_string()).or_insert_with(|| regex::Regex::new(&format!("(?i){part}")).ok());
+        re.as_ref().is_some_and(|re| names.iter().any(|n| re.is_match(n)))
+    })
+}
+
+/// A line at the top of a section's details: a note on the left and buttons for the whole list on
+/// the right, lined up with the button on the section's own line.
+fn toolbar(ui: &mut egui::Ui, note: &str, buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.label(RichText::new(note).color(dim()));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The section's line has its open/close arrow here.
+            ui.add_space(37.0);
+            buttons(ui);
+        });
+    });
+    ui.add_space(4.0);
 }
