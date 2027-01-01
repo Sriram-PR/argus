@@ -33,7 +33,8 @@ fn read() -> Vec<Logical> {
     use core::arch::x86_64::__cpuid_count;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(usize::BITS as usize);
-    let hybrid = (__cpuid_count(7, 0).edx >> 15) & 1 == 1;
+    let max_leaf = __cpuid_count(0, 0).eax;
+    let hybrid = max_leaf >= 7 && (__cpuid_count(7, 0).edx >> 15) & 1 == 1;
     let mut out = vec![];
     for cpu in 0..n {
         // SAFETY: changes only this thread's affinity, to a processor that exists.
@@ -42,7 +43,9 @@ fn read() -> Vec<Logical> {
         }
         std::thread::yield_now();
         // Leaf 0xB: x2APIC ID in EDX, and how many low bits of it number the threads within a core.
-        let topo = __cpuid_count(0xB, 0);
+        // Virtual machines often leave it empty; leaf 1 then gives the older 8-bit APIC ID, one thread per core.
+        let topo = if max_leaf >= 0xB { __cpuid_count(0xB, 0) } else { core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
+        let (apic, shift) = if topo.ebx != 0 { (topo.edx, topo.eax & 0x1F) } else { (__cpuid_count(1, 0).ebx >> 24, 0) };
         let kind = if !hybrid {
             CoreType::Plain
         } else {
@@ -52,9 +55,20 @@ fn read() -> Vec<Logical> {
                 _ => CoreType::Plain,
             }
         };
-        out.push(Logical { cpu, apic: topo.edx, core: topo.edx >> (topo.eax & 0x1F), kind });
+        out.push(Logical { cpu, apic, core: apic >> shift, kind });
     }
-    out
+    usable(out)
+}
+
+/// The layout only if every processor gave its own ID; otherwise nothing, so findings show the APIC ID
+/// instead of naming the wrong core.
+fn usable(map: Vec<Logical>) -> Vec<Logical> {
+    let unique = map.iter().all(|a| map.iter().filter(|b| b.apic == a.apic).count() == 1);
+    if unique {
+        map
+    } else {
+        vec![]
+    }
 }
 
 /// "P-core 5 (CPUs 10 and 11)" for an APIC ID; cores are counted from 0 within their type, in
@@ -137,9 +151,18 @@ mod tests {
     }
 
     #[test]
+    fn repeated_ids_give_no_layout() {
+        // What GitHub's virtual machines report: every processor says it's APIC 0.
+        let same = (0..4).map(|cpu| Logical { cpu, apic: 0, core: 0, kind: CoreType::Plain }).collect();
+        assert!(usable(same).is_empty());
+        let fine: Vec<Logical> = (0..2).map(|cpu| Logical { cpu, apic: cpu as u32, core: cpu as u32, kind: CoreType::Plain }).collect();
+        assert_eq!(usable(fine.clone()), fine);
+    }
+
+    #[test]
     fn reads_this_machine() {
+        // Empty on machines that don't report usable IDs, such as some virtual machines.
         let m = map();
-        assert!(!m.is_empty());
         assert!(m.iter().enumerate().all(|(i, l)| l.cpu == i), "in Windows' CPU order");
         // Each ID came from a different processor, so pinning the thread worked.
         assert!(m.iter().all(|a| m.iter().filter(|b| b.apic == a.apic).count() == 1), "{m:?}");
