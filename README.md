@@ -1,6 +1,6 @@
 # argus
 
-A small Windows tray app that notices when Windows quietly undoes your settings or brings back apps you removed. Named after Argus, the hundred-eyed watchman of Greek myth.
+A Windows tray app that tells you when Windows quietly undoes your settings or brings back apps you removed. Tweaks with exact undo, app cleanup, and a log of what your PC did. Read-only unless you confirm. Named after Argus, the hundred-eyed watchman of Greek myth.
 
 ![argus home](docs/images/overview.png)
 
