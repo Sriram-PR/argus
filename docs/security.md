@@ -18,7 +18,7 @@ argus only changes something when you ask it to:
 
 | action | how | admin |
 |---|---|---|
-| **Fix** on a check | runs the PowerShell shown in the confirm dialog | when the setting needs it (for example under `HKLM`) |
+| **Fix** on a check | runs the PowerShell shown in the confirm dialog | when the setting needs it: under `HKLM`, or a policy under `HKCU\Software\Policies` |
 | Quick scan, full scan, update definitions | Defender's own commands | no |
 | Pause 35 days (Windows Update) | writes the six Windows Update pause values under `HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings` | yes |
 | **Delete** in System | moves the folder to the Recycle Bin | for folders outside your user folder |

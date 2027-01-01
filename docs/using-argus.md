@@ -113,7 +113,7 @@ When the PC started, shut down or restarted, went to sleep or hibernated, woke u
 
 Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each group is one line saying how many of its tweaks are applied; click it to open the group. Each tweak shows what it does and whether it's **applied**, **not applied** or **partly** applied (some of its values set). Its buttons (**Apply**, **Undo**, **Watch** or **Unwatch**) are faint until you hover over it.
 
-- **Apply** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
+- **Apply** shows the exact script, then runs it. Settings under `HKLM`, and Windows policies under `HKCU\Software\Policies` (which an account can read but not change), need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
 - Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
 - **Watch** adds a check to `checks.toml`, so argus tells you if Windows turns the setting back. **Unwatch** removes that check and leaves the setting as it is; **Undo** removes it too.
 

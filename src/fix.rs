@@ -25,8 +25,11 @@ fn ps_path(reg: &str) -> String {
     format!("{}:\\{}", hive.to_ascii_uppercase(), rest)
 }
 
-fn is_hklm(path: &str) -> bool {
-    path.to_ascii_uppercase().starts_with("HKLM")
+/// Whether changing a registry path needs admin: all of HKLM, and the Policies branch of HKCU, which
+/// Windows lets an account read but not change.
+pub fn reg_needs_admin(path: &str) -> bool {
+    let p = path.to_ascii_uppercase().replace("HKEY_LOCAL_MACHINE", "HKLM").replace("HKEY_CURRENT_USER", "HKCU");
+    p.starts_with("HKLM") || p.starts_with(r"HKCU\SOFTWARE\POLICIES")
 }
 
 /// Removes Store apps for every account and from the default apps new accounts get. Needs admin.
@@ -73,12 +76,12 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
                         p = q(&ps_path(path)),
                         n = q(value)
                     ),
-                    is_hklm(path),
+                    reg_needs_admin(path),
                 ),
             }
         }
         Kind::RegistryAbsent { path, value } => {
-            Plan { summary: format!("Deletes the registry value {value}."), action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), is_hklm(path)) }
+            Plan { summary: format!("Deletes the registry value {value}."), action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), reg_needs_admin(path)) }
         }
         Kind::StartupRun { value, .. } | Kind::StartupFolder { file: value, .. } if result.detail.starts_with("moved to ") => {
             let e = crate::startup::moved(value)?;
@@ -89,11 +92,11 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
         }
         Kind::StartupRun { hive, value } => {
             let (_, approved) = run_key(hive);
-            Plan { summary: format!("Turns off '{value}' starting with Windows (it stays installed)."), action: script(disable_approved(&approved, value), is_hklm(&approved)) }
+            Plan { summary: format!("Turns off '{value}' starting with Windows (it stays installed)."), action: script(disable_approved(&approved, value), reg_needs_admin(&approved)) }
         }
         Kind::StartupFolder { scope, file } => {
             let (_, approved) = startup_folder(scope);
-            Plan { summary: format!("Turns off '{file}' starting with Windows (the shortcut stays)."), action: script(disable_approved(&approved, file), is_hklm(&approved)) }
+            Plan { summary: format!("Turns off '{file}' starting with Windows (the shortcut stays)."), action: script(disable_approved(&approved, file), reg_needs_admin(&approved)) }
         }
         Kind::TaskDisabled { task } => Plan {
             summary: format!("Disables the scheduled task '{task}' (it isn't deleted)."),
@@ -285,6 +288,14 @@ mod tests {
             Action::Script { script, admin } => (script, admin),
             Action::Open { .. } => panic!("expected a script"),
         }
+    }
+
+    #[test]
+    fn policies_under_hkcu_need_admin() {
+        assert!(reg_needs_admin(r"HKCU\Software\Policies\Microsoft\Windows\Explorer"));
+        assert!(reg_needs_admin(r"HKEY_CURRENT_USER\SOFTWARE\Policies\X"));
+        assert!(reg_needs_admin(r"HKLM\SOFTWARE\X"));
+        assert!(!reg_needs_admin(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"));
     }
 
     #[test]

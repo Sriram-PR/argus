@@ -60,7 +60,7 @@ pub struct Tweak {
 
 impl Tweak {
     pub fn admin(&self) -> bool {
-        self.changes.iter().any(|c| c.path.starts_with("HKLM"))
+        self.changes.iter().any(|c| crate::fix::reg_needs_admin(c.path))
     }
 }
 
