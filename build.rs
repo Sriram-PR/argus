@@ -4,7 +4,7 @@ use std::process::Command;
 // Builds after that tag keep its number for update checks and show which commit they are.
 fn main() {
     let git = |args: &[&str]| Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let (version, build) = match git(&["describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*"]).as_deref().and_then(parse) {
+    let (version, build) = match git(&["describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "v*-*"]).as_deref().and_then(parse) {
         Some((v, 0, _)) => (v, String::new()),
         Some((v, _, hash)) => (v, format!(" (dev {hash})")),
         None => (env!("CARGO_PKG_VERSION").to_string(), " (dev)".to_string()),
@@ -27,6 +27,11 @@ fn parse(describe: &str) -> Option<(String, u32, String)> {
     let hash = parts.next()?.strip_prefix('g')?.to_string();
     let ahead = parts.next()?.parse().ok()?;
     let version = parts.next()?.strip_prefix('v')?.to_string();
+    // Only X.Y.Z counts: a pre-release tag would give a version the update check can't compare.
+    let numbers: Vec<&str> = version.split('.').collect();
+    if numbers.len() != 3 || !numbers.iter().all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
     Some((version, ahead, hash))
 }
 
