@@ -869,7 +869,11 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(TITLE).font(semibold(18.0)).color(fg()));
         });
-        ui.add_space(26.0);
+        // In a short window the items shrink, down to a size that's still easy to click, so all nine
+        // stay above Check now.
+        let tight = ui.available_height() < 26.0 + 9.0 * 36.0 + 60.0;
+        ui.add_space(if tight { 10.0 } else { 26.0 });
+        let item_h = ((ui.available_height() - 60.0) / 9.0).clamp(28.0, 36.0);
         let nf = self.st.counts().2;
         for (t, glyph) in [
             (Tab::Home, icon::HOME),
@@ -883,7 +887,7 @@ impl App {
             (Tab::Settings, icon::SETTINGS),
         ] {
             let badge = (t == Tab::Findings && nf > 0).then(|| nf.to_string());
-            if nav_item(ui, self.tab == t, glyph, t.title(), badge.as_deref()) {
+            if nav_item(ui, self.tab == t, glyph, t.title(), badge.as_deref(), item_h) {
                 // Opening System reads Defender, drivers and hardware errors again, so they're current.
                 if t == Tab::System && self.tab != Tab::System {
                     self.refresh_info(ui.ctx());
@@ -1866,7 +1870,11 @@ impl App {
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
             ui.label(RichText::new("Unlocks and failed sign-ins").font(semibold(14.5)).color(fg()));
             ui.add_space(12.0);
-            ui.label(RichText::new(&summary).color(if failed_any { signal() } else { dim() }));
+            // The summary gets what's left after the button, so a narrow window cuts it short rather than
+            // pushing the button out of view.
+            fixed(ui, (ui.available_width() - 130.0).max(40.0), |ui| {
+                ui.add(egui::Label::new(RichText::new(&summary).color(if failed_any { signal() } else { dim() })).truncate());
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if running {
                     ui.label(RichText::new("reading…").color(dim()));
@@ -2075,25 +2083,40 @@ impl App {
         }
     }
 
-    fn log_page(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
-                let sel = self.log_filter == f;
-                if ui.add(egui::Label::new(RichText::new(label).color(if sel { fg() } else { dim() }).underline_if(sel)).sense(Sense::click())).clicked() {
-                    self.log_filter = f;
-                }
-                ui.add_space(10.0);
+    fn log_filters(&mut self, ui: &mut egui::Ui) {
+        for (f, label) in [(LogFilter::Important, "important"), (LogFilter::All, "all"), (LogFilter::Problems, "problems"), (LogFilter::New, "new"), (LogFilter::Actions, "fixes & maintenance")] {
+            if filter_link(ui, label, self.log_filter == f).clicked() {
+                self.log_filter = f;
             }
             ui.add_space(10.0);
-            filter_box(ui, &mut self.log_search, "Filter log…");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Lines up with the (?) above, which leaves room for the other pages' scroll bar.
-                ui.add_space(14.0);
-                if bordered_button(ui, "Open file").clicked() {
-                    let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
-                }
-            });
+        }
+    }
+
+    fn log_tools(&mut self, ui: &mut egui::Ui) {
+        filter_box(ui, &mut self.log_search, "Filter log…");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Lines up with the (?) above, which leaves room for the other pages' scroll bar.
+            ui.add_space(14.0);
+            if bordered_button(ui, "Open file").clicked() {
+                let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
+            }
         });
+    }
+
+    fn log_page(&mut self, ui: &mut egui::Ui) {
+        // In a narrow window the search box and Open file go on a second line instead of overlapping.
+        let narrow = ui.available_width() < 860.0;
+        ui.horizontal(|ui| {
+            self.log_filters(ui);
+            if !narrow {
+                ui.add_space(10.0);
+                self.log_tools(ui);
+            }
+        });
+        if narrow {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| self.log_tools(ui));
+        }
         separator(ui);
         let search = self.log_search.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -3052,15 +3075,15 @@ impl App {
                     };
                     hover_block(ui, egui::Id::unique(("tweak", t.id)), |row| {
                         let w = row.available_width();
-                        fixed(row, (w - 300.0).max(200.0), |ui| {
+                        fixed(row, (w - 260.0).max(120.0), |ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(t.name).color(fg()));
                                 ui.add(egui::Label::new(RichText::new(&desc).color(dim()).size(12.5)).wrap());
                             });
                         });
-                        row.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             fixed(ui, 80.0, |ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(label).color(color));
                                 });
                             });
@@ -3866,19 +3889,37 @@ impl eframe::App for App {
             match self.tab {
                 Tab::Log => self.log_page(ui),
                 tab => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
-                        Tab::Home => self.overview_page(ui),
-                        Tab::Checks => self.checks_page(ui),
-                        Tab::Findings => self.findings_page(ui),
-                        Tab::Apps => self.apps_page(ui),
-                        Tab::System => {
-                            self.maintenance_page(ui);
-                            self.cleanup_page(ui);
+                    // When the page fits and there's no scroll bar, the bar's strip is left empty anyway, so the
+                    // right edge stays level with the (?) above and doesn't jump when a section opens.
+                    let strip = {
+                        let sc = &ui.style().spacing.scroll;
+                        sc.bar_width + sc.bar_inner_margin + sc.bar_outer_margin
+                    };
+                    let bar_id = egui::Id::unique(("page-scrolls", tab.title()));
+                    let scrolls = ui.ctx().data(|d| d.get_temp::<bool>(bar_id)).unwrap_or(false);
+                    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        if !scrolls {
+                            ui.set_max_width(ui.available_width() - strip);
                         }
-                        Tab::Tweaks => self.optimize_page(ui),
-                        Tab::Activity => self.activity_page(ui),
-                        _ => self.settings_page(ui),
+                        match tab {
+                            Tab::Home => self.overview_page(ui),
+                            Tab::Checks => self.checks_page(ui),
+                            Tab::Findings => self.findings_page(ui),
+                            Tab::Apps => self.apps_page(ui),
+                            Tab::System => {
+                                self.maintenance_page(ui);
+                                self.cleanup_page(ui);
+                            }
+                            Tab::Tweaks => self.optimize_page(ui),
+                            Tab::Activity => self.activity_page(ui),
+                            _ => self.settings_page(ui),
+                        }
                     });
+                    let now_scrolls = out.content_size.y > out.inner_rect.height() + 1.0;
+                    if now_scrolls != scrolls {
+                        ui.ctx().data_mut(|d| d.insert_temp(bar_id, now_scrolls));
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
         });
@@ -4093,6 +4134,18 @@ fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     r
 }
 
+/// A choice among a few filters: underlined when chosen, and brighter and underlined under the pointer.
+fn filter_link(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let id = egui::Id::unique(("filter-link", label));
+    let hovered = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let r = ui.add(egui::Label::new(RichText::new(label).color(if selected || hovered { fg() } else { dim() }).underline_if(selected || hovered)).sense(Sense::click()));
+    ui.ctx().data_mut(|d| d.insert_temp(id, r.hovered()));
+    if r.hovered() != hovered {
+        ui.ctx().request_repaint();
+    }
+    r
+}
+
 /// For actions on a whole section or list, which need to stand out from the per-row links.
 fn bordered_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let r = ui.add(flat_button(label, false));
@@ -4303,8 +4356,8 @@ fn restore_pending(id: &str, name: &str, script: String, summary: &str) -> Pendi
 }
 
 /// A sidebar entry with a softly rounded selection background.
-fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+fn nav_item(ui: &mut egui::Ui, selected: bool, c: char, label: &str, badge: Option<&str>, height: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     let hovered = resp.hovered();
     let p = ui.painter();
     if selected || hovered {
@@ -4394,7 +4447,10 @@ fn timeline(ui: &mut egui::Ui, runs: &[state::Run], now: Time) {
     for d in 0..7 {
         let day = midnight - crate::time::Dur::days(6 - d);
         let x = strip.left() + strip.width() * (day - start).num_minutes() as f32 / (7.0 * 24.0 * 60.0);
-        p.text(egui::pos2(x, strip.bottom() + 8.0), egui::Align2::LEFT_TOP, day.format("%a %d"), FontId::proportional(11.0), dim());
+        // A label that would run past the box's edge is drawn to end at the edge instead.
+        let label = ui.painter().layout_no_wrap(day.format("%a %d"), FontId::proportional(11.0), dim());
+        let x = x.min(strip.right() - label.size().x);
+        p.galley(egui::pos2(x, strip.bottom() + 8.0), label, dim());
     }
     if slots.iter().all(Option::is_none) {
         p.text(strip.left_top(), egui::Align2::LEFT_TOP, "Runs appear here from the next check.", FontId::proportional(13.0), dim());
@@ -4576,8 +4632,9 @@ fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui))
     let last: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(id));
     let hovered = last.is_some_and(|r| ui.rect_contains_pointer(r));
     let bg_slot = ui.painter().add(egui::Shape::Noop);
+    // Centred rows, so buttons and status sit level with the middle of a two-line text block.
     let resp = ui
-        .horizontal_top(|ui| {
+        .horizontal(|ui| {
             ui.set_min_width(ui.available_width());
             ui.add_space(0.0);
             faint_buttons(!hovered);
