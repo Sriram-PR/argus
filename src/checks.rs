@@ -450,7 +450,10 @@ pub fn whea_line(msg: &str) -> String {
 fn whea_line_with(msg: &str, cpus: &[crate::cpu::Logical]) -> String {
     let field = |key: &str| msg.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
     let first = msg.lines().next().unwrap_or("").to_lowercase();
-    let kind = if first.contains("corrected") {
+    // "uncorrected" contains "corrected", so it has to be looked for first.
+    let kind = if first.contains("uncorrected") {
+        "uncorrected"
+    } else if first.contains("corrected") {
         "corrected"
     } else if first.contains("fatal") {
         "fatal"
@@ -794,6 +797,118 @@ pub struct Outcome {
     pub update_reports: Vec<String>,
 }
 
+/// Findings for startup entries and Store apps not seen before. None on the first run, when nothing is known
+/// yet, nor for apps when they couldn't be listed this time.
+fn new_startup_and_apps(known_startup: &[String], known_apps: &[String], startup_now: &[String], apps_now: Option<&[String]>) -> Vec<String> {
+    let mut findings = vec![];
+    if known_startup.is_empty() && known_apps.is_empty() {
+        return findings;
+    }
+    let ks: HashSet<&String> = known_startup.iter().collect();
+    for s in startup_now {
+        if !ks.contains(s) {
+            findings.push(format!("New app set to start with Windows: {s}"));
+        }
+    }
+    if let Some(apps) = apps_now {
+        let ka: HashSet<&String> = known_apps.iter().collect();
+        for a in apps {
+            if !ka.contains(a) {
+                findings.push(format!("New Store app installed: {a}"));
+            }
+        }
+    }
+    findings
+}
+
+/// Watched removed apps that Windows or the Store put back, from AppX deployment events. None when the
+/// pattern isn't a valid regex; an empty pattern watches nothing.
+fn removed_app_findings(evts: &[Event], pattern: &str) -> Option<Vec<String>> {
+    let re = Regex::new(pattern).ok()?;
+    let mut findings = vec![];
+    let op_re = Regex::new(r"Deployment (\w+) operation").unwrap();
+    let pkg_re = Regex::new(r"Package ([^ ]+)").unwrap();
+    let mut seen = HashSet::new();
+    for ev in evts {
+        let (Some(op), Some(pkg)) = (op_re.captures(&ev.msg), pkg_re.captures(&ev.msg)) else { continue };
+        let op = op[1].to_string();
+        let pkg = pkg[1].trim_end_matches(['.', ':']).to_string();
+        if op.starts_with("Remove") || op.starts_with("Deprovision") || pattern.is_empty() {
+            continue;
+        }
+        let name = pkg.split('_').next().unwrap_or(&pkg).to_string();
+        if !re.is_match(&name) {
+            continue;
+        }
+        let what = if op.starts_with("Stage") {
+            "downloaded"
+        } else if op.starts_with("Provision") {
+            "added to the default apps"
+        } else if op.contains("Register") {
+            "installed"
+        } else {
+            op.as_str()
+        };
+        if seen.insert(format!("{name}|{what}")) {
+            let when = Time::parse(&ev.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
+            findings.push(format!("Removed app {what} by Windows/Store: {name} ({when})"));
+        }
+    }
+    Some(findings)
+}
+
+/// Log lines for checks whose status moved since the last run.
+struct Transitions {
+    changed: Vec<String>,
+    cant: Vec<String>,
+    resolved: Vec<String>,
+}
+
+/// Compares this run's results with the last ones: a check that newly changed or can't be checked is
+/// notified unless muted, and every changed, unmuted check stays open.
+fn transitions(results: &[CheckResult], st: &state::AppState, names: &dyn Fn(&str) -> String, o: &mut Outcome) -> Transitions {
+    let mut t = Transitions { changed: vec![], cant: vec![], resolved: vec![] };
+    for r in results {
+        let was = st.result(&r.id).map(|p| p.status);
+        let muted = st.is_muted(&r.id);
+        let label = format!("{}: {}", names(&r.id), r.detail);
+        if was != Some(r.status) {
+            match r.status {
+                Status::Changed => {
+                    t.changed.push(label.clone());
+                    if !muted {
+                        o.new_issues.push(label.clone())
+                    }
+                }
+                Status::CantCheck => {
+                    t.cant.push(label.clone());
+                    if !muted {
+                        o.new_cant.push(label.clone())
+                    }
+                }
+                Status::Ok if was.is_some() => {
+                    t.resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
+                }
+                Status::Ok => {}
+            }
+        }
+        if r.status == Status::Changed && !muted {
+            o.open_issues.push(label);
+        }
+    }
+    t
+}
+
+/// The monthly still-running notice: on the first run, then every 30 days.
+fn heartbeat_due(last: Option<Time>, now: Time) -> bool {
+    last.is_none_or(|h| (now - h).num_days() >= 30)
+}
+
+/// A daily reminder of issues still open, when this run found none new to notify about.
+fn remind_due(o: &Outcome, last: Option<Time>, now: Time) -> bool {
+    o.new_issues.is_empty() && !o.open_issues.is_empty() && last.is_none_or(|t| (now - t).num_hours() >= 24)
+}
+
 pub fn run(cfg: &Config) -> Result<Outcome, String> {
     let _run_lock = state::Lock::acquire("Local\\argus-run");
     let started = Time::now();
@@ -819,24 +934,8 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         v.dedup();
         v
     });
-    let mut findings = vec![];
     let first_time = prev.known_startup.is_empty() && prev.known_apps.is_empty();
-    if !first_time {
-        let ks: HashSet<&String> = prev.known_startup.iter().collect();
-        for s in &startup_now {
-            if !ks.contains(s) {
-                findings.push(format!("New app set to start with Windows: {s}"));
-            }
-        }
-        if let Some(apps) = &apps_now {
-            let ka: HashSet<&String> = prev.known_apps.iter().collect();
-            for a in apps {
-                if !ka.contains(a) {
-                    findings.push(format!("New Store app installed: {a}"));
-                }
-            }
-        }
-    }
+    let mut findings = new_startup_and_apps(&prev.known_startup, &prev.known_apps, &startup_now, apps_now.as_deref());
     let mut drivers_now = std::collections::BTreeMap::new();
     for d in crate::maint::drivers() {
         drivers_now.insert(d.name, d.version);
@@ -854,36 +953,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     }
     let mut events_ok = false;
     if let Ok(s) = &snap {
-        if let (Some(evts), Ok(re)) = (&s.events, Regex::new(&cfg.watch.removed_store_apps)) {
+        if let Some(f) = s.events.as_ref().and_then(|evts| removed_app_findings(evts, &cfg.watch.removed_store_apps)) {
             events_ok = true;
-            let op_re = Regex::new(r"Deployment (\w+) operation").unwrap();
-            let pkg_re = Regex::new(r"Package ([^ ]+)").unwrap();
-            let mut seen = HashSet::new();
-            for ev in evts {
-                let (Some(op), Some(pkg)) = (op_re.captures(&ev.msg), pkg_re.captures(&ev.msg)) else { continue };
-                let op = op[1].to_string();
-                let pkg = pkg[1].trim_end_matches(['.', ':']).to_string();
-                if op.starts_with("Remove") || op.starts_with("Deprovision") || cfg.watch.removed_store_apps.is_empty() {
-                    continue;
-                }
-                let name = pkg.split('_').next().unwrap_or(&pkg).to_string();
-                if !re.is_match(&name) {
-                    continue;
-                }
-                let what = if op.starts_with("Stage") {
-                    "downloaded"
-                } else if op.starts_with("Provision") {
-                    "added to the default apps"
-                } else if op.contains("Register") {
-                    "installed"
-                } else {
-                    op.as_str()
-                };
-                if seen.insert(format!("{name}|{what}")) {
-                    let when = Time::parse(&ev.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
-                    findings.push(format!("Removed app {what} by Windows/Store: {name} ({when})"));
-                }
-            }
+            findings.extend(f);
         }
     }
 
@@ -917,37 +989,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     let names = |id: &str| cfg.checks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| id.to_string());
     let outcome = state::update(|st| {
         let mut o = Outcome::default();
-        let mut log_changed = vec![];
-        let mut log_cant = vec![];
-        let mut log_resolved = vec![];
-        for r in &results {
-            let was = st.result(&r.id).map(|p| p.status);
-            let muted = st.is_muted(&r.id);
-            let label = format!("{}: {}", names(&r.id), r.detail);
-            if was != Some(r.status) {
-                match r.status {
-                    Status::Changed => {
-                        log_changed.push(label.clone());
-                        if !muted {
-                            o.new_issues.push(label.clone())
-                        }
-                    }
-                    Status::CantCheck => {
-                        log_cant.push(label.clone());
-                        if !muted {
-                            o.new_cant.push(label.clone())
-                        }
-                    }
-                    Status::Ok if was.is_some() => {
-                        log_resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
-                    }
-                    Status::Ok => {}
-                }
-            }
-            if r.status == Status::Changed && !muted {
-                o.open_issues.push(label);
-            }
-        }
+        let Transitions { changed: log_changed, cant: log_cant, resolved: log_resolved } = transitions(&results, st, &names, &mut o);
         st.results = results.clone();
         for f in &findings {
             st.findings.insert(0, Finding { time: started, text: f.clone(), dismissed: false });
@@ -1016,7 +1058,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
 
-        if st.last_heartbeat.is_none_or(|h| (started - h).num_days() >= 30) {
+        if heartbeat_due(st.last_heartbeat, started) {
             let found = st.findings.iter().filter(|f| (started - f.time).num_days() < 30).count();
             o.heartbeat = Some((st.runs_since_heartbeat, found));
             st.last_heartbeat = Some(started);
@@ -1032,7 +1074,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
             }
         }
 
-        if o.new_issues.is_empty() && !o.open_issues.is_empty() && st.last_reminder.is_none_or(|t| (started - t).num_hours() >= 24) {
+        if remind_due(&o, st.last_reminder, started) {
             o.remind = true;
             st.last_reminder = Some(started);
         }
@@ -1046,7 +1088,9 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, wake_findings, whea_line_with, worth_reporting, Crash, Wake};
+    use super::*;
+    use crate::config::{Check, Expected, Kind};
+    use crate::state::{AppState, CheckResult, Status, UpdateReport};
 
     #[test]
     fn only_wakes_you_didnt_cause() {
@@ -1063,7 +1107,6 @@ mod tests {
         assert!(found[1].ends_with("woken by Intel(R) Wi-Fi 7 BE200 320MHz"));
         assert!(found[2].ends_with("Windows didn't record why"));
     }
-    use crate::time::{Dur, Time};
 
     #[test]
     fn update_reports() {
@@ -1149,11 +1192,435 @@ mod tests {
     }
 
     #[test]
+    fn uncorrected_is_not_read_as_corrected() {
+        let line = whea_line_with("An uncorrected hardware error has occurred.\nReported by component: Memory", &[]);
+        assert!(line.starts_with("Hardware error, uncorrected: Memory"), "{line}");
+    }
+
+    #[test]
     fn whea_message_to_one_line() {
         let msg = "A corrected hardware error has occurred.\nReported by component: Processor Core\nError Source: Corrected Machine Check\nError Type: Internal parity error\nProcessor APIC ID: 41\nThe details view of this entry contains further information.";
         assert_eq!(whea_line_with(msg, &[]), "Hardware error, corrected: Processor Core, internal parity error (APIC ID 41)");
         let p = |cpu, apic| crate::cpu::Logical { cpu, apic, core: apic >> 1, kind: crate::cpu::CoreType::Performance };
         let layout = [p(0, 0), p(1, 1), p(2, 40), p(3, 41)];
         assert_eq!(whea_line_with(msg, &layout), "Hardware error, corrected: Processor Core, internal parity error on P-core 1 (CPUs 2 and 3)");
+    }
+
+    /// Finding text without the trailing local time, which depends on the runner's time zone.
+    fn undated(found: &[String]) -> Vec<String> {
+        found.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(a, _)| a).to_string()).collect()
+    }
+
+    fn check(kind: Kind) -> Check {
+        Check { id: "c".into(), name: "C".into(), group: "G".into(), note: String::new(), fix: None, fix_admin: None, kind }
+    }
+
+    fn eval(kind: Kind, snap: Result<Snapshot, String>, programs: &[&str]) -> (Status, String, Vec<String>) {
+        let ctx = Ctx { snap: &snap, programs: programs.iter().map(|p| p.to_string()).collect() };
+        let e = evaluate(&check(kind), &ctx);
+        (e.status, e.detail, e.items)
+    }
+
+    fn task(name: &str, state: &str) -> Task {
+        Task { name: name.into(), state: state.into(), path: "\\".into(), run: String::new() }
+    }
+
+    fn apps(names: &[&str]) -> Vec<Appx> {
+        names.iter().map(|n| Appx { name: n.to_string(), is_framework: false }).collect()
+    }
+
+    #[test]
+    fn wake_owner_used_when_no_context_and_input_devices_skipped() {
+        let w = |source: &str, owner: &str, context: &str| Wake { time: String::new(), source: source.into(), owner: owner.into(), context: context.into() };
+        let found = wake_findings(&[w("HID Keyboard Device", "", ""), w("Lid", "", ""), w("  ", "", ""), w("", "app.exe", "  ")]);
+        assert_eq!(found, ["PC woke from sleep (): Windows didn't record why", "PC woke itself from sleep (): wake timer set by app.exe"]);
+        assert!(wake_findings(&[]).is_empty());
+    }
+
+    #[test]
+    fn stop_codes_read_in_any_width_or_not_at_all() {
+        let bsod = |msg: &str| Crash { source: "Microsoft-Windows-WER-SystemErrorReporting".into(), id: 1001, msg: msg.into(), ..Default::default() };
+        let found = crash_findings(&[bsod("The bugcheck was: 0x0000000000000124 (0x0, 0x0)."), bsod("Der Fehler war: 0x000000fe (0x8)."), bsod("rebooted from a bugcheck.")]);
+        assert_eq!(undated(&found), ["Blue screen: stop code 0x124 WHEA_UNCORRECTABLE_ERROR", "Blue screen: stop code 0xFE", "Blue screen: stop code not recorded"]);
+    }
+
+    #[test]
+    fn crash_edge_cases() {
+        let ev =
+            |source: &str, id: u32, data: &[&str], msg: &str, time: &str| Crash { time: time.into(), source: source.into(), id, data: data.iter().map(|d| d.to_string()).collect(), msg: msg.into() };
+        let found = crash_findings(&[
+            // No bugcheck data at all is still an unclean shutdown.
+            ev("Microsoft-Windows-Kernel-Power", 41, &[], "", ""),
+            ev("Display", 4101, &[], "Der Anzeigetreiber nvlddmkm reagiert nicht mehr.", ""),
+            ev("Application Error", 1000, &["Game.exe", "1", "0", "GAME.EXE"], "", "2026-12-30T10:00:00Z"),
+            ev("Application Error", 1000, &["game.exe", "1", "0", "game.exe"], "", "2026-12-30T11:00:00Z"),
+            ev("Microsoft-Windows-Kernel-Power", 42, &[], "", ""),
+            ev("Application Error", 1001, &["x.exe"], "", ""),
+        ]);
+        assert_eq!(found.len(), 3);
+        assert!(found[0].starts_with("Unexpected shutdown"));
+        assert!(found[1].starts_with("Graphics driver stopped responding and recovered: unknown"));
+        // Grouped case-insensitively under the first name seen, with the latest time.
+        assert_eq!(found[2], format!("App crashed 2 times: Game.exe ({})", local_time("2026-12-30T11:00:00Z")));
+        assert!(crash_findings(&[]).is_empty());
+    }
+
+    #[test]
+    fn whea_kinds_and_missing_fields() {
+        let fatal = "A fatal hardware error has occurred.\nReported by component: Memory\nError Type: Uncorrectable ECC\nProcessor APIC ID: n/a";
+        assert_eq!(whea_line_with(fatal, &[]), "Hardware error, fatal: Memory, uncorrectable ecc (APIC ID n/a)");
+        assert_eq!(whea_line_with("Something Odd happened.", &[]), "Hardware error, logged: something odd happened.");
+        assert_eq!(whea_line_with("", &[]), "Hardware error, logged: ");
+    }
+
+    #[test]
+    fn whea_counts_need_the_same_line_and_minute() {
+        let l = |line: &str, when: &str| (line.to_string(), when.to_string());
+        let found = whea_findings(&[l("A", "01 Jan 14:27"), l("B", "01 Jan 14:27"), l("A", "01 Jan 14:27"), l("A", "01 Jan 14:27")]);
+        assert_eq!(found, ["A (01 Jan 14:27, 3 times)", "B (01 Jan 14:27)"]);
+        assert!(whea_findings(&[]).is_empty());
+    }
+
+    #[test]
+    fn driver_versions_compare_as_numbers() {
+        let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        let before = m(&[("A", "1.9"), ("B", "10.0"), ("C", "5.1")]);
+        let now = m(&[("A", "1.10"), ("B", "9.0"), ("C", "5.1")]);
+        assert_eq!(driver_findings(&before, &now), ["Driver updated: A 1.9 → 1.10", "Driver rolled back: B 10.0 → 9.0"]);
+        assert!(driver_findings(&now, &now).is_empty());
+    }
+
+    #[test]
+    fn disks_gone_or_unknown_before_are_not_reported() {
+        let before = std::collections::BTreeMap::from([("A".to_string(), "Healthy".to_string())]);
+        assert!(disk_findings(&before, &[]).is_empty());
+        assert!(disk_findings(&Default::default(), &[crate::maint::Disk { name: "A".into(), health: "Unhealthy".into() }]).is_empty());
+    }
+
+    #[test]
+    fn update_titles_worth_reporting() {
+        assert!(worth_reporting("ABC-1"));
+        assert!(worth_reporting("9mv0b5hzvk9z-lowercase is not a Store id"));
+        assert!(worth_reporting("Mise à jour cumulative 2026-11 pour Windows 11"));
+        assert!(!worth_reporting("9NBLGGH4NNS1-Microsoft.DesktopAppInstaller"));
+    }
+
+    #[test]
+    fn updates_join_a_report_within_three_hours() {
+        let t = Time::local(2026, 12, 2, 4, 0, 0);
+        let mut reports = vec![];
+        file_updates(&mut reports, &[(t, "A".into()), (t + Dur::minutes(180), "B".into()), (t + Dur::minutes(361), "C".into())]);
+        assert_eq!(reports.iter().map(|r| r.titles.clone()).collect::<Vec<_>>(), [vec!["A", "B"], vec!["C"]]);
+        // A closed report takes nothing more, even within the window.
+        reports[1].done = true;
+        file_updates(&mut reports, &[(t + Dur::minutes(362), "D".into())]);
+        assert_eq!(reports.len(), 3);
+        file_updates(&mut reports, &[]);
+        assert_eq!(reports.len(), 3);
+    }
+
+    #[test]
+    fn only_the_newest_twenty_reports_are_kept() {
+        let t = Time::local(2026, 12, 2, 4, 0, 0);
+        let mut reports = vec![];
+        let updates: Vec<(Time, String)> = (0..25).map(|i| (t + Dur::days(i), format!("U{i}"))).collect();
+        file_updates(&mut reports, &updates);
+        assert_eq!(reports.len(), 20);
+        assert_eq!(reports[0].titles, ["U5"]);
+        assert_eq!(reports[19].titles, ["U24"]);
+    }
+
+    #[test]
+    fn report_closing_times() {
+        let t = Time::local(2026, 12, 2, 4, 0, 0);
+        let open = || vec![UpdateReport { installed: t, titles: vec!["A".into()], found: vec![], done: false, dismissed: false }];
+        let booted = t - Dur::days(1);
+        // No restart needed: an hour after the install.
+        assert!(close_reports(&mut open(), &[], booted, false, t + Dur::minutes(59)).is_empty());
+        assert_eq!(close_reports(&mut open(), &[], booted, false, t + Dur::minutes(60)).len(), 1);
+        // Restart pending and none yet: given up after 3 days.
+        assert!(close_reports(&mut open(), &[], booted, true, t + Dur::hours(71)).is_empty());
+        assert_eq!(close_reports(&mut open(), &[], booted, true, t + Dur::days(3)).len(), 1);
+        // A closed report collects nothing more and isn't closed twice.
+        let mut r = open();
+        r[0].done = true;
+        assert!(close_reports(&mut r, &["x".into()], t + Dur::hours(1), false, t + Dur::hours(2)).is_empty());
+        assert!(r[0].found.is_empty());
+    }
+
+    #[test]
+    fn report_titles() {
+        let r = |titles: &[&str]| UpdateReport { installed: Time::local(2026, 12, 2, 4, 0, 0), titles: titles.iter().map(|t| t.to_string()).collect(), found: vec![], done: false, dismissed: false };
+        assert_eq!(report_title(&r(&[])), "Windows update");
+        assert_eq!(report_title(&r(&["KB1"])), "KB1");
+        assert_eq!(report_title(&r(&["KB1", "KB2", "KB3"])), "KB1 and 2 more");
+    }
+
+    #[test]
+    fn expected_values_match_by_type() {
+        assert!(matches_expected(&RegVal::Int(0), &Expected::Bool(false)));
+        assert!(matches_expected(&RegVal::Int(2), &Expected::Bool(true)));
+        assert!(!matches_expected(&RegVal::Int(1), &Expected::Int(2)));
+        assert!(matches_expected(&RegVal::Text("Deny".into()), &Expected::Text("deny".into())));
+        assert!(matches_expected(&RegVal::Text(" 1 ".into()), &Expected::Int(1)));
+        assert!(!matches_expected(&RegVal::Bin(vec![1]), &Expected::Int(1)));
+    }
+
+    #[test]
+    fn registry_bytes_convert() {
+        assert!(matches!(convert(&[1, 0, 0, 0], REG_DWORD), RegVal::Int(1)));
+        assert!(matches!(convert(&[0xff, 0xff, 0xff, 0xff], REG_DWORD), RegVal::Int(4294967295)));
+        assert!(matches!(convert(&[1, 0], REG_DWORD), RegVal::Bin(_)));
+        assert!(matches!(convert(&[0, 0, 0, 0, 0, 1, 0, 0], REG_QWORD), RegVal::Int(0x100_0000_0000)));
+        assert!(matches!(convert(&[b'h', 0, b'i', 0, 0, 0], REG_SZ), RegVal::Text(t) if t == "hi"));
+        assert_eq!(RegVal::Bin(vec![0x0a, 0xff]).to_string(), "0a ff");
+    }
+
+    #[test]
+    fn task_globs_are_whole_name_and_case_insensitive() {
+        let re = glob_to_regex("Microsoft*Update?");
+        assert!(re.is_match("microsoft edge updateA"));
+        assert!(!re.is_match("Microsoft Edge Update"));
+        assert!(!re.is_match("xMicrosoft Edge UpdateA"));
+        assert!(!glob_to_regex("a.b").is_match("axb"));
+        assert!(glob_to_regex("(x)").is_match("(X)"));
+    }
+
+    #[test]
+    fn base64_encoding() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encoded_command("a"), "YQA=");
+    }
+
+    #[test]
+    fn snapshot_json_parses_with_parts_missing() {
+        let json = r#"{"appx":[{"Name":"Microsoft.WindowsStore","IsFramework":false},{"Name":"Microsoft.VCLibs"}],"tasks":[{"Name":"T","State":"Ready"}],"do_mode":null,"do_error":"not supported","events":[],"crashes":[{"Time":"2026-12-30T21:00:00+05:30","Source":"Display","Id":4101,"Data":[],"Msg":"x"}],"disks":[{"Name":"NVMe"}],"wakes":[{"Time":"t","Source":"Power Button"}]}"#;
+        let s: Snapshot = serde_json::from_str(json).unwrap();
+        assert_eq!(s.appx.as_ref().unwrap().len(), 2);
+        assert!(!s.appx.as_ref().unwrap()[1].is_framework);
+        assert_eq!(s.tasks.as_ref().unwrap()[0].path, "");
+        assert!(s.do_mode.is_none() && s.procs.is_none() && s.whea.is_none());
+        assert!(s.events.as_ref().unwrap().is_empty());
+        assert_eq!(s.crashes.as_ref().unwrap()[0].id, 4101);
+        assert_eq!(s.disks.as_ref().unwrap()[0].health, "");
+        assert_eq!(s.wakes.as_ref().unwrap()[0].owner, "");
+        assert!(serde_json::from_str::<Snapshot>("{}").is_ok());
+        let (status, detail, _) = eval(Kind::DeliveryOptimization { expected: "Simple".into() }, Ok(s), &[]);
+        assert_eq!((status, detail.as_str()), (Status::CantCheck, "could not read mode: not supported"));
+    }
+
+    #[test]
+    fn task_checks() {
+        let snap = |tasks: Vec<Task>| Ok(Snapshot { tasks: Some(tasks), ..Default::default() });
+        let disabled = || Kind::TaskDisabled { task: "Foo*".into() };
+        assert_eq!(eval(disabled(), snap(vec![task("FooA", "Disabled"), task("FooB", "Ready")]), &[]).0, Status::Changed);
+        assert_eq!(eval(disabled(), snap(vec![task("FooA", "Disabled"), task("Bar", "Ready")]), &[]).0, Status::Ok);
+        assert_eq!(eval(disabled(), snap(vec![task("Bar", "Disabled")]), &[]).0, Status::CantCheck);
+        let absent = || Kind::TasksAbsent { task: "Foo*".into() };
+        assert_eq!(eval(absent(), snap(vec![task("Bar", "Ready")]), &[]).0, Status::Ok);
+        assert_eq!(eval(absent(), snap(vec![task("FooA", "Disabled"), task("FooB", "Ready")]), &[]), (Status::Changed, "back: FooA, FooB".into(), vec!["FooA".into(), "FooB".into()]));
+    }
+
+    #[test]
+    fn snapshot_failures_are_cant_check() {
+        let kind = || Kind::TaskDisabled { task: "x".into() };
+        assert_eq!(eval(kind(), Err("PowerShell snapshot unreadable".into()), &[]), (Status::CantCheck, "could not list tasks: PowerShell snapshot unreadable".into(), vec![]));
+        let errored = Snapshot { tasks_error: Some("Access is denied".into()), ..Default::default() };
+        assert_eq!(eval(kind(), Ok(errored), &[]).1, "could not list tasks: Access is denied");
+        assert_eq!(eval(kind(), Ok(Snapshot::default()), &[]).1, "could not list tasks: not returned");
+        assert_eq!(eval(Kind::ProcessAbsent { process: "x".into() }, Ok(Snapshot::default()), &[]).0, Status::CantCheck);
+    }
+
+    #[test]
+    fn delivery_optimization_and_process_checks() {
+        let snap = || Ok(Snapshot { do_mode: Some("simple".into()), procs: Some(vec!["OneDrive".into()]), ..Default::default() });
+        assert_eq!(eval(Kind::DeliveryOptimization { expected: "Simple".into() }, snap(), &[]).0, Status::Ok);
+        assert_eq!(eval(Kind::DeliveryOptimization { expected: "HttpOnly".into() }, snap(), &[]), (Status::Changed, "expected HttpOnly, now simple".into(), vec![]));
+        assert_eq!(eval(Kind::ProcessAbsent { process: "onedrive".into() }, snap(), &[]).0, Status::Changed);
+        assert_eq!(eval(Kind::ProcessAbsent { process: "OneDrive.exe".into() }, snap(), &[]).0, Status::Ok);
+    }
+
+    #[test]
+    fn store_app_and_program_checks() {
+        let mut list = apps(&["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "Microsoft.Copilot", "Microsoft.Copilot"]);
+        let snap = |a: Vec<Appx>| Ok(Snapshot { appx: Some(a), ..Default::default() });
+        let kind = |p: &str| Kind::StoreAppsAbsent { pattern: p.into() };
+        assert_eq!(eval(kind(r"Microsoft\.Copilot"), snap(list.clone()), &[]), (Status::Changed, "back: Microsoft.Copilot".into(), vec!["Microsoft.Copilot".into()]));
+        assert_eq!(eval(kind("Teams"), snap(list.clone()), &[]).0, Status::Ok);
+        // A short list means Get-AppxPackage failed quietly; "none installed" would be a guess.
+        list.truncate(9);
+        assert_eq!(eval(kind("Teams"), snap(list), &[]), (Status::CantCheck, "only 9 Store apps listed".into(), vec![]));
+        assert!(eval(kind("("), Err("x".into()), &[]).1.starts_with("bad pattern"));
+
+        let programs = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "McAfee LiveSafe"];
+        let kind = |p: &str| Kind::ProgramsAbsent { pattern: p.into() };
+        assert_eq!(eval(kind("McAfee"), Ok(Snapshot::default()), &programs).2, ["McAfee LiveSafe"]);
+        assert_eq!(eval(kind("Norton"), Ok(Snapshot::default()), &programs).0, Status::Ok);
+        assert_eq!(eval(kind("Norton"), Ok(Snapshot::default()), &programs[..9]).0, Status::CantCheck);
+        assert!(eval(kind("["), Ok(Snapshot::default()), &programs).1.starts_with("bad pattern"));
+    }
+
+    #[test]
+    fn json_flag_checks() {
+        let dir = std::env::temp_dir().join(format!("argus-test-checks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "\u{feff}{\"a\":{\"on\":true,\"n\":3,\"s\":\"x\"}}").unwrap();
+        std::fs::write(dir.join("bad.json"), "{nope").unwrap();
+        let path = file.to_string_lossy().to_string();
+        let kind = |pointer: &str, expected: Expected| Kind::JsonFlag { file: path.clone(), pointer: pointer.into(), expected };
+        let results = [
+            eval(kind("/a/on", Expected::Bool(true)), Ok(Snapshot::default()), &[]),
+            eval(kind("/a/n", Expected::Int(3)), Ok(Snapshot::default()), &[]),
+            eval(kind("/a/s", Expected::Text("x".into())), Ok(Snapshot::default()), &[]),
+            eval(kind("/a/on", Expected::Bool(false)), Ok(Snapshot::default()), &[]),
+            eval(kind("/a/n", Expected::Bool(true)), Ok(Snapshot::default()), &[]),
+            eval(kind("/a/gone", Expected::Bool(true)), Ok(Snapshot::default()), &[]),
+            eval(Kind::JsonFlag { file: dir.join("missing.json").to_string_lossy().into(), pointer: "/a".into(), expected: Expected::Bool(true) }, Ok(Snapshot::default()), &[]),
+            eval(Kind::JsonFlag { file: dir.join("bad.json").to_string_lossy().into(), pointer: "/a".into(), expected: Expected::Bool(true) }, Ok(Snapshot::default()), &[]),
+        ];
+        std::fs::remove_dir_all(&dir).unwrap();
+        let statuses: Vec<Status> = results.iter().map(|r| r.0).collect();
+        let (ok, ch, cant) = (Status::Ok, Status::Changed, Status::CantCheck);
+        assert_eq!(statuses, [ok, ok, ok, ch, ch, cant, cant, cant]);
+        assert_eq!(results[3].1, "expected false, now true");
+        assert_eq!(results[7].1, "settings file unreadable");
+    }
+
+    /// A throwaway HKCU key, deleted when dropped even if the test fails.
+    struct TestKey(String);
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn registry_checks_read_real_values() {
+        let key = TestKey(format!(r"Software\argus-test-{}-checks", std::process::id()));
+        let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&key.0).unwrap();
+        k.set_value("Dword", &1u32).unwrap();
+        k.set_value("Qword", &(1u64 << 40)).unwrap();
+        k.set_value("Text", &"Hello").unwrap();
+        k.set_raw_value("Off", &winreg::RegValue { bytes: vec![3u8, 0, 0].into(), vtype: REG_BINARY }).unwrap();
+        k.set_raw_value("On", &winreg::RegValue { bytes: vec![2u8, 0, 0].into(), vtype: REG_BINARY }).unwrap();
+        let path = format!(r"HKCU\{}", key.0);
+
+        assert!(matches!(reg_read(&path, "Dword"), Some(RegVal::Int(1))));
+        assert!(matches!(reg_read(&format!(r"HKEY_CURRENT_USER\{}", key.0), "Qword"), Some(RegVal::Int(0x100_0000_0000))));
+        assert!(matches!(reg_read(&format!(r"HKCU:\{}", key.0), "Text"), Some(RegVal::Text(t)) if t == "Hello"));
+        assert!(reg_read(&path, "Missing").is_none());
+        assert!(reg_read(&format!(r"HKXX\{}", key.0), "Dword").is_none());
+        // StartupApproved: an odd first byte means turned off; no entry means on.
+        assert!(!approved_enabled(&path, "Off"));
+        assert!(approved_enabled(&path, "On"));
+        assert!(approved_enabled(&path, "Missing"));
+
+        let reg = |value: &str, expected: Expected| eval(Kind::Registry { path: path.clone(), value: value.into(), expected }, Ok(Snapshot::default()), &[]);
+        assert_eq!(reg("Dword", Expected::Bool(true)).0, Status::Ok);
+        assert_eq!(reg("Text", Expected::Text("hello".into())).0, Status::Ok);
+        assert_eq!(reg("Dword", Expected::Int(0)), (Status::Changed, "expected 0, now 1".into(), vec![]));
+        assert_eq!(reg("Missing", Expected::Int(0)), (Status::Changed, "expected 0, now not set".into(), vec![]));
+        let absent = |value: &str| eval(Kind::RegistryAbsent { path: path.clone(), value: value.into() }, Ok(Snapshot::default()), &[]);
+        assert_eq!(absent("Missing").0, Status::Ok);
+        assert_eq!(absent("Text"), (Status::Changed, "present again: Hello".into(), vec![]));
+    }
+
+    #[test]
+    fn missing_things_are_cant_check() {
+        let none = || Ok(Snapshot::default());
+        assert_eq!(eval(Kind::Service { service: "argus-no-such-service".into(), start: "Disabled".into() }, none(), &[]).0, Status::CantCheck);
+        assert_eq!(eval(Kind::DiskFree { drive: "argus-no-drive:".into(), min_gb: 1 }, none(), &[]).0, Status::CantCheck);
+        assert_eq!(eval(Kind::KnownFolder { value: "argus-no-such-folder".into(), expected: "x".into() }, none(), &[]).0, Status::CantCheck);
+    }
+
+    #[test]
+    fn disk_free_against_the_minimum() {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let free = |min_gb| eval(Kind::DiskFree { drive: drive.clone(), min_gb }, Ok(Snapshot::default()), &[]).0;
+        assert_eq!(free(0), Status::Ok);
+        assert_eq!(free(1 << 40), Status::Changed);
+    }
+
+    #[test]
+    fn removed_apps_coming_back() {
+        let ev = |msg: &str| Event { time: "2026-12-30T21:00:00+05:30".into(), msg: msg.into() };
+        let evts = [
+            ev("Deployment Register operation with target volume C: on Package Microsoft.Copilot_1.0.0.0_x64__8wekyb3d8bbwe from:  (AppxManifest.xml)  finished successfully."),
+            ev("Deployment Register operation with target volume C: on Package Microsoft.Copilot_1.0.0.0_x64__8wekyb3d8bbwe from:  (AppxManifest.xml)  finished successfully."),
+            ev("Deployment Stage operation with target volume C: on Package Microsoft.Copilot_1.0.0.0_x64__8wekyb3d8bbwe."),
+            ev("Deployment Provision operation on Package MSTeams_1.0_x64__8wekyb3d8bbwe:"),
+            ev("Deployment Remove operation on Package MSTeams_1.0_x64__8wekyb3d8bbwe."),
+            ev("Deployment Deprovision operation on Package MSTeams_1.0_x64__8wekyb3d8bbwe."),
+            ev("Deployment Register operation with target volume C: on Package Microsoft.Photos_1.0_x64__8wekyb3d8bbwe."),
+            ev("Bereitstellungsvorgang Register für Paket Microsoft.Copilot_1.0 abgeschlossen."),
+        ];
+        let found = removed_app_findings(&evts, r"Microsoft\.Copilot|MSTeams").unwrap();
+        assert_eq!(
+            undated(&found),
+            [
+                "Removed app installed by Windows/Store: Microsoft.Copilot",
+                "Removed app downloaded by Windows/Store: Microsoft.Copilot",
+                "Removed app added to the default apps by Windows/Store: MSTeams",
+            ]
+        );
+        // An empty pattern would match everything; it means nothing is watched.
+        assert_eq!(removed_app_findings(&evts, ""), Some(vec![]));
+        assert_eq!(removed_app_findings(&evts, "("), None);
+    }
+
+    #[test]
+    fn new_startup_entries_and_apps() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // First run: everything is new, so nothing is reported.
+        assert!(new_startup_and_apps(&[], &[], &s(&["A"]), Some(&s(&["X"]))).is_empty());
+        assert_eq!(new_startup_and_apps(&s(&["A"]), &s(&["X"]), &s(&["A", "B"]), Some(&s(&["X", "Y"]))), ["New app set to start with Windows: B", "New Store app installed: Y"]);
+        // Store apps that couldn't be listed this run aren't compared.
+        assert_eq!(new_startup_and_apps(&s(&["A"]), &s(&["X"]), &s(&["A"]), None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn status_changes_notify_unless_muted() {
+        let r = |id: &str, status: Status| CheckResult { id: id.into(), status, detail: "d".into(), items: vec![], since: Time::local(2026, 12, 1, 0, 0, 0) };
+        let st = AppState {
+            results: vec![r("a", Status::Ok), r("b", Status::Changed), r("c", Status::CantCheck), r("d", Status::Ok), r("e", Status::Changed)],
+            muted: vec!["d".into(), "g".into()],
+            ..Default::default()
+        };
+        let now = [r("a", Status::Changed), r("b", Status::Changed), r("c", Status::Ok), r("d", Status::Changed), r("e", Status::CantCheck), r("f", Status::Ok), r("g", Status::CantCheck)];
+        let mut o = Outcome::default();
+        let t = transitions(&now, &st, &|id: &str| id.to_uppercase(), &mut o);
+        assert_eq!(o.new_issues, ["A: d"]);
+        assert_eq!(o.open_issues, ["A: d", "B: d"]);
+        assert_eq!(o.new_cant, ["E: d"]);
+        // Muted checks are still logged.
+        assert_eq!(t.changed, ["A: d", "D: d"]);
+        assert_eq!(t.cant, ["E: d", "G: d"]);
+        // A check seen for the first time as fine isn't "back to normal".
+        assert_eq!(t.resolved, ["C: back to normal (d)"]);
+    }
+
+    #[test]
+    fn daily_reminder_timing() {
+        let now = Time::local(2026, 12, 2, 12, 0, 0);
+        let open = Outcome { open_issues: vec!["x".into()], ..Default::default() };
+        assert!(remind_due(&open, None, now));
+        assert!(!remind_due(&open, Some(now - Dur::hours(23)), now));
+        assert!(remind_due(&open, Some(now - Dur::hours(24)), now));
+        // Nothing open, or new issues already being notified: no reminder.
+        assert!(!remind_due(&Outcome::default(), None, now));
+        let fresh = Outcome { new_issues: vec!["x".into()], open_issues: vec!["x".into()], ..Default::default() };
+        assert!(!remind_due(&fresh, None, now));
+    }
+
+    #[test]
+    fn heartbeat_every_thirty_days() {
+        let now = Time::local(2026, 12, 2, 12, 0, 0);
+        assert!(heartbeat_due(None, now));
+        assert!(!heartbeat_due(Some(now - Dur::days(29)), now));
+        assert!(heartbeat_due(Some(now - Dur::days(30)), now));
     }
 }
