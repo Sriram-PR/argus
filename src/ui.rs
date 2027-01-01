@@ -2177,6 +2177,8 @@ impl App {
             return;
         }
         ui.label(RichText::new("argus: Apache License 2.0.").color(fg()));
+        ui.add(egui::Label::new(RichText::new("argus is provided as is, without warranty of any kind, and you use it at your own risk. Its authors and contributors aren't liable for any damage or data loss from using it, including from fixes, tweaks, removals or deletions you confirm. Read each script before running it. Sections 7 and 8 of the licence are what apply.").color(dim())).wrap());
+        ui.add_space(6.0);
         ui.label(RichText::new("Typeface: IBM Plex Sans and IBM Plex Mono, © 2017 IBM Corp., SIL Open Font License 1.1.").color(fg()));
         ui.horizontal(|ui| {
             if text_button(ui, if self.show_font_license { "Hide font licence" } else { "Show font licence" }).clicked() {

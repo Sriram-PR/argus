@@ -55,6 +55,12 @@ cargo build --release
 
 Needs Rust with the MSVC toolchain. See [docs/development.md](docs/development.md).
 
+## Disclaimer
+
+argus is provided "as is", without warranty of any kind. You use it at your own risk. The authors and contributors aren't liable for any damage, data loss or other problem that comes from using it, including from fixes, tweaks, app removals, deletions or updates you confirm in it.
+
+argus changes nothing until you confirm, and it shows each script first. Read it before you run it, and create a System Restore point or a backup first if you're unsure. This is a summary; sections 7 and 8 of the [Apache License 2.0](LICENSE) are what apply.
+
 ## License
 
 Copyright 2026 Sriram-PR. Licensed under the [Apache License 2.0](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). argus is built with about 160 open-source Rust libraries, all under permissive licences; the app lists the main ones under Settings → Credits & licences.
