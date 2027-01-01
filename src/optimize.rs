@@ -468,13 +468,14 @@ mod tests {
     use winreg::{RegKey, RegValue};
 
     /// A throwaway HKCU key, deleted when dropped.
-    struct TestKey(String);
+    struct TestKey(String, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl TestKey {
         fn new(tag: &str) -> (TestKey, RegKey) {
+            let lock = crate::fix::registry_test_lock();
             let sub = format!(r"Software\argus-test-{}-{tag}", std::process::id());
             let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
-            (TestKey(sub), key)
+            (TestKey(sub, lock), key)
         }
 
         fn path(&self, below: &str) -> &'static str {

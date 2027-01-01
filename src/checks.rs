@@ -1491,7 +1491,7 @@ mod tests {
     }
 
     /// A throwaway HKCU key, deleted when dropped even if the test fails.
-    struct TestKey(String);
+    struct TestKey(String, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl Drop for TestKey {
         fn drop(&mut self) {
             let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
@@ -1500,7 +1500,7 @@ mod tests {
 
     #[test]
     fn registry_checks_read_real_values() {
-        let key = TestKey(format!(r"Software\argus-test-{}-checks", std::process::id()));
+        let key = TestKey(format!(r"Software\argus-test-{}-checks", std::process::id()), crate::fix::registry_test_lock());
         let (k, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&key.0).unwrap();
         k.set_value("Dword", &1u32).unwrap();
         k.set_value("Qword", &(1u64 << 40)).unwrap();

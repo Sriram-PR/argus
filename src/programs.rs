@@ -260,6 +260,7 @@ mod tests {
 
     /// `pre` runs before the uninstaller, outside its process tree; `grace` is how long the entry gets after it exits.
     fn run_fake_with(tag: &str, pre: &str, body: &str, removes: bool, grace: u32) -> String {
+        let _reg = crate::fix::registry_test_lock();
         let key = fake_key(tag);
         let dir = std::env::temp_dir().join(format!("argus-uninst-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

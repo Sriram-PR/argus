@@ -213,6 +213,7 @@ mod tests {
                 let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
             }
         }
+        let _reg = crate::fix::registry_test_lock();
         let sub = format!(r"Software\argus-test-{}-startup", std::process::id());
         let _cleanup = Cleanup(sub.clone());
         let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();

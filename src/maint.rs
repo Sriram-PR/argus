@@ -290,7 +290,7 @@ mod tests {
     }
 
     /// Deletes the throwaway key even if the test fails halfway.
-    struct TestKey(String);
+    struct TestKey(String, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl Drop for TestKey {
         fn drop(&mut self) {
             let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn pause_script_writes_all_six_values_35_days_apart() {
         // Run against a throwaway key under HKCU instead of the real one under HKLM.
-        let guard = TestKey(format!(r"Software\argus-test-{}", std::process::id()));
+        let guard = TestKey(format!(r"Software\argus-test-{}", std::process::id()), crate::fix::registry_test_lock());
         let key = format!(r"HKCU:\{}", guard.0);
         let script = pause_script().replace(r"HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", &key);
         assert_ne!(script, pause_script(), "the script no longer names the key this test swaps out");

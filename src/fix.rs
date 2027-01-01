@@ -277,6 +277,14 @@ pub(crate) fn run_wrapped(script: &str) -> String {
     text
 }
 
+/// Tests that create, delete or read keys under HKCU\Software take turns: PowerShell lists a key's
+/// subkeys to look a path up, and fails if another test deletes one of them meanwhile.
+#[cfg(test)]
+pub(crate) fn registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Starts an elevated process and waits for it until `deadline`, calling `tick` a few times a second meanwhile.
 fn run_elevated(file: &str, params: &str, deadline: std::time::Instant, mut tick: impl FnMut()) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
@@ -330,13 +338,14 @@ mod tests {
     }
 
     /// A throwaway HKCU key, deleted when dropped.
-    struct TestKey(String);
+    struct TestKey(String, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl TestKey {
         fn new(tag: &str) -> (TestKey, winreg::RegKey) {
+            let lock = registry_test_lock();
             let sub = format!(r"Software\argus-test-{}-{tag}", std::process::id());
             let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
-            (TestKey(sub), key)
+            (TestKey(sub, lock), key)
         }
     }
 
