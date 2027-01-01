@@ -3027,6 +3027,7 @@ impl App {
                                     self.show_removed_apps = !self.show_removed_apps;
                                 }
                             }
+                            let mut group: Option<apps::Group> = None;
                             for p in apps::PREINSTALLED {
                                 let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
                                 let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
@@ -3062,6 +3063,11 @@ impl App {
                                     });
                                     continue;
                                 }
+                                if group != Some(p.group) {
+                                    ui.add_space(if group.is_none() { 0.0 } else { 6.0 });
+                                    ui.label(RichText::new(p.group.title()).color(dim()).size(12.5).strong());
+                                    group = Some(p.group);
+                                }
                                 ui.horizontal(|ui| {
                                     if !inst.is_empty() {
                                         let mut on = self.remove_pick.contains(p.label);
@@ -3071,6 +3077,9 @@ impl App {
                                             } else {
                                                 self.remove_pick.remove(p.label);
                                             }
+                                        }
+                                        if !p.note.is_empty() {
+                                            ui.label(RichText::new(p.note).color(fg()).size(12.5));
                                         }
                                         ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(dim()).size(12.5)).truncate());
                                         return;
