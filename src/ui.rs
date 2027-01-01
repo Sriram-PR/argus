@@ -347,6 +347,12 @@ pub struct App {
     /// What the last uninstalled program left behind: the program, and the traces once found.
     left_behind: Option<(programs::Program, Option<Vec<traces::Trace>>)>,
     traces_job: Job<Vec<traces::Trace>>,
+    /// Which of the traces are ticked, by kind and id.
+    trace_pick: std::collections::HashSet<String>,
+    /// The last removal of traces: its backup folder, and whether putting it back needs admin.
+    traces_removed: Option<(std::path::PathBuf, bool)>,
+    /// The same for a removal waiting for its confirm or still running.
+    traces_removing: Option<(std::path::PathBuf, bool)>,
     activity: Option<Result<Vec<activity::Event>, String>>,
     activity_job: Job<Vec<activity::Event>>,
     /// Unlocks and failed sign-ins, read once as admin and kept until the window closes.
@@ -438,6 +444,9 @@ impl App {
             uninstalling: None,
             left_behind: None,
             traces_job: None,
+            trace_pick: Default::default(),
+            traces_removed: None,
+            traces_removing: None,
             activity: None,
             activity_job: None,
             activity_admin: None,
@@ -512,6 +521,9 @@ impl App {
     fn find_traces(&mut self, ctx: &egui::Context, p: programs::Program) {
         let others: Vec<String> = self.programs.iter().flatten().filter(|o| !(o.key == p.key && o.scope == p.scope)).map(|o| o.location.clone()).filter(|l| !l.is_empty()).collect();
         let prog = p.clone();
+        if self.left_behind.as_ref().is_none_or(|(l, _)| l.id() != p.id()) {
+            self.traces_removed = None;
+        }
         self.left_behind = Some((p, None));
         self.open_sections.insert("programs".into());
         self.traces_job = Some(spawn_job(ctx, move || Ok(traces::find(&prog, &others))));
@@ -790,6 +802,26 @@ impl App {
                         }
                         self.scan_programs(ctx);
                     }
+                    if id == "remove-traces" || id == "restore-traces" {
+                        let text = match (&r, id == "remove-traces") {
+                            (Ok(_), true) => format!("{name}: done. Put back restores it all from the backup."),
+                            (Ok(_), false) => format!("{name}: done."),
+                            (Err(e), _) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                        };
+                        self.toast(Some("traces"), text, failed, None);
+                        if id == "restore-traces" && r.is_ok() {
+                            self.traces_removed = None;
+                        }
+                        // Even a removal that partly failed can be put back, as far as it got.
+                        if let Some((dir, admin)) = self.traces_removing.take().filter(|(d, _)| id == "remove-traces" && d.join("removed.json").exists()) {
+                            self.traces_removed = Some((dir, admin));
+                        }
+                        if let Some((p, _)) = self.left_behind.clone() {
+                            let kept = self.traces_removed.clone();
+                            self.find_traces(ctx, p);
+                            self.traces_removed = kept;
+                        }
+                    }
                     if id == "remove-apps" {
                         let n = self.removing.len();
                         let text = match &r {
@@ -970,7 +1002,9 @@ impl App {
         if let Some(rx) = &self.traces_job {
             if let Ok(r) = rx.try_recv() {
                 if let Some((_, found)) = &mut self.left_behind {
-                    *found = Some(r.unwrap_or_default());
+                    let list = r.unwrap_or_default();
+                    self.trace_pick = list.iter().map(trace_key).collect();
+                    *found = Some(list);
                 }
                 self.traces_job = None;
             }
@@ -2943,19 +2977,47 @@ impl App {
                 );
                 ui.add_space(6.0);
                 let mut close_left = false;
+                let (mut remove_now, mut put_back) = (false, false);
                 if let Some((p, found)) = &self.left_behind {
                     let note = match found {
                         None => format!("Looking for what {} left behind…", p.name),
                         Some(t) if t.is_empty() => format!("{} left nothing behind that argus can tell is its own.", p.name),
                         Some(t) => format!("{} left {} thing{} behind:", p.name, t.len(), if t.len() == 1 { "" } else { "s" }),
                     };
+                    let working = self.is_running("remove-traces") || self.is_running("restore-traces");
+                    let picked = found.iter().flatten().filter(|t| self.trace_pick.contains(&trace_key(t))).count();
                     toolbar(ui, &note, |ui| {
+                        if working {
+                            busy_note(ui, "working…");
+                            return;
+                        }
                         if found.is_some() && bordered_button(ui, "Close").clicked() {
                             close_left = true;
+                        }
+                        if self.traces_removed.is_some() {
+                            ui.add_space(14.0);
+                            if bordered_button(ui, "Put back").on_hover_text("Restore everything the last removal took, from its backup").clicked() {
+                                put_back = true;
+                            }
+                        }
+                        if picked > 0 {
+                            ui.add_space(14.0);
+                            if bordered_button(ui, &format!("Remove {picked}")).clicked() {
+                                remove_now = true;
+                            }
                         }
                     });
                     for t in found.iter().flatten() {
                         list_row(ui, |ui| {
+                            let key = trace_key(t);
+                            let mut on = self.trace_pick.contains(&key);
+                            if ui.checkbox(&mut on, "").changed() {
+                                if on {
+                                    self.trace_pick.insert(key);
+                                } else {
+                                    self.trace_pick.remove(&key);
+                                }
+                            }
                             fixed(ui, 130.0, |ui| {
                                 ui.label(RichText::new(t.kind.label()).color(dim()).size(12.5));
                             });
@@ -2967,6 +3029,45 @@ impl App {
                 }
                 if close_left {
                     self.left_behind = None;
+                    self.traces_removed = None;
+                }
+                if remove_now {
+                    if let Some((p, Some(found))) = &self.left_behind {
+                        let items: Vec<traces::Trace> = found.iter().filter(|t| self.trace_pick.contains(&trace_key(t))).cloned().collect();
+                        let dir = traces::removal_dir(&p.name);
+                        let admin = items.iter().any(|t| t.admin);
+                        want = Some(Pending {
+                            id: "remove-traces".into(),
+                            name: format!("Remove what {} left behind", p.name),
+                            kind: "MAINT",
+                            plan: fix::Plan {
+                                summary: format!(
+                                    "Removes {}. Folders and shortcuts go to the Recycle Bin; everything else is backed up in {} first, and Put back restores it all.",
+                                    traces_summary(&items),
+                                    dir.display()
+                                ),
+                                action: fix::Action::Script { script: traces::remove_script(&items, &dir), admin },
+                            },
+                            wait_minutes: 10,
+                            after: After::RefreshMaint,
+                        });
+                        self.traces_removing = Some((dir, admin));
+                    }
+                }
+                if put_back {
+                    if let (Some((p, _)), Some((dir, admin))) = (&self.left_behind, &self.traces_removed) {
+                        want = Some(Pending {
+                            id: "restore-traces".into(),
+                            name: format!("Put back what was removed for {}", p.name),
+                            kind: "MAINT",
+                            plan: fix::Plan {
+                                summary: format!("Restores what the last removal took, from {}.", dir.display()),
+                                action: fix::Action::Script { script: traces::restore_script(dir), admin: *admin },
+                            },
+                            wait_minutes: 10,
+                            after: After::RefreshMaint,
+                        });
+                    }
                 }
                 let Some(list) = &self.programs else {
                     ui.label(RichText::new("Listing programs…").color(dim()));
@@ -5100,6 +5201,27 @@ fn pattern_matches(part: &str, names: &[&str]) -> bool {
 
 /// A line at the top of a section's details: a note on the left and buttons for the whole list on
 /// the right, lined up with the button on the section's own line.
+fn trace_key(t: &traces::Trace) -> String {
+    format!("{:?}|{}", t.kind, t.id)
+}
+
+/// "2 folders, 1 firewall rule and 3 shortcuts".
+fn traces_summary(items: &[traces::Trace]) -> String {
+    use traces::Kind;
+    let parts: Vec<String> = [Kind::Folder, Kind::FirewallRule, Kind::Task, Kind::Service, Kind::Startup, Kind::Shortcut]
+        .into_iter()
+        .filter_map(|k| {
+            let n = items.iter().filter(|t| t.kind == k).count();
+            (n > 0).then(|| format!("{n} {}{}", k.label().to_lowercase(), if n == 1 { "" } else { "s" }))
+        })
+        .collect();
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => "nothing".into(),
+    }
+}
+
 /// Where a trace points, what identifies it when that differs, and whether removing it needs admin.
 fn trace_hover(t: &traces::Trace) -> String {
     let mut lines = vec![t.path.clone()];

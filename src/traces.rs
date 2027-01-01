@@ -297,6 +297,173 @@ pub fn find(p: &Program, others: &[String]) -> Vec<Trace> {
     out
 }
 
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// `HKCU\Software\...` as a PowerShell path.
+fn ps_reg(p: &str) -> String {
+    match p.split_once('\\') {
+        Some((hive, rest)) => format!(r"{}:\{rest}", hive.to_ascii_uppercase()),
+        None => p.to_string(),
+    }
+}
+
+/// Where a removal's backups go: data\removed\<program>-<time>.
+pub fn removal_dir(program: &str) -> std::path::PathBuf {
+    let slug: String = program.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    crate::config::data_dir().join("removed").join(format!("{}-{}", slug.chars().take(40).collect::<String>(), crate::time::Time::now().format("%Y%m%d-%H%M%S")))
+}
+
+/// The StartupApproved value that goes with a shortcut in a Startup folder, as (key, value name).
+fn approved_for(shortcut: &str) -> Option<(String, String)> {
+    let path = std::path::Path::new(shortcut);
+    let (dir, name) = (path.parent()?.display().to_string(), path.file_name()?.to_string_lossy().to_string());
+    ["user", "all"].into_iter().map(crate::checks::startup_folder).find(|(folder, _)| clean(&folder.display().to_string()) == clean(&dir)).map(|(_, approved)| (approved, name))
+}
+
+/// The Start menu folders a shortcut's emptied folder may be taken from, never those folders themselves.
+fn start_menus() -> Vec<String> {
+    ["APPDATA", "ProgramData"].iter().filter_map(|k| std::env::var(k).ok()).map(|b| clean(&format!(r"{b}\Microsoft\Windows\Start Menu\Programs"))).collect()
+}
+
+/// The PowerShell that removes one trace and records how to put it back in `$done`.
+fn remove_one(t: &Trace) -> String {
+    match t.kind {
+        Kind::Folder => format!(
+            "$p = {p}\n[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')\n$done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $p }})",
+            p = q(&t.path)
+        ),
+        Kind::Shortcut => {
+            let approved = approved_for(&t.id).map(|(k, n)| format!("\n$ak = {k}; $an = {n}\n$av = (Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue).GetValue($an)\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $an; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $an; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}", k = q(&ps_reg(&k)), n = q(&n))).unwrap_or_default();
+            let menus = start_menus().iter().map(|m| q(m)).collect::<Vec<_>>().join(", ");
+            format!(
+                "$p = {p}\n[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')\n$done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $p }}){approved}\n# A Start menu folder the shortcut leaves empty goes too, but never the Start menu itself.\n$parent = Split-Path -LiteralPath $p\nif ((@({menus}) -notcontains $parent.TrimEnd('\\').ToLower()) -and (@({menus}) | Where-Object {{ $parent.ToLower().StartsWith($_ + '\\') }}) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {{\n    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($parent, 'OnlyErrorDialogs', 'SendToRecycleBin')\n    $done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $parent }})\n}}",
+                p = q(&t.id)
+            )
+        }
+        Kind::Startup => {
+            let (hive, name) = t.id.split_once('\\').unwrap_or(("HKCU", &t.id));
+            let (run, approved) = crate::checks::run_key(hive);
+            format!(
+                "$k = {run}; $n = {n}\n$item = Get-Item -LiteralPath $k\n$done.Add([pscustomobject]@{{ kind = 'Value'; key = $k; name = $n; type = \"$($item.GetValueKind($n))\"; data = $item.GetValue($n, $null, 'DoNotExpandEnvironmentNames') }})\nRemove-ItemProperty -LiteralPath $k -Name $n\n$ak = {ak}\n$av = (Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue).GetValue($n)\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $n; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $n; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}",
+                run = q(&ps_reg(run)),
+                n = q(name),
+                ak = q(&ps_reg(&approved))
+            )
+        }
+        Kind::Task => {
+            let (path, name) = t.id.rsplit_once('\\').map(|(p, n)| (format!("{p}\\"), n.to_string())).unwrap_or(("\\".into(), t.id.clone()));
+            format!(
+                "$tp = {tp}; $tn = {tn}\n$xml = Export-ScheduledTask -TaskPath $tp -TaskName $tn\nUnregister-ScheduledTask -TaskPath $tp -TaskName $tn -Confirm:$false\n$done.Add([pscustomobject]@{{ kind = 'Task'; path = $tp; name = $tn; xml = $xml }})",
+                tp = q(&path),
+                tn = q(&name)
+            )
+        }
+        Kind::FirewallRule => format!(
+            "$r = Get-NetFirewallRule -Name {id} -PolicyStore PersistentStore\n$app = $r | Get-NetFirewallApplicationFilter; $port = $r | Get-NetFirewallPortFilter; $addr = $r | Get-NetFirewallAddressFilter; $svc = $r | Get-NetFirewallServiceFilter\n$raw = (Get-Item -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy\\FirewallRules').GetValue($r.Name)\n$done.Add([pscustomobject]@{{ kind = 'Firewall'; name = $r.Name; displayName = $r.DisplayName; description = $r.Description; group = $r.Group; enabled = \"$($r.Enabled)\"; direction = \"$($r.Direction)\"; action = \"$($r.Action)\"; profile = \"$($r.Profile)\"; program = $app.Program; protocol = \"$($port.Protocol)\"; localPort = @($port.LocalPort); remotePort = @($port.RemotePort); localAddress = @($addr.LocalAddress); remoteAddress = @($addr.RemoteAddress); service = $svc.Service; raw = $raw }})\nRemove-NetFirewallRule -Name {id} -PolicyStore PersistentStore",
+            id = q(&t.id)
+        ),
+        Kind::Service => format!(
+            "$sn = {sn}\n$s = Get-CimInstance Win32_Service -Filter \"Name='$($sn.Replace(\"'\", \"\\'\"))'\"\nif (-not $s) {{ throw 'no such service' }}\n$reg = Join-Path $dir ('service-' + $sn + '.reg')\n& reg.exe export ('HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + $sn) $reg /y | Out-Null\nif ($LASTEXITCODE) {{ throw 'could not back up its settings' }}\n$done.Add([pscustomobject]@{{ kind = 'Service'; name = $sn; displayName = $s.DisplayName; binPath = $s.PathName; startMode = $s.StartMode; reg = $reg }})\nif ($s.State -ne 'Stopped') {{ Stop-Service -Name $sn -Force -ErrorAction SilentlyContinue }}\n$o = & sc.exe delete $sn\n$code = $LASTEXITCODE; $global:LASTEXITCODE = 0\n# 1072: marked for deletion, gone once nothing holds it open.\nif ($code -and $code -ne 1072) {{ throw \"sc.exe delete stopped with exit code $code\" }}",
+            sn = q(&t.id)
+        ),
+    }
+}
+
+/// Removes the traces one by one, so one failing doesn't stop the rest. What each removal needs to be
+/// put back goes to removed.json in `dir` as it happens, with restore.ps1 beside it.
+pub fn remove_script(items: &[Trace], dir: &std::path::Path) -> String {
+    let mut s = format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic\n$dir = {d}\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\n$done = New-Object System.Collections.Generic.List[object]\n$failed = @()\nfunction Save-Done {{ ConvertTo-Json -InputObject $done.ToArray() -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'removed.json') -Encoding UTF8 }}\n# restore.ps1 first, so the backup can be put back even without argus.\n[IO.File]::WriteAllText((Join-Path $dir 'restore.ps1'), {r}, (New-Object System.Text.UTF8Encoding $true))\n",
+        d = q(&dir.display().to_string()),
+        r = q(&restore_script(dir))
+    );
+    for t in items {
+        let label = format!("{}: {}", t.kind.label(), t.name);
+        s += &format!(
+            "\n# {label}\ntry {{\n    & {{\n{}\n    }} | Out-Null\n    \"removed \" + {l}\n}} catch {{\n    $failed += {l} + ' (' + $_.Exception.Message + ')'\n}}\nSave-Done\n",
+            remove_one(t),
+            l = q(&label)
+        );
+    }
+    s += "\nif ($failed) { throw ('not removed: ' + ($failed -join '; ')) }";
+    s
+}
+
+/// Puts back what removed.json in `dir` lists, newest first, and keeps in it only what couldn't be.
+pub fn restore_script(dir: &std::path::Path) -> String {
+    format!(
+        r#"$dir = {d}
+$file = Join-Path $dir 'removed.json'
+# Windows PowerShell passes a JSON array on as one object; ForEach-Object splits it into its items.
+$items = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object {{ $_ }})
+[array]::Reverse($items)
+$left = New-Object System.Collections.Generic.List[object]
+$failed = @()
+$bin = (New-Object -ComObject Shell.Application).Namespace(10)
+foreach ($i in $items) {{
+    try {{
+        switch ($i.kind) {{
+            'Recycled' {{
+                # The Recycle Bin shows a shortcut's name without .lnk, as Explorer does; its own file keeps it.
+                $from = Split-Path -LiteralPath $i.path; $leaf = Split-Path -Leaf $i.path
+                $item = @($bin.Items() | Where-Object {{ $_.ExtendedProperty('System.Recycle.DeletedFrom') -eq $from -and ($_.Name -eq $leaf -or ($_.Name + [IO.Path]::GetExtension($_.Path)) -eq $leaf) }}) | Select-Object -Last 1
+                if (-not $item) {{ throw 'not in the Recycle Bin any more' }}
+                $item.InvokeVerb('undelete')
+                for ($n = 0; $n -lt 20 -and -not (Test-Path -LiteralPath $i.path); $n++) {{ Start-Sleep -Milliseconds 100 }}
+                if (-not (Test-Path -LiteralPath $i.path)) {{ throw 'Windows did not restore it' }}
+                "put back $($i.path)"
+            }}
+            'Value' {{
+                if (-not (Test-Path -LiteralPath $i.key)) {{ New-Item -Path $i.key -Force | Out-Null }}
+                $data = if ($i.type -eq 'Binary') {{ [Convert]::FromBase64String($i.data) }} else {{ $i.data }}
+                New-ItemProperty -LiteralPath $i.key -Name $i.name -PropertyType $i.type -Value $data -Force | Out-Null
+                "put back $($i.key)\$($i.name)"
+            }}
+            'Task' {{
+                Register-ScheduledTask -Xml $i.xml -TaskPath $i.path -TaskName $i.name | Out-Null
+                "put back task $($i.path)$($i.name)"
+            }}
+            'Firewall' {{
+                $p = @{{ Name = $i.name; DisplayName = $i.displayName; Direction = $i.direction; Action = $i.action; Profile = $i.profile; Enabled = $i.enabled }}
+                if ($i.description) {{ $p.Description = $i.description }}
+                if ($i.group) {{ $p.Group = $i.group }}
+                if ($i.program -and $i.program -ne 'Any') {{ $p.Program = $i.program }}
+                if ($i.service -and $i.service -ne 'Any') {{ $p.Service = $i.service }}
+                if ($i.protocol -and $i.protocol -ne 'Any') {{ $p.Protocol = $i.protocol }}
+                foreach ($f in 'localPort', 'remotePort', 'localAddress', 'remoteAddress') {{
+                    $v = @($i.$f | Where-Object {{ $_ -and $_ -ne 'Any' }})
+                    if ($v) {{ $p[$f] = $v }}
+                }}
+                New-NetFirewallRule @p | Out-Null
+                "put back firewall rule $($i.displayName)"
+            }}
+            'Service' {{
+                if (Get-Service -Name $i.name -ErrorAction SilentlyContinue) {{ throw 'it is still there, waiting to be deleted; restart Windows and try again' }}
+                $start = switch ($i.startMode) {{ 'Auto' {{ 'Automatic' }} 'Disabled' {{ 'Disabled' }} default {{ 'Manual' }} }}
+                New-Service -Name $i.name -BinaryPathName $i.binPath -DisplayName $i.displayName -StartupType $start | Out-Null
+                & reg.exe import $i.reg 2>&1 | Out-Null
+                $code = $LASTEXITCODE; $global:LASTEXITCODE = 0
+                if ($code) {{ throw 'recreated, but its other settings did not come back' }}
+                "put back service $($i.name)"
+            }}
+        }}
+    }} catch {{
+        $left.Add($i)
+        $failed += "$($i.kind) $($i.path)$($i.name): $($_.Exception.Message)"
+    }}
+}}
+if ($left.Count) {{
+    $back = $left.ToArray(); [array]::Reverse($back)
+    ConvertTo-Json -InputObject $back -Depth 6 | Set-Content -LiteralPath $file -Encoding UTF8
+    throw ('not put back: ' + ($failed -join '; '))
+}}
+Rename-Item -LiteralPath $file -NewName ('restored-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json')"#,
+        d = q(&dir.display().to_string())
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +550,173 @@ mod tests {
         assert_eq!(got[0], (Kind::Task, r"\AcmeUpdate", true));
         assert_eq!((got[1].0, got[1].2), (Kind::Shortcut, false), "your own desktop needs no admin");
         assert_eq!((got[2].0, got[2].2), (Kind::Shortcut, true), "the shared Start menu does");
+    }
+
+    fn trace(kind: Kind, id: &str) -> Trace {
+        Trace { kind, name: id.into(), path: id.into(), id: id.into(), admin: false, bytes: 0 }
+    }
+
+    fn parses(script: &str) {
+        let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e) {{ throw ($e -join '; ') }}", q(script));
+        assert_eq!(crate::fix::run_wrapped(&check), "OK", "{script}");
+    }
+
+    #[test]
+    fn every_kind_removes_and_restores_with_valid_powershell() {
+        let dir = std::env::temp_dir().join("argus-parse O'Brien");
+        let all = [
+            trace(Kind::Folder, r"C:\Program Files\Acme O'Brien"),
+            trace(Kind::Shortcut, r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Acme\Acme.lnk"),
+            trace(Kind::Startup, r"HKLM32\Acme's [x]"),
+            trace(Kind::Task, r"\Acme\Update 'x'"),
+            trace(Kind::FirewallRule, "{9505EE0C-1111-2222-3333-444455556666}"),
+            trace(Kind::Service, "AcmeSvc"),
+        ];
+        parses(&remove_script(&all, &dir));
+        parses(&restore_script(&dir));
+    }
+
+    /// Removes with `remove`, checks with `gone`, restores, checks with `back`; `swap` points the script at test keys.
+    fn round_trip(items: &[Trace], swap: &[(String, String)], gone: impl Fn(), back: impl Fn()) {
+        let dir = std::env::temp_dir().join(format!("argus-removed-{}-{}", std::process::id(), items[0].name.len()));
+        let mut remove = remove_script(items, &dir);
+        let mut restore = restore_script(&dir);
+        for (from, to) in swap {
+            assert!(remove.contains(from.as_str()), "the script no longer names {from}");
+            remove = remove.replace(from.as_str(), to);
+            restore = restore.replace(from.as_str(), to);
+        }
+        let out = crate::fix::run_wrapped(&remove);
+        assert!(out.starts_with("OK"), "{out}");
+        let saved = std::fs::read_to_string(dir.join("restore.ps1")).unwrap();
+        assert_eq!(saved.trim_start_matches('\u{feff}'), restore_script(&dir), "restore.ps1 is saved beside the backup");
+        gone();
+        let out = crate::fix::run_wrapped(&restore);
+        assert_eq!(out.lines().next(), Some("OK"), "{out}");
+        back();
+        assert!(!dir.join("removed.json").exists(), "a full restore renames the list");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folders_and_shortcuts_go_to_the_recycle_bin_and_come_back() {
+        let root = std::env::temp_dir().join(format!("argus-trace-{} O'Brien [ü]", std::process::id()));
+        let (folder, menu) = (root.join("Acme"), root.join("Menu"));
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub").join("a.txt"), "x").unwrap();
+        std::fs::create_dir_all(menu.join("Acme")).unwrap();
+        let link = menu.join("Acme").join("Acme.lnk");
+        std::fs::write(&link, "not really a shortcut").unwrap();
+        let items = [trace(Kind::Folder, &folder.display().to_string()), trace(Kind::Shortcut, &link.display().to_string())];
+        // The test folder stands in for the Start menu, so its emptied Acme folder goes too.
+        let menus = start_menus().iter().map(|m| q(m)).collect::<Vec<_>>().join(", ");
+        let swap = vec![(format!("@({menus})"), format!("@({})", q(&clean(&menu.display().to_string()))))];
+        round_trip(
+            &items,
+            &swap,
+            || {
+                assert!(!folder.exists() && !link.exists());
+                assert!(!menu.join("Acme").exists(), "the emptied Start menu folder went too");
+                assert!(menu.exists(), "the Start menu itself stays");
+            },
+            || assert_eq!(std::fs::read_to_string(folder.join("sub").join("a.txt")).unwrap(), "x"),
+        );
+        assert!(link.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_entries_come_back_with_type_and_startup_state() {
+        use winreg::enums::{RegType, HKEY_CURRENT_USER};
+        let _reg = crate::fix::registry_test_lock();
+        let sub = format!(r"Software\argus-test-{}-traces", std::process::id());
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(sub.clone());
+        let hk = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let (run, _) = hk.create_subkey(format!(r"{sub}\Run")).unwrap();
+        let (approved, _) = hk.create_subkey(format!(r"{sub}\Approved")).unwrap();
+        let name = "Acme's [x] ü";
+        let data = r#""%LOCALAPPDATA%\Acme\acme.exe" --tray"#;
+        run.set_raw_value(name, &winreg::RegValue { bytes: data.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>().into(), vtype: RegType::REG_EXPAND_SZ }).unwrap();
+        run.set_value("Other", &"keep").unwrap();
+        approved.set_raw_value(name, &winreg::RegValue { bytes: vec![3u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8].into(), vtype: RegType::REG_BINARY }).unwrap();
+        let (real_run, real_approved) = crate::checks::run_key("HKCU");
+        let swap = vec![(q(&ps_reg(real_run)), q(&format!(r"HKCU:\{sub}\Run"))), (q(&ps_reg(&real_approved)), q(&format!(r"HKCU:\{sub}\Approved")))];
+        round_trip(
+            &[trace(Kind::Startup, &format!(r"HKCU\{name}"))],
+            &swap,
+            || {
+                assert!(run.get_raw_value(name).is_err() && approved.get_raw_value(name).is_err());
+                assert_eq!(run.get_value::<String, _>("Other").unwrap(), "keep");
+            },
+            || {
+                let v = run.get_raw_value(name).unwrap();
+                assert_eq!(v.vtype, RegType::REG_EXPAND_SZ, "still unexpanded");
+                assert_eq!(String::from_utf16_lossy(&v.bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0'), data);
+                assert_eq!(approved.get_raw_value(name).unwrap().bytes.as_ref(), &[3u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8], "still switched off");
+            },
+        );
+    }
+
+    #[test]
+    fn tasks_come_back_as_they_were() {
+        let folder = format!(r"\argus-test-{}\", std::process::id());
+        let make = format!(
+            "$a = New-ScheduledTaskAction -Execute 'C:\\Acme\\acme.exe' -Argument '--update'\n$t = New-ScheduledTaskTrigger -Once -At '2099-01-01T00:00:00'\nRegister-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' -Action $a -Trigger $t -Description 'kept' | Out-Null\nDisable-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' | Out-Null",
+            f = q(&folder)
+        );
+        assert_eq!(crate::fix::run_wrapped(&make), "OK");
+        let read = format!("$t = Get-ScheduledTask -TaskPath {} -TaskName 'Acme Update' -ErrorAction SilentlyContinue\nif ($t) {{ \"$($t.State)|$($t.Description)|$($t.Actions[0].Execute) $($t.Actions[0].Arguments)\" }} else {{ 'gone' }}", q(&folder));
+        round_trip(
+            &[trace(Kind::Task, &format!("{folder}Acme Update"))],
+            &[],
+            || assert_eq!(crate::fix::run_wrapped(&read), "OK\ngone"),
+            || {
+                assert_eq!(
+                    crate::fix::run_wrapped(&read),
+                    r"OK
+Disabled|kept|C:\Acme\acme.exe --update"
+                )
+            },
+        );
+        let cleanup = format!("Unregister-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' -Confirm:$false -ErrorAction SilentlyContinue\n$s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\\').DeleteFolder({n}, 0)", f = q(&folder), n = q(folder.trim_matches('\\')));
+        crate::fix::run_wrapped(&cleanup);
+    }
+
+    /// Needs admin, so run by hand from an admin terminal:
+    /// cargo test traces::tests::firewall_rules_and_services_come_back -- --ignored
+    /// A throwaway rule and a throwaway service that never starts; both are deleted at the end.
+    #[test]
+    #[ignore]
+    fn firewall_rules_and_services_come_back() {
+        let pid = std::process::id();
+        let (rule, svc) = (format!("argus-test-rule-{pid}"), format!("argus-test-svc-{pid}"));
+        let exe = std::env::temp_dir().join(format!("argus-test-{pid}")).join("acme.exe").display().to_string();
+        let make = format!(
+            "New-NetFirewallRule -Name {r} -DisplayName 'argus test rule' -Description 'kept' -Direction Inbound -Action Allow -Profile Private -Program {e} -Protocol TCP -LocalPort 5000,5001 -RemoteAddress 10.0.0.0/8 | Out-Null\n& sc.exe create {s} binPath= ('\"' + {e} + '\" --service') start= demand DisplayName= 'argus test service' | Out-Null\n& sc.exe description {s} 'kept too' | Out-Null\n$global:LASTEXITCODE = 0",
+            r = q(&rule),
+            s = q(&svc),
+            e = q(&exe)
+        );
+        assert_eq!(crate::fix::run_wrapped(&make), "OK", "run this test from an admin terminal");
+        let read = format!(
+            "$r = Get-NetFirewallRule -Name {r} -ErrorAction SilentlyContinue\nif ($r) {{ $p = $r | Get-NetFirewallPortFilter; $a = $r | Get-NetFirewallAddressFilter; \"rule|$($r.DisplayName)|$($r.Description)|$($r.Direction)|$($r.Action)|$($r.Profile)|$(($r | Get-NetFirewallApplicationFilter).Program)|$($p.Protocol)|$($p.LocalPort -join ',')|$($a.RemoteAddress -join ',')\" }} else {{ 'no rule' }}\n$s = Get-CimInstance Win32_Service -Filter \"Name='{sn}'\"\nif ($s) {{ \"service|$($s.DisplayName)|$($s.PathName)|$($s.StartMode)|$($s.Description)\" }} else {{ 'no service' }}",
+            r = q(&rule),
+            sn = svc
+        );
+        let before = crate::fix::run_wrapped(&read);
+        assert!(before.contains("rule|argus test rule|kept|Inbound|Allow|Private|") && before.contains("service|argus test service|"), "{before}");
+        let items = [
+            Trace { kind: Kind::FirewallRule, name: rule.clone(), path: exe.clone(), id: rule.clone(), admin: true, bytes: 0 },
+            Trace { kind: Kind::Service, name: svc.clone(), path: exe.clone(), id: svc.clone(), admin: true, bytes: 0 },
+        ];
+        round_trip(&items, &[], || assert_eq!(crate::fix::run_wrapped(&read), "OK\nno rule\nno service"), || assert_eq!(crate::fix::run_wrapped(&read), before));
+        crate::fix::run_wrapped(&format!("Remove-NetFirewallRule -Name {} -ErrorAction SilentlyContinue\n& sc.exe delete {} | Out-Null\n$global:LASTEXITCODE = 0", q(&rule), q(&svc)));
     }
 
     /// Read-only look at this PC: what each installed program would leave, were it gone. Run by hand:
