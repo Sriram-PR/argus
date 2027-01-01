@@ -20,13 +20,33 @@ fn readable_size(dir: &std::path::Path) -> Option<u64> {
     Some(crate::leftovers::size_of(dir))
 }
 
+/// Whether anything inside `dir`, at any depth, changed since `cut`. A folder's own time only changes when
+/// an item directly in it is added or removed, not when a file deeper down is written.
+fn changed_inside(dir: &std::path::Path, cut: std::time::SystemTime) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            if md.modified().is_ok_and(|t| t >= cut) {
+                return true;
+            }
+            if md.is_dir() && md.file_attributes() & 0x400 == 0 {
+                stack.push(e.path());
+            }
+        }
+    }
+    false
+}
+
 /// What `clean` would remove from `dir`.
 fn cleanable_size(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let cut = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
     entries
         .flatten()
-        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut))
+        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut) && !(e.path().is_dir() && changed_inside(&e.path(), cut)))
         .map(|e| if e.path().is_dir() { crate::leftovers::size_of(&e.path()) } else { e.metadata().map(|m| m.len()).unwrap_or(0) })
         .sum()
 }
@@ -42,10 +62,11 @@ pub fn sizes() -> Sizes {
 }
 
 /// Deletes what's in the folders and hasn't changed for a day, so files an open app or a running
-/// installer uses stay; locked files are skipped. Prints how much was freed.
+/// installer uses stay; a folder goes only if nothing inside it changed either. Locked files are skipped.
+/// Prints how much was freed.
 fn clean(folders: &str) -> String {
     format!(
-        "$cut = (Get-Date).AddDays(-1)\n$freed = 0\nforeach ($f in @({folders})) {{\n    if (-not (Test-Path -LiteralPath $f)) {{ continue }}\n    Get-ChildItem -LiteralPath $f -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.LastWriteTime -lt $cut }} | ForEach-Object {{\n        $size = if ($_.PSIsContainer) {{ (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }} else {{ $_.Length }}\n        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue\n        if (-not (Test-Path -LiteralPath $_.FullName)) {{ $freed += [int64]$size }}\n    }}\n}}\n'freed {{0:N0}} MB' -f ($freed / 1MB)"
+        "$cut = (Get-Date).AddDays(-1)\n$freed = 0\nforeach ($f in @({folders})) {{\n    if (-not (Test-Path -LiteralPath $f)) {{ continue }}\n    Get-ChildItem -LiteralPath $f -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.LastWriteTime -lt $cut -and -not ($_.PSIsContainer -and (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.LastWriteTime -ge $cut }} | Select-Object -First 1)) }} | ForEach-Object {{\n        $size = if ($_.PSIsContainer) {{ (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }} else {{ $_.Length }}\n        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue\n        if (-not (Test-Path -LiteralPath $_.FullName)) {{ $freed += [int64]$size }}\n    }}\n}}\n'freed {{0:N0}} MB' -f ($freed / 1MB)"
     )
 }
 
@@ -65,21 +86,51 @@ pub fn system_script() -> String {
 
 #[cfg(test)]
 mod tests {
+    fn q(p: &std::path::Path) -> String {
+        format!("'{}'", p.display().to_string().replace('\'', "''"))
+    }
+
     #[test]
     fn deletes_only_what_is_a_day_old() {
-        let dir = std::env::temp_dir().join(format!("argus-temp-test-{}", std::process::id()));
+        // Characters a user folder name can have, and brackets, which -Path would read as a wildcard.
+        let root = std::env::temp_dir().join(format!("argus-temp-test-{} O'Brien [ü 日本]", std::process::id()));
+        let dir = root.join("target");
         std::fs::create_dir_all(dir.join("oldfolder")).unwrap();
+        std::fs::create_dir_all(dir.join("busy").join("deep")).unwrap();
         std::fs::write(dir.join("old.tmp"), vec![0u8; 2048]).unwrap();
+        std::fs::write(dir.join("old [x] it's.tmp"), b"0123456789").unwrap();
         std::fs::write(dir.join("oldfolder").join("x.tmp"), b"x").unwrap();
         std::fs::write(dir.join("new.tmp"), b"keep").unwrap();
-        let d = dir.display().to_string();
-        let age = format!("(Get-Item -LiteralPath '{d}\\old.tmp').LastWriteTime = (Get-Date).AddDays(-2); (Get-Item -LiteralPath '{d}\\oldfolder').LastWriteTime = (Get-Date).AddDays(-2)");
-        let script = format!("{age}\n{}", super::clean(&format!("'{d}'")));
-        let out = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.trim().starts_with("freed"), "{text}");
-        assert!(!dir.join("old.tmp").exists() && !dir.join("oldfolder").exists());
+        std::fs::write(root.join("outside.tmp"), b"not in the folder cleaned").unwrap();
+        let live = dir.join("busy").join("deep").join("live.log");
+        std::fs::write(&live, b"written now").unwrap();
+        // Everything but new.tmp and live.log is aged; a file written inside an old folder leaves the folder's own time old.
+        let aged = ["old.tmp", "old [x] it's.tmp", r"oldfolder\x.tmp", "oldfolder", r"busy\deep", "busy"].map(|p| dir.join(p));
+        let age = aged.iter().chain([&root.join("outside.tmp")]).map(|p| format!("(Get-Item -LiteralPath {}).LastWriteTime = (Get-Date).AddDays(-2)", q(p))).collect::<Vec<_>>().join("\n");
+        assert_eq!(crate::fix::run_wrapped(&age), "OK");
+        assert_eq!(super::cleanable_size(&dir), 2048 + 10 + 1, "the size shown matches what cleaning removes");
+        let text = crate::fix::run_wrapped(&super::clean(&q(&dir)));
+        assert!(text.starts_with("OK\nfreed"), "{text}");
+        assert!(!dir.join("old.tmp").exists() && !dir.join("old [x] it's.tmp").exists() && !dir.join("oldfolder").exists());
         assert!(dir.join("new.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(live.exists(), "an old folder with something recent inside stays");
+        assert!(root.join("outside.tmp").exists(), "nothing outside the folder is touched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_folder_is_skipped() {
+        let gone = std::env::temp_dir().join(format!("argus-temp-gone-{}", std::process::id()));
+        assert_eq!(crate::fix::run_wrapped(&super::clean(&q(&gone))), "OK\nfreed 0 MB");
+        assert_eq!(super::cleanable_size(&gone), 0);
+    }
+
+    #[test]
+    fn scripts_clean_only_the_temp_folders() {
+        assert!(super::user_script().contains("foreach ($f in @($env:TEMP))"));
+        let win = super::windows_dir().display().to_string();
+        let s = super::system_script();
+        assert!(s.contains(&format!("foreach ($f in @('{win}\\Temp', '{win}\\SoftwareDistribution\\Download'))")), "{s}");
+        assert!(s.starts_with("Stop-Service wuauserv") && s.ends_with("Start-Service wuauserv -ErrorAction SilentlyContinue"), "Windows Update is started again: {s}");
     }
 }

@@ -19,17 +19,29 @@ fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn ps_path(reg: &str) -> String {
+/// The hive's short name in capitals and the rest of the path, however the hive was written
+/// (`HKEY_CURRENT_USER\`, `hkcu:\`, `HKCU\`); PowerShell only has drives for the short names.
+fn split_hive(reg: &str) -> (String, String) {
     let p = reg.replace(":\\", "\\");
     let (hive, rest) = p.split_once('\\').unwrap_or((&p, ""));
-    format!("{}:\\{}", hive.to_ascii_uppercase(), rest)
+    let hive = match hive.to_ascii_uppercase().as_str() {
+        "HKEY_LOCAL_MACHINE" => "HKLM".to_string(),
+        "HKEY_CURRENT_USER" => "HKCU".to_string(),
+        h => h.to_string(),
+    };
+    (hive, rest.to_string())
+}
+
+fn ps_path(reg: &str) -> String {
+    let (hive, rest) = split_hive(reg);
+    format!("{hive}:\\{rest}")
 }
 
 /// Whether changing a registry path needs admin: all of HKLM, and the Policies branch of HKCU, which
 /// Windows lets an account read but not change.
 pub fn reg_needs_admin(path: &str) -> bool {
-    let p = path.to_ascii_uppercase().replace("HKEY_LOCAL_MACHINE", "HKLM").replace("HKEY_CURRENT_USER", "HKCU");
-    p.starts_with("HKLM") || p.starts_with(r"HKCU\SOFTWARE\POLICIES")
+    let (hive, rest) = split_hive(path);
+    hive == "HKLM" || (hive == "HKCU" && rest.to_ascii_uppercase().starts_with(r"SOFTWARE\POLICIES"))
 }
 
 /// Removes Store apps for every account and from the default apps new accounts get. Needs admin.
@@ -47,7 +59,7 @@ fn file_id(id: &str) -> String {
 
 fn disable_approved(approved: &str, name: &str) -> String {
     format!(
-        "$path = {p}\nif (-not (Test-Path $path)) {{ New-Item -Path $path -Force | Out-Null }}\n# 03 = disabled (same as switching it off in Task Manager > Startup apps)\nNew-ItemProperty -Path $path -Name {n} -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null",
+        "$path = {p}\nif (-not (Test-Path -LiteralPath $path)) {{ New-Item -Path $path -Force | Out-Null }}\n# 03 = disabled (same as switching it off in Task Manager > Startup apps)\nNew-ItemProperty -LiteralPath $path -Name {n} -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null",
         p = q(&ps_path(approved)),
         n = q(name)
     )
@@ -72,7 +84,7 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
                 summary: format!("Sets {value} back to {expected}."),
                 action: script(
                     format!(
-                        "$path = {p}\nif (-not (Test-Path $path)) {{ New-Item -Path $path -Force | Out-Null }}\nNew-ItemProperty -Path $path -Name {n} -Value {val} -PropertyType {ty} -Force | Out-Null",
+                        "$path = {p}\nif (-not (Test-Path -LiteralPath $path)) {{ New-Item -Path $path -Force | Out-Null }}\nNew-ItemProperty -LiteralPath $path -Name {n} -Value {val} -PropertyType {ty} -Force | Out-Null",
                         p = q(&ps_path(path)),
                         n = q(value)
                     ),
@@ -80,9 +92,10 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
                 ),
             }
         }
-        Kind::RegistryAbsent { path, value } => {
-            Plan { summary: format!("Deletes the registry value {value}."), action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), reg_needs_admin(path)) }
-        }
+        Kind::RegistryAbsent { path, value } => Plan {
+            summary: format!("Deletes the registry value {value}."),
+            action: script(format!("Remove-ItemProperty -LiteralPath {} -Name {}", q(&ps_path(path)), q(value)), reg_needs_admin(path)),
+        },
         Kind::StartupRun { value, .. } | Kind::StartupFolder { file: value, .. } if result.detail.starts_with("moved to ") => {
             let e = crate::startup::moved(value)?;
             Plan {
@@ -104,7 +117,7 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
         },
         Kind::Service { service, start } => Plan {
             summary: format!("Sets the {service} service to start {start}. It doesn't start or stop it now."),
-            action: script(format!("Set-Service -Name {} -StartupType {}", q(service), start), true),
+            action: script(format!("Set-Service -Name {} -StartupType {}", q(service), q(start)), true),
         },
         Kind::DeliveryOptimization { .. } => Plan {
             summary: "Opens Settings > Windows Update > Delivery Optimization. Turn off 'Allow downloads from other devices'.".into(),
@@ -154,7 +167,7 @@ fn wrapper(kind: &str, name: &str, script: &str, stream: &str, out: &str) -> Str
     // The name only goes in the script's header comment, so line breaks are all that need removing.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!(
-        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",
+        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -LiteralPath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -LiteralPath $out -Encoding utf8\n}}\n",
         now = Time::now().format("%Y-%m-%d %H:%M"),
         stream = q(stream),
         out = q(out),
@@ -226,17 +239,42 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32, mut
             }
             tail.read(&mut on_line);
             let _ = std::fs::remove_file(&stream);
-            let text =
-                std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
+            let text = read_result(&out);
             let first = text.lines().next().unwrap_or("").to_string();
             state::log(kind, format!("{name}: {first} (fixes\\{})", ps1.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-            if first == "OK" {
-                Ok(text)
-            } else {
-                Err(text)
-            }
+            outcome(text)
         }
     }
+}
+
+fn read_result(out: &std::path::Path) -> String {
+    std::fs::read(out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into())
+}
+
+/// Only a result whose first line is exactly OK counts as done; anything else, or nothing, is a failure.
+fn outcome(text: String) -> Result<String, String> {
+    if text.lines().next() == Some("OK") {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+/// Runs a script through the wrapper as `run` does for a fix without admin, in a temp folder, and returns
+/// the result file's text. For tests of the scripts argus generates.
+#[cfg(test)]
+pub(crate) fn run_wrapped(script: &str) -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("argus-run-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (ps1, stream, out) = (dir.join("t.ps1"), dir.join("t.output"), dir.join("t.log"));
+    let body = wrapper("TEST", "t", script, &stream.display().to_string(), &out.display().to_string());
+    std::fs::write(&ps1, [&[0xEF, 0xBB, 0xBF][..], body.as_bytes()].concat()).unwrap();
+    crate::checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()]).status().unwrap();
+    let text = read_result(&out);
+    let _ = std::fs::remove_dir_all(&dir);
+    text
 }
 
 /// Starts an elevated process and waits for it until `deadline`, calling `tick` a few times a second meanwhile.
@@ -273,6 +311,7 @@ fn run_elevated(file: &str, params: &str, deadline: std::time::Instant, mut tick
 mod tests {
     use super::*;
     use crate::state::Status;
+    use winreg::enums::HKEY_CURRENT_USER;
 
     fn check(toml: &str) -> Check {
         let c: config::Config = toml::from_str(&format!("[[check]]\nid = \"t\"\nname = \"T\"\n{toml}")).unwrap();
@@ -290,12 +329,34 @@ mod tests {
         }
     }
 
+    /// A throwaway HKCU key, deleted when dropped.
+    struct TestKey(String);
+
+    impl TestKey {
+        fn new(tag: &str) -> (TestKey, winreg::RegKey) {
+            let sub = format!(r"Software\argus-test-{}-{tag}", std::process::id());
+            let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
+            (TestKey(sub), key)
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
     #[test]
-    fn policies_under_hkcu_need_admin() {
+    fn admin_is_needed_for_hklm_and_hkcu_policies_only() {
         assert!(reg_needs_admin(r"HKCU\Software\Policies\Microsoft\Windows\Explorer"));
         assert!(reg_needs_admin(r"HKEY_CURRENT_USER\SOFTWARE\Policies\X"));
+        assert!(reg_needs_admin(r"hkcu:\software\policies\X"));
         assert!(reg_needs_admin(r"HKLM\SOFTWARE\X"));
+        assert!(reg_needs_admin(r"HKEY_LOCAL_MACHINE\SOFTWARE\X"));
+        assert!(reg_needs_admin(r"HKLM:\SOFTWARE\X"));
         assert!(!reg_needs_admin(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"));
+        assert!(!reg_needs_admin(r"HKEY_CURRENT_USER\Software\Classes\X"));
+        assert!(!reg_needs_admin(r"HKCU\Software\X\Software\Policies"));
     }
 
     #[test]
@@ -311,6 +372,62 @@ expected = 2"#,
         let (s, admin) = script(&check("kind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"V\"\nexpected = \"a'b\""));
         assert!(!admin);
         assert!(s.contains("-Value 'a''b' -PropertyType String"), "{s}");
+        let (s, admin) = script(&check("kind = \"registry\"\npath = 'HKEY_CURRENT_USER\\Software\\Policies\\X'\nvalue = \"V\"\nexpected = true"));
+        assert!(admin);
+        assert!(s.contains("'HKCU:\\Software\\Policies\\X'") && s.contains("-Value 1 -PropertyType DWord"), "{s}");
+    }
+
+    #[test]
+    fn admin_follows_what_each_fix_changes() {
+        let admin = |toml: &str| script(&check(toml)).1;
+        assert!(!admin("kind = \"startup_run\"\nhive = \"HKCU\"\nvalue = \"X\""));
+        assert!(admin("kind = \"startup_run\"\nhive = \"HKLM\"\nvalue = \"X\""));
+        assert!(admin("kind = \"startup_run\"\nhive = \"HKLM32\"\nvalue = \"X\""));
+        assert!(!admin("kind = \"startup_folder\"\nscope = \"user\"\nfile = \"X.lnk\""));
+        assert!(admin("kind = \"startup_folder\"\nscope = \"all\"\nfile = \"X.lnk\""));
+        assert!(admin("kind = \"registry_absent\"\npath = 'HKLM\\X'\nvalue = \"V\""));
+        assert!(!admin("kind = \"registry_absent\"\npath = 'HKCU\\X'\nvalue = \"V\""));
+        assert!(admin("kind = \"service\"\nservice = \"X\"\nstart = \"Manual\""));
+        assert!(admin("kind = \"task_disabled\"\ntask = \"X\""));
+        assert!(!admin("kind = \"process_absent\"\nprocess = \"x\""));
+        assert!(!admin("kind = \"startup_run\"\nhive = \"HKLM\"\nvalue = \"X\"\nfix_admin = false"));
+    }
+
+    #[test]
+    fn config_values_cannot_inject_commands() {
+        let (s, _) = script(&check("kind = \"service\"\nservice = \"a'b\"\nstart = \"Manual; Remove-Item x\""));
+        assert!(s.contains("-Name 'a''b' -StartupType 'Manual; Remove-Item x'"), "{s}");
+        let (s, _) = script(&check("kind = \"startup_run\"\nhive = \"HKCU\"\nvalue = \"It's $(x)\""));
+        assert!(s.contains("-Name 'It''s $(x)'"), "{s}");
+        let (s, _) = script(&check("kind = \"process_absent\"\nprocess = \"x'; Remove-Item y; '\""));
+        assert!(s.contains("-Name 'x''; Remove-Item y; '''"), "{s}");
+    }
+
+    // Brackets are wildcards to -Path: Test-Path missed the existing key, and New-Item -Force then replaced
+    // it, deleting every other value in it.
+    #[test]
+    fn registry_fixes_keep_other_values_and_treat_names_literally() {
+        let (t, parent) = TestKey::new("fix");
+        let (key, _) = parent.create_subkey("It's [1] ü 日本").unwrap();
+        key.set_value("Keep", &"other").unwrap();
+        key.set_value("x*", &1u32).unwrap();
+        key.set_value("x1", &1u32).unwrap();
+        let path = format!(r"HKCU\{}\It's [1] ü 日本", t.0);
+        let (s, admin) = script(&check(&format!("kind = \"registry\"\npath = \"{}\"\nvalue = \"V\"\nexpected = 5", path.replace('\\', "\\\\"))));
+        assert!(!admin);
+        for _ in 0..2 {
+            assert_eq!(run_wrapped(&s), "OK");
+            assert_eq!(key.get_value::<u32, _>("V").unwrap(), 5);
+            assert_eq!(key.get_value::<String, _>("Keep").unwrap(), "other");
+        }
+        let (s, _) = script(&check(&format!("kind = \"registry_absent\"\npath = \"{}\"\nvalue = \"x*\"", path.replace('\\', "\\\\"))));
+        assert_eq!(run_wrapped(&s), "OK");
+        assert!(key.get_value::<u32, _>("x*").is_err());
+        assert_eq!(key.get_value::<u32, _>("x1").unwrap(), 1, "only the value named exactly is deleted");
+        let missing = format!(r"HKCU\{}\New", t.0);
+        let (s, _) = script(&check(&format!("kind = \"registry\"\npath = '{missing}'\nvalue = \"V\"\nexpected = \"it's\"")));
+        assert_eq!(run_wrapped(&s), "OK");
+        assert_eq!(parent.open_subkey("New").unwrap().get_value::<String, _>("V").unwrap(), "it's", "a missing key is created");
     }
 
     #[test]
@@ -330,30 +447,69 @@ expected = 2"#,
         assert!(admin);
         assert!(script.contains("'It''s'") && !script.contains("# C\n"), "{script}");
         assert!(p.summary.starts_with("Runs 2 fixes"), "{}", p.summary);
+        let Action::Script { admin, .. } = combine(&[("A".into(), s(false)), ("B".into(), s(false))]).unwrap().action else { panic!("expected a script") };
+        assert!(!admin);
+    }
+
+    #[test]
+    fn a_failing_fix_in_a_combined_run_does_not_stop_the_others() {
+        let dir = std::env::temp_dir().join(format!("argus-combine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("ran");
+        let s = |script: String| Plan { summary: String::new(), action: Action::Script { script, admin: false } };
+        let second = format!("New-Item -ItemType File -Path {} | Out-Null", q(&marker.display().to_string()));
+        let p = combine(&[("First's".into(), s("throw 'nope'".into())), ("Second".into(), s(second))]).unwrap();
+        let Action::Script { script, .. } = p.action else { panic!("expected a script") };
+        let text = run_wrapped(&script);
+        assert!(text.starts_with("FAILED: First's: nope"), "{text}");
+        assert!(!text.contains("Second"), "{text}");
+        assert!(marker.exists(), "the second fix still ran");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn names_cannot_break_out_of_the_header_comment() {
-        let w = wrapper("FIX", "Delete C:\\x\nWrite-Output pwned", "Get-Date", "s", "o");
-        assert!(w.lines().any(|l| l == "# FIX: Delete C:\\x Write-Output pwned"), "{w}");
-        assert!(!w.lines().any(|l| l.trim() == "Write-Output pwned"), "{w}");
+        let w = wrapper("FIX", "Delete C:\\x\nWrite-Output pwned\r\nRemove-Item y", "Get-Date", "s", "o");
+        assert!(w.lines().any(|l| l == "# FIX: Delete C:\\x Write-Output pwned  Remove-Item y"), "{w}");
+        assert!(!w.lines().any(|l| l.trim() == "Write-Output pwned" || l.trim() == "Remove-Item y"), "{w}");
     }
 
     #[test]
     fn wrapper_streams_output_and_keeps_the_result() {
-        let dir = std::env::temp_dir().join(format!("argus-wrap-{}", std::process::id()));
+        // Characters a user folder name can have, and brackets, which -Path would read as a wildcard.
+        let dir = std::env::temp_dir().join(format!("argus-wrap-{} O'Brien [ü 日本]", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (ps1, stream, out) = (dir.join("t.ps1"), dir.join("t.output"), dir.join("t.log"));
-        let script = "Write-Output 'one'\n[int]40 + 2\nWrite-Output 'two'";
+        let script = "Write-Output 'one'\n[int]40 + 2\nWrite-Output 'two ü'";
         let body = wrapper("TEST", "t", script, &stream.display().to_string(), &out.display().to_string());
         std::fs::write(&ps1, [&[0xEF, 0xBB, 0xBF][..], body.as_bytes()].concat()).unwrap();
         crate::checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()]).status().unwrap();
         let mut lines = vec![];
         Tail { path: stream, offset: 0, partial: String::new() }.read(&mut |l| lines.push(l.to_string()));
-        assert_eq!(lines, ["one", "42", "two"]);
-        let result = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).trim_start_matches('\u{feff}').trim().to_string();
-        assert_eq!(result.lines().collect::<Vec<_>>(), ["OK", "one", "42", "two"]);
+        assert_eq!(lines, ["one", "42", "two ü"]);
+        assert_eq!(read_result(&out).lines().collect::<Vec<_>>(), ["OK", "one", "42", "two ü"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failing_scripts_report_failed_with_the_message() {
+        assert_eq!(run_wrapped("Write-Output 'partly'\nthrow 'boom'"), "FAILED: boom");
+        assert_eq!(run_wrapped("Write-Error 'bad thing'\nWrite-Output 'after'"), "FAILED: bad thing");
+        let missing = std::env::temp_dir().join(format!("argus-missing-{}", std::process::id()));
+        let text = run_wrapped(&format!("Get-Item -LiteralPath {}\nWrite-Output 'after'", q(&missing.display().to_string())));
+        assert!(text.starts_with("FAILED: ") && !text.contains("after"), "a non-terminating error stops the script: {text}");
+    }
+
+    #[test]
+    fn only_an_ok_first_line_counts_as_done() {
+        assert_eq!(outcome("OK\nline".into()), Ok("OK\nline".into()));
+        assert_eq!(outcome("OK".into()), Ok("OK".into()));
+        assert!(outcome("FAILED: x".into()).is_err());
+        assert!(outcome("OKAY".into()).is_err());
+        assert!(outcome("line\nOK".into()).is_err());
+        assert!(outcome(String::new()).is_err());
+        let gone = std::env::temp_dir().join(format!("argus-no-result-{}.log", std::process::id()));
+        assert!(outcome(read_result(&gone)).unwrap_err().starts_with("FAILED"));
     }
 
     #[test]
@@ -368,13 +524,28 @@ expected = 2"#,
         let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(&stream).unwrap();
         crate::checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()]).status().unwrap();
         drop(lock);
-        let result = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).trim_start_matches('\u{feff}').trim().to_string();
-        assert_eq!(result.lines().collect::<Vec<_>>(), ["OK", "done"]);
+        assert_eq!(read_result(&out).lines().collect::<Vec<_>>(), ["OK", "done"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_waits_for_a_whole_line() {
+        let path = std::env::temp_dir().join(format!("argus-tail-{}.output", std::process::id()));
+        std::fs::write(&path, "\u{feff}one\ntw").unwrap();
+        let mut tail = Tail { path: path.clone(), offset: 0, partial: String::new() };
+        let mut lines = vec![];
+        tail.read(&mut |l| lines.push(l.to_string()));
+        assert_eq!(lines, ["one"]);
+        std::fs::write(&path, "\u{feff}one\ntwo\r\n\nthree\n").unwrap();
+        tail.read(&mut |l| lines.push(l.to_string()));
+        assert_eq!(lines, ["one", "two", "three"]);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn script_names_are_valid_file_names() {
         assert_eq!(file_id(r"leftover-C:\Users\me\.kube"), "leftover-C__Users_me__kube");
+        assert_eq!(file_id("startup-ü/x"), "startup-__x");
+        assert_eq!(file_id(&"a".repeat(100)).len(), 60);
     }
 }

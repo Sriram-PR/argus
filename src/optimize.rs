@@ -422,15 +422,66 @@ pub fn check_toml(t: &Tweak) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winreg::enums::{RegType, HKEY_CURRENT_USER};
+    use winreg::{RegKey, RegValue};
+
+    /// A throwaway HKCU key, deleted when dropped.
+    struct TestKey(String);
+
+    impl TestKey {
+        fn new(tag: &str) -> (TestKey, RegKey) {
+            let sub = format!(r"Software\argus-test-{}-{tag}", std::process::id());
+            let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
+            (TestKey(sub), key)
+        }
+
+        fn path(&self, below: &str) -> &'static str {
+            Box::leak(format!(r"HKCU\{}{below}", self.0).into_boxed_str())
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
+    fn tweak(changes: Vec<Change>) -> &'static Tweak {
+        Box::leak(Box::new(Tweak { power: None, id: "t", category: Category::Privacy, name: "t", detail: "", caution: "", changes: changes.leak() }))
+    }
+
+    fn ok(script: &str) {
+        let text = crate::fix::run_wrapped(script);
+        assert!(text.starts_with("OK"), "{text}\n{script}");
+    }
+
+    fn utf16z(parts: &[&str]) -> Vec<u8> {
+        parts.iter().flat_map(|p| p.encode_utf16().chain([0])).flat_map(|u| u.to_le_bytes()).collect()
+    }
 
     #[test]
-    fn tweak_ids_are_unique_and_checks_parse() {
+    fn tweak_ids_are_unique_and_checks_watch_the_first_value() {
         let mut seen = std::collections::HashSet::new();
         for t in TWEAKS {
             assert!(seen.insert(t.id), "duplicate {}", t.id);
             assert!(!t.changes.is_empty() || t.power.is_some());
             let cfg: crate::config::Config = toml::from_str(&check_toml(t)).unwrap_or_else(|e| panic!("{}: {e}", t.id));
             assert_eq!(cfg.checks[0].id, format!("tweak-{}", t.id));
+            let crate::config::Kind::Registry { path, value, expected } = &cfg.checks[0].kind else { panic!("{}: not a registry check", t.id) };
+            let Some(c) = t.changes.first() else { continue };
+            assert_eq!((path.as_str(), value.as_str()), (c.path, c.name), "{}", t.id);
+            let want = match c.value {
+                Val::Dword(n) => crate::config::Expected::Int(n as i64),
+                Val::Text(s) => crate::config::Expected::Text(s.into()),
+            };
+            assert_eq!(*expected, want, "{}", t.id);
+        }
+    }
+
+    #[test]
+    fn admin_is_asked_for_policy_and_machine_tweaks_only() {
+        for (id, admin) in [("widgets", true), ("start-web", true), ("telemetry", true), ("transparency", false), ("animations", false), ("battery-turbo", false)] {
+            assert_eq!(find(id).unwrap().admin(), admin, "{id}");
         }
     }
 
@@ -442,65 +493,111 @@ mod tests {
         }
     }
 
-    fn ps(script: &str) {
-        let st = checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &format!("$ErrorActionPreference = 'Stop'\n{script}")]).status().unwrap();
-        assert!(st.success(), "{script}");
-    }
-
     #[test]
-    fn apply_then_undo_round_trips_in_powershell() {
-        use winreg::enums::HKEY_CURRENT_USER;
-        let sub = format!(r"Software\argus-test-{}", std::process::id());
-        let path: &'static str = Box::leak(format!(r"HKCU\{sub}").into_boxed_str());
-        let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
+    fn apply_is_idempotent_and_undo_round_trips() {
+        let (t, key) = TestKey::new("opt");
         key.set_value("Keep", &"other value").unwrap();
         key.set_value("Num", &7u32).unwrap();
-        let t: &'static Tweak = Box::leak(Box::new(Tweak {
-            power: None,
-            id: "t",
-            category: Category::Privacy,
-            name: "t",
-            detail: "",
-            caution: "",
-            changes: Box::leak(Box::new([Change { path, name: "Num", value: Val::Dword(0) }, Change { path, name: "New", value: Val::Text("0") }])),
-        }));
-        let saved = snapshot(t);
-        assert_eq!(state(t), State::Off);
-        ps(&apply_script(t));
-        assert_eq!(state(t), State::On);
+        let path = t.path("");
+        let tw = tweak(vec![Change { path, name: "Num", value: Val::Dword(0) }, Change { path, name: "New it's [1]*", value: Val::Text("0") }]);
+        let saved = snapshot(tw);
+        assert_eq!(state(tw), State::Off);
+        ok(&apply_script(tw));
+        key.set_value("Num", &7u32).unwrap();
+        assert_eq!(state(tw), State::Partly);
+        ok(&apply_script(tw));
+        ok(&apply_script(tw));
+        assert_eq!(state(tw), State::On);
+        assert_eq!(key.get_value::<String, _>("New it's [1]*").unwrap(), "0");
         assert_eq!(key.get_value::<String, _>("Keep").unwrap(), "other value", "other values in the key survive");
-        ps(&undo_script(&saved));
+        ok(&undo_script(&saved));
         assert_eq!(key.get_value::<u32, _>("Num").unwrap(), 7);
-        assert!(key.get_value::<String, _>("New").is_err(), "a value that didn't exist is removed again");
+        assert!(key.get_value::<String, _>("New it's [1]*").is_err(), "a value that didn't exist is removed again");
         assert_eq!(key.get_value::<String, _>("Keep").unwrap(), "other value");
-        let fresh: &'static str = Box::leak(format!(r"HKCU\{sub}\Fresh").into_boxed_str());
-        let t2: &'static Tweak = Box::leak(Box::new(Tweak {
-            power: None,
-            id: "t2",
-            category: Category::Privacy,
-            name: "t2",
-            detail: "",
-            caution: "",
-            changes: Box::leak(Box::new([Change { path: fresh, name: "V", value: Val::Dword(1) }])),
-        }));
-        let saved2 = snapshot(t2);
-        ps(&apply_script(t2));
-        assert!(key.open_subkey("Fresh").is_ok());
-        ps(&undo_script(&saved2));
-        assert!(key.open_subkey("Fresh").is_err(), "a key argus created is removed again");
-        let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&sub);
+        assert_eq!(state(tw), State::Off);
     }
 
     #[test]
-    fn undo_puts_back_each_previous_value() {
+    fn undo_removes_only_keys_argus_created_and_left_empty() {
+        let (t, key) = TestKey::new("optkeys");
+        key.create_subkey("Existing").unwrap();
+        let fresh = tweak(vec![Change { path: t.path(r"\Fresh"), name: "A", value: Val::Dword(1) }, Change { path: t.path(r"\Fresh"), name: "B", value: Val::Dword(1) }]);
+        let existing = tweak(vec![Change { path: t.path(r"\Existing"), name: "V", value: Val::Dword(1) }]);
+        let used = tweak(vec![Change { path: t.path(r"\Used"), name: "V", value: Val::Dword(1) }]);
+        let (s1, s2, s3) = (snapshot(fresh), snapshot(existing), snapshot(used));
+        assert!(!s1[0].key_existed && s2[0].key_existed);
+        for tw in [fresh, existing, used] {
+            ok(&apply_script(tw));
+        }
+        // Something else writes to the key argus created, so it isn't argus's to delete any more.
+        key.open_subkey_with_flags("Used", winreg::enums::KEY_WRITE).unwrap().set_value("Theirs", &1u32).unwrap();
+        for s in [&s1, &s2, &s3] {
+            ok(&undo_script(s));
+        }
+        assert!(key.open_subkey("Fresh").is_err(), "a key argus created is removed again");
+        assert!(key.open_subkey("Existing").is_ok(), "a key that was there stays, even empty");
+        assert_eq!(key.open_subkey("Used").unwrap().get_value::<u32, _>("Theirs").unwrap(), 1);
+        assert!(undo_script(&s1).matches("Remove-Item -LiteralPath").count() == 1, "one removal for a key with two values");
+    }
+
+    #[test]
+    fn undo_restores_each_value_type_exactly() {
+        let (t, key) = TestKey::new("opttypes");
+        let originals = [
+            ("Str it's [1] ü", RegType::REG_SZ, utf16z(&["it's ü 日本 $x `n"])),
+            ("Empty", RegType::REG_SZ, utf16z(&[""])),
+            ("Exp", RegType::REG_EXPAND_SZ, utf16z(&[r"%TEMP%\x"])),
+            ("Multi", RegType::REG_MULTI_SZ, utf16z(&["a'b", "c ü", ""])),
+            ("Q", RegType::REG_QWORD, 0x1_0000_0002u64.to_le_bytes().to_vec()),
+            ("Bin", RegType::REG_BINARY, vec![0, 1, 255]),
+            ("Dw", RegType::REG_DWORD, 7u32.to_le_bytes().to_vec()),
+        ];
+        for (name, vtype, bytes) in &originals {
+            key.set_raw_value(name, &RegValue { bytes: bytes.clone().into(), vtype: vtype.clone() }).unwrap();
+        }
+        let path = t.path("");
+        let mut changes: Vec<Change> = originals.iter().map(|(name, ..)| Change { path, name, value: Val::Dword(1) }).collect();
+        changes.push(Change { path, name: "Gone [x]*", value: Val::Dword(1) });
+        let tw = tweak(changes);
+        let saved = snapshot(tw);
+        ok(&apply_script(tw));
+        assert_eq!(state(tw), State::On);
+        ok(&undo_script(&saved));
+        for (name, vtype, bytes) in &originals {
+            let v = key.get_raw_value(name).unwrap();
+            assert_eq!((&v.vtype, v.bytes.as_ref()), (vtype, bytes.as_slice()), "{name}");
+        }
+        assert!(key.get_raw_value("Gone [x]*").is_err());
+    }
+
+    #[test]
+    fn undo_script_quotes_previous_values() {
         let saved = vec![
             Saved { path: r"HKCU\A".into(), name: "Gone".into(), value: None, key_existed: true },
             Saved { path: r"HKCU\A".into(), name: "Num".into(), value: Some(SavedValue { kind: 4, bytes: 2u32.to_le_bytes().to_vec() }), key_existed: true },
-            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: "it's\0".encode_utf16().flat_map(|u| u.to_le_bytes()).collect() }), key_existed: true },
+            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: utf16z(&["it's"]) }), key_existed: true },
         ];
         let s = undo_script(&saved);
         assert!(s.contains("Remove-ItemProperty -LiteralPath 'HKCU:\\A' -Name 'Gone'"), "{s}");
         assert!(s.contains("-Name 'Num' -Value 2 -PropertyType DWord"), "{s}");
         assert!(s.contains("-Name 'Txt' -Value 'it''s' -PropertyType String"), "{s}");
+        assert!(!s.contains("Remove-Item "), "keys that existed are never removed: {s}");
+    }
+
+    #[test]
+    fn battery_tweak_goes_through_powercfg_and_undo_sets_the_saved_index() {
+        let t = find("battery-turbo").unwrap();
+        let p = t.power.as_ref().unwrap();
+        let s = apply_script(t);
+        assert!(s.starts_with(&format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} 0\npowercfg /setactive SCHEME_CURRENT", p.subgroup, p.setting)), "{s}");
+        let saved = |value: Option<u32>| Saved {
+            path: format!("powercfg:{}:{}", p.subgroup, p.setting),
+            name: t.name.into(),
+            value: value.map(|v| SavedValue { kind: 4, bytes: v.to_le_bytes().to_vec() }),
+            key_existed: true,
+        };
+        let s = undo_script(&[saved(Some(2))]);
+        assert!(s.contains(&format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} 2\n", p.subgroup, p.setting)) && s.contains("back to Aggressive on battery"), "{s}");
+        assert_eq!(undo_script(&[saved(None)]), "", "nothing saved, nothing changed");
     }
 }

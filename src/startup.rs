@@ -151,25 +151,35 @@ fn q(s: &str) -> String {
 /// Turns an entry on or off the way Task Manager does: an even first byte under StartupApproved means on,
 /// an odd one off. The program and its startup entry stay where they are.
 pub fn switch_script(e: &Entry, on: bool) -> String {
-    let approved = e.approved();
-    let (hive, rest) = approved.split_once('\\').unwrap_or((&approved, ""));
+    switch_at(&e.approved(), &e.name, on)
+}
+
+fn switch_at(approved: &str, name: &str, on: bool) -> String {
+    let (hive, rest) = approved.split_once('\\').unwrap_or((approved, ""));
     let path = q(&format!("{hive}:\\{rest}"));
     let first = if on { 2 } else { 3 };
     format!(
-        "if (-not (Test-Path -LiteralPath {path})) {{ New-Item -Path {path} -Force | Out-Null }}\nNew-ItemProperty -LiteralPath {path} -Name {name} -Value ([byte[]]({first},0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null\nWrite-Output {msg}",
-        name = q(&e.name),
-        msg = q(&format!("{} {} at startup", e.name, if on { "turned on" } else { "turned off" })),
+        "if (-not (Test-Path -LiteralPath {path})) {{ New-Item -Path {path} -Force | Out-Null }}\nNew-ItemProperty -LiteralPath {path} -Name {n} -Value ([byte[]]({first},0,0,0,0,0,0,0,0,0,0,0)) -PropertyType Binary -Force | Out-Null\nWrite-Output {msg}",
+        n = q(name),
+        msg = q(&format!("{name} {} at startup", if on { "turned on" } else { "turned off" })),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winreg::enums::{HKEY_CURRENT_USER, REG_BINARY};
+
+    fn entry(name: &str, place: Place) -> Entry {
+        Entry { name: name.into(), command: String::new(), place, enabled: true }
+    }
 
     #[test]
     fn moved_entries_match_by_name() {
         assert_eq!(match_key("Cloudflare WARP.lnk"), match_key("CloudflareWARP"));
         assert_ne!(match_key("Steam"), match_key("SteamVR"));
+        // Too short to be sure it's the same app, so nothing is looked up or switched off.
+        assert!(moved("A b.lnk").is_none());
     }
 
     #[test]
@@ -181,9 +191,53 @@ mod tests {
             let cfg: crate::config::Config = toml::from_str(&text).unwrap_or_else(|err| panic!("{err}\n{text}"));
             assert_eq!(cfg.checks[0].id, e.check_id());
         }
-        assert!(run.admin() && !folder.admin());
         assert!(switch_script(&run, true).contains(r"StartupApproved\Run32' -Name 'Some App' -Value ([byte[]](2,"));
         assert!(switch_script(&folder, false).contains(r"StartupApproved\StartupFolder' -Name 'Tool''s link.lnk' -Value ([byte[]](3,"));
         assert_eq!(slug("Steam Client (x86)"), "steam-client-x86");
+    }
+
+    #[test]
+    fn admin_is_needed_exactly_for_entries_of_every_account() {
+        for (place, admin) in [(Place::Run("HKCU"), false), (Place::Folder("user"), false), (Place::Run("HKLM"), true), (Place::Run("HKLM32"), true), (Place::Folder("all"), true)] {
+            let e = entry("X", place);
+            assert_eq!(e.admin(), admin, "{}", place.describe());
+            assert_eq!(crate::fix::reg_needs_admin(&e.approved()), admin, "the key switched agrees: {}", e.approved());
+        }
+    }
+
+    #[test]
+    fn switching_writes_what_task_manager_reads() {
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            }
+        }
+        let sub = format!(r"Software\argus-test-{}-startup", std::process::id());
+        let _cleanup = Cleanup(sub.clone());
+        let (key, _) = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(&sub).unwrap();
+        key.set_value("Other", &"keep").unwrap();
+        let approved = format!(r"HKCU\{sub}");
+        let name = "It's [1] ü $x.lnk";
+        let bytes = |n: &str| key.get_raw_value(n).unwrap().bytes.into_owned();
+        for _ in 0..2 {
+            assert!(crate::fix::run_wrapped(&switch_at(&approved, name, false)).starts_with("OK"));
+            assert!(!approved_enabled(&approved, name));
+            assert_eq!(bytes(name), [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        assert!(crate::fix::run_wrapped(&switch_at(&approved, name, true)).starts_with("OK"));
+        assert!(approved_enabled(&approved, name));
+        assert_eq!(bytes(name)[0], 2);
+        assert_eq!(key.get_value::<String, _>("Other").unwrap(), "keep");
+        // A StartupApproved key that doesn't exist yet is created.
+        let missing = format!(r"HKCU\{sub}\Run");
+        assert!(crate::fix::run_wrapped(&switch_at(&missing, "A", false)).starts_with("OK"));
+        assert!(!approved_enabled(&missing, "A"));
+        // Task Manager's own data: even first byte on, odd off, with a timestamp after it; anything unreadable counts as on.
+        for (data, on) in [(vec![6u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8], true), (vec![7, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8], false), (vec![3], false), (vec![], true)] {
+            key.set_raw_value("Data", &winreg::RegValue { bytes: data.clone().into(), vtype: REG_BINARY }).unwrap();
+            assert_eq!(approved_enabled(&approved, "Data"), on, "{data:?}");
+        }
+        assert!(approved_enabled(&approved, "Missing"));
     }
 }
