@@ -2131,13 +2131,9 @@ impl App {
         }
         if open {
             section_body(ui, |ui| {
-                setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), &update_note, |ui| {
-                    if self.update_job.is_none() && ui.add(flat_button("Check for updates", false)).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.update_job = Some(spawn_job(&ctx, update::check));
-                    }
+                // Checking is the button on the section's line; this row only adds what that line can't hold.
+                setting_row(ui, &format!("argus v{}{}", update::CURRENT, update::BUILD), "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.", |ui| {
                     if let Some(Ok(Some(r))) = &self.update {
-                        ui.add_space(10.0);
                         if self.is_running("update") {
                             ui.label(RichText::new("updating…").color(dim()));
                         } else if ui.add(flat_button("Update", true)).clicked() {

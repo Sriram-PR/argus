@@ -35,7 +35,7 @@ On its own account, argus also writes a few keys under `HKCU` (its startup entry
 
 argus has no telemetry or analytics. The only network use is:
 
-- **checking for updates:** once a day, and when you press Check for updates, it asks GitHub's public API for this repository's releases;
+- **checking for updates:** once a day, and when you press Check in Settings → Updates, it asks GitHub's public API for this repository's releases;
 - **updating:** when you press Update, it downloads `argus.exe` and `argus.exe.sha256` from that release.
 
 ## Updates
