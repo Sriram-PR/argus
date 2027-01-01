@@ -1392,7 +1392,7 @@ impl App {
             (_, None) => ("can't read Defender".to_string(), signal()),
         };
         let quick_running = self.is_running("scan-quick");
-        let (open, act) = section_row(ui, &mut self.open_sections, "defender", "Defender", &summary, color, (!quick_running).then_some("Quick scan"));
+        let (open, act) = section_row(ui, &mut self.open_sections, "defender", "Defender", &summary, color, Some(if quick_running { "scanning…" } else { "Quick scan" }));
         if act {
             let mut p = script("scan-quick", "Quick scan", maint::quick_scan_script(), false, 60);
             p.plan.summary = "Defender checks the places threats usually hide, such as running programs and startup entries.".into();
@@ -1427,7 +1427,7 @@ impl App {
                         ("defs", "Update definitions", maint::definitions_script(), 30, "Downloads Defender's latest list of known threats now, instead of waiting for Windows to do it on its own."),
                     ] {
                         if self.is_running(id) {
-                            ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(dim()));
+                            busy_note(ui, if id == "defs" { "updating…" } else { "scanning…" });
                         } else if ui.add(flat_button(label, false)).clicked() {
                             let mut p = script(id, label, s, false, wait);
                             p.plan.summary = what.into();
@@ -1459,7 +1459,7 @@ impl App {
             "Windows Update",
             &summary,
             if bad { signal() } else { dim() },
-            (extends && !pausing).then_some(if p.active() { "Extend pause" } else { "Pause 35 days" }),
+            if pausing { Some("pausing…") } else { extends.then_some(if p.active() { "Extend pause" } else { "Pause 35 days" }) },
         );
         if act {
             self.pending = Some(Pending {
@@ -1499,14 +1499,16 @@ impl App {
             Some(v) => format!("{} restore point{}  ·  newest {}", v.len(), if v.len() == 1 { "" } else { "s" }, v[0].0),
         };
         let label = if self.restore_points.is_some() { "Read again" } else { "Show" };
-        let (open, act) = section_row(ui, &mut self.open_sections, "restore", "System Restore", &summary, dim(), (!running_list).then_some(label));
+        let (open, act) = section_row(ui, &mut self.open_sections, "restore", "System Restore", &summary, dim(), Some(if running_list { "reading…" } else { label }));
         if act {
             want = Some(restore_pending("restore-list", "Show restore points", RESTORE_LIST.into(), "Lists System Restore points, newest first. Windows only shows them to administrators."));
         }
         if open {
             section_body(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if !running_create && ui.add(flat_button("Create one now", false)).clicked() {
+                    if running_create {
+                        busy_note(ui, "creating…");
+                    } else if ui.add(flat_button("Create one now", false)).clicked() {
                         want = Some(restore_pending(
                             "restore-create",
                             "Create a restore point",
@@ -1827,8 +1829,10 @@ impl App {
             Some(t) => format!("{} in your temp folder  ·  {} can be cleaned", leftovers::human_size(t.user), leftovers::human_size(t.user_cleanable)),
         };
         let temp_busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
+        let cleaning_user = self.is_running("temp-user");
         let cleanable = self.temp_sizes.as_ref().is_some_and(|t| t.user_cleanable > 0);
-        let (open, act) = section_row(ui, &mut self.open_sections, "temp", "Temporary files", &summary, dim(), (!temp_busy && cleanable).then_some("Clean"));
+        let (open, act) =
+            section_row(ui, &mut self.open_sections, "temp", "Temporary files", &summary, dim(), if cleaning_user { Some("cleaning…") } else { (!temp_busy && cleanable).then_some("Clean") });
         if act {
             let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
             p.plan.summary = "Deletes files apps left in your temp folder that haven't changed for a day.".into();
@@ -1849,7 +1853,9 @@ impl App {
                             ui.label(RichText::new("Windows' own temporary files").color(fg()));
                             ui.label(RichText::new("needs admin").color(dim()).size(12.5));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !busy && bordered_button(ui, "Clean").clicked() {
+                                if self.is_running("temp-system") {
+                                    busy_note(ui, "cleaning…");
+                                } else if !busy && bordered_button(ui, "Clean").clicked() {
                                     let mut p = script("temp-system", "Clean Windows temp and update downloads", temp::system_script(), true, 15);
                                     p.plan.summary = "Deletes what's in Windows' temp folder and Windows Update's downloads that hasn't changed for a day. Windows downloads an update again if it still needs it. Windows Update is stopped for a moment while its folder is cleaned.".into();
                                     want = Some(p);
@@ -2702,6 +2708,7 @@ impl App {
         }
         let list = self.startup.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
         let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let running_ids: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
         let mut watch: Option<startup::Entry> = None;
         let mut unwatch: Option<(startup::Entry, String)> = None;
         let on = list.iter().filter(|e| e.enabled).count();
@@ -2730,6 +2737,9 @@ impl App {
                                 });
                             });
                             let label = if e.enabled { "Turn off" } else { "Turn on" };
+                            if running_ids.contains(&format!("startup-{}", startup::slug(&e.name))) {
+                                busy_note(ui, if e.enabled { "turning off…" } else { "turning on…" });
+                            }
                             if !busy && text_button(ui, label).clicked() {
                                 *want = Some(Pending {
                                     id: format!("startup-{}", startup::slug(&e.name)),
@@ -2831,7 +2841,9 @@ impl App {
                     let skipped = list.len() - ids.len();
                     let note = if skipped == 0 { format!("{} can update", ids.len()) } else { format!("{} can update  ·  {skipped} skipped", ids.len()) };
                     toolbar(ui, &note, |ui| {
-                        if !busy && ids.len() > 1 && bordered_button(ui, &format!("Update all {}", ids.len())).clicked() {
+                        if self.is_running("winget-all") {
+                            busy_note(ui, "updating…");
+                        } else if !busy && ids.len() > 1 && bordered_button(ui, &format!("Update all {}", ids.len())).clicked() {
                             want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
                         }
                     });
@@ -2860,7 +2872,9 @@ impl App {
                                     }
                                     return;
                                 }
-                                if !busy && text_button(ui, "Update").clicked() {
+                                if self.is_running(&format!("winget-{}", u.id)) {
+                                    busy_note(ui, "updating…");
+                                } else if !busy && text_button(ui, "Update").clicked() {
                                     want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
                                 }
                                 ui.add_space(12.0);
@@ -2913,7 +2927,15 @@ impl App {
         };
         let removing = self.is_running("remove-apps");
         let label = format!("Remove {}", self.remove_pick.len());
-        let (open, act) = section_row(ui, &mut self.open_sections, "preinstalled", "Preinstalled apps", &summary, dim(), (!removing && !self.remove_pick.is_empty()).then_some(label.as_str()));
+        let (open, act) = section_row(
+            ui,
+            &mut self.open_sections,
+            "preinstalled",
+            "Preinstalled apps",
+            &summary,
+            dim(),
+            if removing { Some("removing…") } else { (!self.remove_pick.is_empty()).then_some(label.as_str()) },
+        );
         if act {
             let names: Vec<String> = match &self.store_apps {
                 Some(Ok(installed)) => apps::present(installed).into_iter().filter(|(p, _)| self.remove_pick.contains(p.label)).flat_map(|(_, n)| n).collect(),
@@ -3081,6 +3103,7 @@ impl App {
         let states = self.tweak_states.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
         let watched: Vec<String> = self.cfg.as_ref().map(|c| c.checks.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
         let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let running_ids: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
         let mut want: Option<Pending> = None;
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
@@ -3125,6 +3148,11 @@ impl App {
                                 });
                             });
                             ui.add_space(12.0);
+                            if running_ids.contains(&format!("tweak-apply-{}", t.id)) {
+                                busy_note(ui, "applying…");
+                            } else if running_ids.contains(&format!("tweak-undo-{}", t.id)) {
+                                busy_note(ui, "undoing…");
+                            }
                             if *st != optimize::State::Off && saved.is_some() {
                                 if !busy && text_button(ui, "Undo").clicked() {
                                     want = Some(Pending {
@@ -4654,7 +4682,9 @@ fn section_row(ui: &mut egui::Ui, open_set: &mut std::collections::HashSet<Strin
         }
         if let Some(a) = action {
             ui.add_space(10.0);
-            if ui.add(flat_button(a, false)).clicked() {
+            if a.ends_with('…') {
+                busy_note(ui, a);
+            } else if ui.add(flat_button(a, false)).clicked() {
                 acted = true;
             }
         }
@@ -4840,6 +4870,11 @@ fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
 
 /// How long a result stays in the message bar.
 const MESSAGE_FADE: Duration = Duration::from_secs(8);
+/// What a button shows while its action runs, in place of the button, the same everywhere.
+fn busy_note(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).color(dim()));
+}
+
 /// A toast with Undo stays a little longer, so there's time to change your mind.
 const UNDO_FADE: Duration = Duration::from_secs(12);
 /// How long an action runs before it gets its own "running" toast.
