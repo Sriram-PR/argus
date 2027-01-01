@@ -253,6 +253,27 @@ struct Running {
     name: String,
     after: After,
     rx: Receiver<Result<String, String>>,
+    started: Instant,
+    /// What the script has printed so far.
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// An Open fix only opens Windows' own settings; the change is yours to make there.
+    opens: bool,
+    /// Its running toast was closed; the button's own "…" still shows it's going.
+    hidden: bool,
+}
+
+/// A card in the window's bottom-right corner saying how something went. Failures stay until
+/// closed; the rest fade once they've been on screen for a while, and hovering pauses that.
+struct Toast {
+    /// A later toast with the same key replaces this one, such as a check's result its "Re-checking".
+    key: Option<&'static str>,
+    text: String,
+    failed: bool,
+    undo: Option<Undo>,
+    /// What the action printed, behind Show details, when there's more than its one-line result.
+    lines: Vec<String>,
+    expanded: bool,
+    seen: Duration,
 }
 
 type Job<T> = Option<Receiver<Result<T, String>>>;
@@ -271,13 +292,6 @@ struct AddCheck {
     current: Option<Option<checks::RegVal>>,
     expected: String,
     name: String,
-}
-
-/// What the latest confirmed script printed, shown while it runs and until dismissed.
-struct Output {
-    name: String,
-    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    done: Option<bool>,
 }
 
 fn spawn_job<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
@@ -304,7 +318,9 @@ pub struct App {
     running: Option<Receiver<Result<checks::Outcome, String>>>,
     pending: Option<Pending>,
     actions: Vec<Running>,
-    message: Option<String>,
+    toasts: Vec<Toast>,
+    /// When the toasts last counted time, so they fade by time actually on screen.
+    toast_tick: Instant,
     startup_enabled: bool,
     info: Option<Result<maint::Info, String>>,
     info_job: Job<maint::Info>,
@@ -336,10 +352,6 @@ pub struct App {
     app_updates_job: Job<Vec<winget::Upgrade>>,
     show_removed_apps: bool,
     show_other_apps: bool,
-    /// The message now showing and when it first showed, for fading it out.
-    message_since: Option<(String, Instant)>,
-    /// Shown while the message it belongs to is.
-    undo: Option<(String, Undo)>,
     size: [f32; 2],
     maximized: bool,
     /// Which one-line sections are opened, by key.
@@ -348,7 +360,6 @@ pub struct App {
     update: Option<Result<Option<update::Release>, String>>,
     update_job: Job<Option<update::Release>>,
     show_font_license: bool,
-    output: Option<Output>,
     preset_confirm: Option<&'static str>,
     export_job: Job<Option<String>>,
     import_job: Job<Option<(String, setup::Setup)>>,
@@ -387,7 +398,8 @@ impl App {
             running: None,
             pending: None,
             actions: vec![],
-            message: None,
+            toasts: vec![],
+            toast_tick: Instant::now(),
             startup_enabled: startup_entry_enabled(),
             info: None,
             info_job: None,
@@ -414,8 +426,6 @@ impl App {
             app_updates_job: None,
             show_removed_apps: false,
             show_other_apps: false,
-            message_since: None,
-            undo: None,
             size: default_window_size(),
             maximized: false,
             open_sections: Default::default(),
@@ -423,7 +433,6 @@ impl App {
             update: None,
             update_job: None,
             show_font_license: false,
-            output: None,
             preset_confirm: None,
             export_job: None,
             import_job: None,
@@ -489,7 +498,7 @@ impl App {
                 let msg = if on { format!("Watching {plain} again.") } else { format!("No longer watching {plain}.") };
                 self.say_with_undo(msg, Undo::AppWatch(parts.to_vec(), !on));
             }
-            Err(e) => self.message = Some(format!("Couldn't change the watch list: {e}")),
+            Err(e) => self.say(format!("Couldn't change the watch list: {e}")),
         }
     }
 
@@ -501,7 +510,7 @@ impl App {
             Undo::ShowReport(t) => {
                 let _ = state::update(|s| s.update_reports.iter_mut().filter(|r| r.installed == t).for_each(|r| r.dismissed = false));
                 self.reload_state();
-                self.message = None;
+                self.say("The update report is back in Findings.");
             }
             Undo::ShowFinding(t, text) => {
                 let _ = state::update(|s| {
@@ -510,13 +519,13 @@ impl App {
                     }
                 });
                 self.reload_state();
-                self.message = None;
+                self.say("The finding is back in Findings.");
             }
         }
     }
 
     fn add_back(&mut self, r: &state::RemovedCheck) {
-        self.message = Some(match config::add_check(&r.toml) {
+        let msg = match config::add_check(&r.toml) {
             Ok(()) => {
                 let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
                 self.reload_state();
@@ -525,7 +534,8 @@ impl App {
                 format!("Added back: {}. It's checked on the next run.", r.name)
             }
             Err(e) => format!("Couldn't add it back: {e}"),
-        });
+        };
+        self.say(msg);
     }
 
     fn toggle_skip(&mut self, id: &str) {
@@ -544,9 +554,26 @@ impl App {
         self.say_with_undo(format!("{} {id}.", if skipped { "Skipping updates for" } else { "No longer skipping" }), Undo::ToggleSkip(id.clone()));
     }
 
-    fn say_with_undo(&mut self, msg: String, undo: Undo) {
-        self.message = Some(msg.clone());
-        self.undo = Some((msg, undo));
+    fn say(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let failed = is_failure(&text);
+        self.toast(None, text, failed, None);
+    }
+
+    fn say_with_undo(&mut self, text: String, undo: Undo) {
+        self.toast(None, text, false, Some(undo));
+    }
+
+    fn toast(&mut self, key: Option<&'static str>, text: String, failed: bool, undo: Option<Undo>) {
+        if key.is_some() {
+            self.toasts.retain(|t| t.key != key);
+        }
+        self.toasts.push(Toast { key, text, failed, undo, lines: vec![], expanded: false, seen: Duration::ZERO });
+        // Four at most; the oldest goes first, keeping failures until they're read.
+        while self.toasts.len() > 4 {
+            let i = self.toasts.iter().position(|t| !t.failed).unwrap_or(0);
+            self.toasts.remove(i);
+        }
     }
 
     fn is_running(&self, id: &str) -> bool {
@@ -590,37 +617,41 @@ impl App {
         if let Some(rx) = &self.running {
             if let Ok(r) = rx.try_recv() {
                 self.running = None;
-                self.message = Some(match r {
+                let failed = r.is_err();
+                let text = match r {
                     Ok(o) if o.new_issues.is_empty() && o.new_findings.is_empty() => "Checked. Nothing new.".into(),
                     Ok(o) => format!("Checked. {} new problem(s), {} new finding(s).", o.new_issues.len(), o.new_findings.len()),
                     Err(e) => format!("Check failed: {e}"),
-                });
+                };
+                self.toast(Some("check"), text, failed, None);
                 self.reload_state();
             }
         }
         let mut finished = vec![];
         self.actions.retain(|a| match a.rx.try_recv() {
             Ok(r) => {
-                finished.push((a.id.clone(), a.name.clone(), a.after, r));
+                let lines = a.lines.lock().map(|l| l.clone()).unwrap_or_default();
+                finished.push((a.id.clone(), a.name.clone(), a.after, a.opens, lines, r));
                 false
             }
             Err(mpsc::TryRecvError::Empty) => true,
             Err(mpsc::TryRecvError::Disconnected) => false,
         });
-        for (id, name, after, r) in finished {
-            if let Some(o) = self.output.as_mut().filter(|o| o.name == name && o.done.is_none()) {
-                o.done = Some(r.is_ok());
-                // A short success is said in the message bar already; only longer output or a failure stays open.
-                if r.is_ok() && o.lines.lock().map(|l| l.len() <= 3).unwrap_or(true) {
-                    self.output = None;
-                }
-            }
+        for (id, name, after, opens, lines, r) in finished {
+            let failed = r.is_err();
+            let toasts_before = self.toasts.len();
+            let last_before = self.toasts.last().map(|t| t.text.clone());
             match after {
+                After::Recheck if opens => match r {
+                    Ok(_) => self.say(format!("{name}: opened in Windows. Change it there; the next check sees it.")),
+                    Err(e) => self.say(format!("Couldn't open it for {name}: {e}")),
+                },
                 After::Recheck => {
-                    self.message = Some(match r {
+                    let text = match r {
                         Ok(_) => format!("Fixed: {name}. Re-checking."),
-                        Err(e) => format!("Fix failed for {name}: {e}"),
-                    });
+                        Err(e) => format!("Fix failed for {name}: {}", e.trim_start_matches("FAILED: ")),
+                    };
+                    self.toast(Some("check"), text, failed, None);
                     self.start_check(ctx);
                 }
                 After::Optimize => {
@@ -635,35 +666,31 @@ impl App {
                             self.cfg = config::load();
                         }
                     }
-                    self.message = Some(match r {
+                    self.say(match r {
                         Ok(_) => format!("{name}: done."),
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.tweak_states = None;
                     self.startup = None;
                 }
-                After::Activity => {
-                    match r {
-                        Ok(text) => {
-                            let lines: Vec<String> = text.lines().map(str::to_string).collect();
-                            let found = activity::parse(&lines);
-                            self.message = Some(format!(
-                                "Read {} unlock{} and failed sign-in{} from the Security log.",
-                                found.len(),
-                                if found.len() == 1 { "" } else { "s" },
-                                if found.len() == 1 { "" } else { "s" }
-                            ));
-                            self.activity_admin = Some(found);
-                            // What it found is in the Activity list now, so the raw lines aren't needed.
-                            self.output = None;
-                        }
-                        Err(e) => self.message = Some(format!("{name} failed: {}", e.trim_start_matches("FAILED: "))),
+                After::Activity => match r {
+                    Ok(text) => {
+                        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                        let found = activity::parse(&lines);
+                        self.say(format!(
+                            "Read {} unlock{} and failed sign-in{} from the Security log.",
+                            found.len(),
+                            if found.len() == 1 { "" } else { "s" },
+                            if found.len() == 1 { "" } else { "s" }
+                        ));
+                        self.activity_admin = Some(found);
                     }
-                }
+                    Err(e) => self.say(format!("{name} failed: {}", e.trim_start_matches("FAILED: "))),
+                },
                 After::RefreshMaint => {
                     let ok = r.is_ok();
                     if id.starts_with("winget-") {
-                        self.message = Some(match &r {
+                        self.say(match &r {
                             Ok(_) => format!("{name}: done."),
                             Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
@@ -672,7 +699,7 @@ impl App {
                         }
                     }
                     if id.starts_with("temp-") {
-                        self.message = Some(match &r {
+                        self.say(match &r {
                             Ok(out) => format!(
                                 "{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.",
                                 out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")
@@ -682,7 +709,7 @@ impl App {
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
                     }
                     if id == "remove-apps" {
-                        self.message = Some(match &r {
+                        self.say(match &r {
                             Ok(_) => format!("{name}: done."),
                             Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
@@ -711,11 +738,10 @@ impl App {
                             self.scan_leftovers(ctx);
                         }
                     }
-                    // The list goes into the System Restore section, not the message bar or the output panel.
+                    // The list goes into the System Restore section, not a toast.
                     if id == "restore-list" {
                         if let Ok(t) = &r {
                             self.restore_points = Some(restore_points(t));
-                            self.output = None;
                             self.open_sections.insert("restore".into());
                             self.refresh_info(ctx);
                             continue;
@@ -727,12 +753,21 @@ impl App {
                     }
                     // The actions above wrote their own message; the rest say their script's last line.
                     if !(id.starts_with("winget-") || id.starts_with("temp-") || id == "remove-apps") {
-                        self.message = Some(match r {
+                        self.say(match r {
                             Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
                             Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                         });
                     }
                     self.refresh_info(ctx);
+                }
+            }
+            // The toast it just wrote knows whether it worked, rather than guessing from its words, and
+            // carries the script's output when there's more of it than the one-line result.
+            let wrote = self.toasts.len() != toasts_before || self.toasts.last().map(|t| t.text.clone()) != last_before;
+            if let Some(t) = self.toasts.last_mut().filter(|_| wrote) {
+                t.failed = failed;
+                if lines.len() > 1 && !matches!(after, After::Activity) {
+                    t.lines = lines;
                 }
             }
         }
@@ -759,7 +794,7 @@ impl App {
                                 state::log("INFO", format!("Watching removed apps: {}", gone.join(", ")));
                                 self.cfg = config::load();
                             }
-                            Err(e) => self.message = Some(format!("Removed, but couldn't add them to the watch list: {e}")),
+                            Err(e) => self.say(format!("Removed, but couldn't add them to the watch list: {e}")),
                         }
                     }
                 }
@@ -778,10 +813,10 @@ impl App {
                 match r {
                     Ok(Some(path)) => {
                         state::log("INFO", format!("Setup exported to {path}"));
-                        self.message = Some(format!("Setup saved to {path}."));
+                        self.say(format!("Setup saved to {path}."));
                     }
                     Ok(None) => {}
-                    Err(e) => self.message = Some(format!("Couldn't export: {e}")),
+                    Err(e) => self.say(format!("Couldn't export: {e}")),
                 }
             }
         }
@@ -791,7 +826,7 @@ impl App {
                 match r {
                     Ok(Some(found)) => self.import_confirm = Some(found),
                     Ok(None) => {}
-                    Err(e) => self.message = Some(format!("Couldn't import: {e}")),
+                    Err(e) => self.say(format!("Couldn't import: {e}")),
                 }
             }
         }
@@ -820,7 +855,7 @@ impl App {
                 self.gpu_pick_job = None;
                 match r {
                     Ok(p) => self.gpu_picked = p,
-                    Err(e) => self.message = Some(format!("Couldn't open the file picker: {e}")),
+                    Err(e) => self.say(format!("Couldn't open the file picker: {e}")),
                 }
             }
         }
@@ -2263,10 +2298,11 @@ impl App {
                 });
                 if reload {
                     self.cfg = config::load();
-                    self.message = Some(match &self.cfg {
+                    let msg = match &self.cfg {
                         Ok(c) => format!("Loaded {} checks.", c.checks.len()),
                         Err(e) => e.clone(),
-                    });
+                    };
+                    self.say(msg);
                 }
             });
         }
@@ -2468,7 +2504,7 @@ impl App {
                 setting_row(ui, "Start with Windows", "Runs the tray app when you sign in, so checks happen on their own.", |ui| {
                     if toggle(ui, &mut startup) {
                         if let Err(e) = set_startup_entry(startup) {
-                            self.message = Some(e);
+                            self.say(e);
                         }
                         self.startup_enabled = startup_entry_enabled();
                     }
@@ -2476,7 +2512,7 @@ impl App {
                 let mut in_start = start_menu_link().exists();
                 setting_row(ui, "Show in Start menu", "Adds argus to Start and to Windows search, with its icon. Only for your account.", |ui| {
                     if toggle(ui, &mut in_start) {
-                        self.message = Some(match set_start_menu(in_start) {
+                        self.say(match set_start_menu(in_start) {
                             Ok(()) if in_start => "argus is in Start now. Windows search may take a minute to find it.".into(),
                             Ok(()) => "argus is no longer in Start.".into(),
                             Err(e) => format!("Couldn't change the Start menu entry: {e}"),
@@ -2727,24 +2763,26 @@ impl App {
             });
         }
         if let Some(e) = watch {
-            self.message = Some(match config::add_check_table(e.check()) {
+            let msg = match config::add_check_table(e.check()) {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Startup: watching {}", e.name));
                     format!("Watching: {}. argus tells you if it turns back on.", e.name)
                 }
                 Err(err) => format!("Couldn't add the check: {err}"),
-            });
+            };
+            self.say(msg);
         }
         if let Some((e, id)) = unwatch {
-            self.message = Some(match config::remove_check(&id) {
+            let msg = match config::remove_check(&id) {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Startup: stopped watching {}", e.name));
                     format!("Stopped watching: {}.", e.name)
                 }
                 Err(err) => format!("Couldn't remove the check: {err}"),
-            });
+            };
+            self.say(msg);
         }
     }
 
@@ -3129,24 +3167,26 @@ impl App {
             });
         }
         if let Some(t) = unwatch {
-            self.message = Some(match config::remove_check(&format!("tweak-{}", t.id)) {
+            let msg = match config::remove_check(&format!("tweak-{}", t.id)) {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Optimize: stopped watching {}", t.name));
                     format!("Stopped watching: {}. The setting itself is unchanged.", t.name)
                 }
                 Err(e) => format!("Couldn't remove the check: {e}"),
-            });
+            };
+            self.say(msg);
         }
         if let Some(t) = watch {
-            self.message = Some(match config::add_check(&optimize::check_toml(t)) {
+            let msg = match config::add_check(&optimize::check_toml(t)) {
                 Ok(()) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Optimize: watching {}", t.name));
                     format!("Watching: {}. argus tells you if Windows turns it back.", t.name)
                 }
                 Err(e) => format!("Couldn't add the check: {e}"),
-            });
+            };
+            self.say(msg);
         }
         if want.is_some() {
             self.pending = want;
@@ -3199,7 +3239,7 @@ impl App {
         });
         if let Some(from) = restore {
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            self.message = Some(match config::restore_backup(&from) {
+            let msg = match config::restore_backup(&from) {
                 Ok(backup) => {
                     state::log("INFO", format!("Checks restored from backups\\{name}"));
                     self.cfg = config::load();
@@ -3209,7 +3249,8 @@ impl App {
                     }
                 }
                 Err(e) => format!("Couldn't restore the backup: {e}"),
-            });
+            };
+            self.say(msg);
             close = true;
         }
         if close {
@@ -3367,14 +3408,15 @@ impl App {
                     }
                 }
             }
-            self.message = Some(match config::add_check_table(t) {
+            let msg = match config::add_check_table(t) {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Added check: {}", a.name.trim()));
                     format!("Added check: {}. It runs with the next check.", a.name.trim())
                 }
                 Err(e) => format!("Couldn't add the check: {e}"),
-            });
+            };
+            self.say(msg);
             close = true;
         }
         if !close {
@@ -3413,7 +3455,7 @@ impl App {
         });
         if remove {
             let block = config::check_block(&id);
-            self.message = Some(match config::backup_current().and_then(|_| config::remove_check(&id)) {
+            let msg = match config::backup_current().and_then(|_| config::remove_check(&id)) {
                 Ok(true) => {
                     let _ = state::update(|s| {
                         s.results.retain(|r| r.id != id);
@@ -3430,10 +3472,11 @@ impl App {
                 }
                 Ok(false) => format!("{name} wasn't found in checks.toml."),
                 Err(e) => format!("Couldn't remove the check: {e}"),
-            });
-            if let (Some(msg), Some(r)) = (self.message.clone(), self.st.removed_checks.first().filter(|r| r.name == name).cloned()) {
-                if msg.starts_with("Removed: ") {
-                    self.undo = Some((msg, Undo::AddBack(r)));
+            };
+            self.say(msg);
+            if let (Some(t), Some(r)) = (self.toasts.last_mut(), self.st.removed_checks.first().filter(|r| r.name == name).cloned()) {
+                if t.text.starts_with("Removed: ") {
+                    t.undo = Some(Undo::AddBack(r));
                 }
             }
         }
@@ -3490,11 +3533,11 @@ impl App {
             // A new install already has the first preset; only write a different one.
             if preset != config::PRESETS[0].id || current.is_none() {
                 if let Err(e) = config::apply_preset(preset) {
-                    self.message = Some(format!("Couldn't set up the checks: {e}"));
+                    self.say(format!("Couldn't set up the checks: {e}"));
                 }
             }
             if let Err(e) = set_startup_entry(startup) {
-                self.message = Some(e);
+                self.say(e);
             }
             self.startup_enabled = startup_entry_enabled();
             let _ = state::update(|s| {
@@ -3505,8 +3548,8 @@ impl App {
             self.reload_state();
             self.cfg = config::load();
             self.start_check(ctx);
-            if self.message.is_none() {
-                self.message = Some("Running the first check…".into());
+            if self.toasts.is_empty() {
+                self.toast(Some("check"), "Running the first check…".into(), false, None);
             }
         }
     }
@@ -3537,7 +3580,7 @@ impl App {
         });
         if apply {
             let (path, setup) = self.import_confirm.take().unwrap();
-            self.message = Some(match setup::apply(&setup) {
+            let msg = match setup::apply(&setup) {
                 Ok(backup) => {
                     state::log("INFO", format!("Setup imported from {path}"));
                     self.cfg = config::load();
@@ -3548,7 +3591,8 @@ impl App {
                     }
                 }
                 Err(e) => format!("Couldn't import: {e}"),
-            });
+            };
+            self.say(msg);
         }
         if close {
             self.import_confirm = None;
@@ -3578,7 +3622,7 @@ impl App {
             });
         });
         if apply {
-            self.message = Some(match config::apply_preset(p.id) {
+            let msg = match config::apply_preset(p.id) {
                 Ok(backup) => {
                     state::log("INFO", format!("Checks replaced with the {} preset", p.name));
                     self.cfg = config::load();
@@ -3588,49 +3632,122 @@ impl App {
                     }
                 }
                 Err(e) => format!("Couldn't switch checks: {e}"),
-            });
+            };
+            self.say(msg);
         }
         if apply || close {
             self.preset_confirm = None;
         }
     }
 
-    /// The running script's output, newest line at the bottom.
-    fn output_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(o) = &self.output else { return };
-        let lines = o.lines.lock().map(|v| v.clone()).unwrap_or_default();
-        if lines.is_empty() && o.done.is_some() {
+    /// Actions that have been running a while, then results, newest at the bottom, over the page's
+    /// bottom-right corner.
+    fn toasts_overlay(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        // Only time the window is drawn counts, so a result isn't missed while argus is minimised.
+        let dt = now.duration_since(self.toast_tick).min(Duration::from_millis(250));
+        self.toast_tick = now;
+        let running: Vec<usize> = (0..self.actions.len()).filter(|&i| !self.actions[i].hidden && self.actions[i].started.elapsed() >= SHOW_RUNNING_AFTER).collect();
+        // A quick action only gets its result; one that's still going after a moment shows it's running.
+        if let Some(wait) = self.actions.iter().filter(|a| !a.hidden).filter_map(|a| SHOW_RUNNING_AFTER.checked_sub(a.started.elapsed())).min() {
+            ctx.request_repaint_after(wait);
+        }
+        if running.is_empty() && self.toasts.is_empty() {
             return;
         }
-        let mut close = false;
-        egui::Frame::new().stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(10)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (state, color) = match o.done {
-                    None => ("running…", dim()),
-                    Some(true) => ("finished", dim()),
-                    Some(false) => ("failed", signal()),
-                };
-                ui.label(RichText::new(&o.name).color(fg()));
-                ui.label(RichText::new(state).color(color));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if o.done.is_some() && text_button(ui, "×").on_hover_text("Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            if lines.is_empty() {
-                ui.label(RichText::new("No output yet.").color(dim()).size(12.5));
-            } else {
-                egui::ScrollArea::vertical().max_height(150.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
-                    for l in &lines {
-                        ui.add(egui::Label::new(RichText::new(l).monospace().color(dim())).wrap());
+        let width = (ctx.content_rect().width() - 280.0).clamp(240.0, 380.0);
+        let (mut hide, mut close, mut undo, mut toggle) = (None, None, None, None);
+        let mut hovered = vec![false; self.toasts.len()];
+        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -20.0)).show(ctx, |ui| {
+            ui.set_width(width);
+            for &i in &running {
+                let a = &self.actions[i];
+                let last = a.lines.lock().ok().and_then(|l| l.last().cloned());
+                toast_card(ui, false, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&a.name).color(fg()));
+                        ui.label(RichText::new(format!("running  ·  {}", elapsed_text(a.started.elapsed()))).color(dim()).size(12.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "×").on_hover_text("Hide this; it keeps running").clicked() {
+                                hide = Some(i);
+                            }
+                        });
+                    });
+                    if let Some(l) = last {
+                        ui.add(egui::Label::new(RichText::new(l).color(dim()).size(12.5)).truncate());
                     }
                 });
             }
+            for (i, t) in self.toasts.iter().enumerate() {
+                let left = toast_fade(t).saturating_sub(t.seen);
+                ui.scope(|ui| {
+                    if !t.failed {
+                        ui.set_opacity((left.as_secs_f32() / 0.4).min(1.0));
+                    }
+                    hovered[i] = toast_card(ui, t.failed, |ui| {
+                        ui.horizontal_top(|ui| {
+                            fixed_top(ui, (ui.available_width() - 24.0).max(100.0), |ui| {
+                                ui.add(egui::Label::new(RichText::new(&t.text).color(if t.failed { signal() } else { fg() })).wrap());
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                if text_button(ui, "×").on_hover_text("Close").clicked() {
+                                    close = Some(i);
+                                }
+                            });
+                        });
+                        if t.undo.is_some() || !t.lines.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if t.undo.is_some() && text_button(ui, "Undo").clicked() {
+                                    undo = Some(i);
+                                }
+                                if !t.lines.is_empty() {
+                                    if t.undo.is_some() {
+                                        ui.add_space(12.0);
+                                    }
+                                    if text_button(ui, if t.expanded { "Hide details" } else { "Show details" }).clicked() {
+                                        toggle = Some(i);
+                                    }
+                                }
+                            });
+                        }
+                        if t.expanded {
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+                                for l in &t.lines {
+                                    ui.add(egui::Label::new(RichText::new(l).monospace().size(12.0).color(dim())).wrap());
+                                }
+                            });
+                        }
+                    });
+                });
+            }
         });
-        ui.add_space(10.0);
-        if close {
-            self.output = None;
+        if let Some(i) = hide {
+            self.actions[i].hidden = true;
+        }
+        if let Some(i) = toggle {
+            self.toasts[i].expanded = !self.toasts[i].expanded;
+        }
+        for (t, h) in self.toasts.iter_mut().zip(&hovered) {
+            // Reading it, or its details, holds it in place.
+            if !h && !t.expanded {
+                t.seen += dt;
+            }
+        }
+        if let Some(i) = undo {
+            let t = self.toasts.remove(i);
+            if let Some(u) = t.undo {
+                self.run_undo(u);
+            }
+        } else if let Some(i) = close {
+            self.toasts.remove(i);
+        }
+        self.toasts.retain(|t| t.failed || t.seen < toast_fade(t));
+        if self.toasts.iter().any(|t| !t.failed) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if !running.is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -3699,6 +3816,7 @@ impl App {
                 }
             }
             let (id, name, after) = (p.id.clone(), p.name.clone(), p.after);
+            let opens = matches!(p.plan.action, fix::Action::Open { .. });
             let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let (sink, repaint) = (lines.clone(), ctx.clone());
             let rx = spawn_job(ctx, move || {
@@ -3709,9 +3827,7 @@ impl App {
                     repaint.request_repaint();
                 })
             });
-            self.message = Some(format!("Running: {name}…"));
-            self.output = Some(Output { name: name.clone(), lines, done: None });
-            self.actions.push(Running { id, name, after, rx });
+            self.actions.push(Running { id, name, after, rx, started: Instant::now(), lines, opens, hidden: false });
         } else if close {
             self.pending = None;
             self.removing.clear();
@@ -3849,44 +3965,6 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(14.0);
-                if let Some(msg) = self.message.clone() {
-                    let mut do_undo = false;
-                    let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
-                    let failed = is_failure(&msg);
-                    if self.message_since.as_ref().is_none_or(|(m, _)| *m != msg) {
-                        self.message_since = Some((msg.clone(), Instant::now()));
-                    }
-                    // Results fade after a while; failures and anything with Undo stay until dealt with.
-                    if !can_undo && !failed {
-                        let shown = self.message_since.as_ref().map(|(_, t)| t.elapsed()).unwrap_or_default();
-                        if shown >= MESSAGE_FADE {
-                            self.message = None;
-                        } else {
-                            ui.ctx().request_repaint_after(MESSAGE_FADE - shown);
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(msg).color(if failed { signal() } else { fg() }));
-                        if can_undo {
-                            ui.add_space(12.0);
-                            if text_button(ui, "Undo").clicked() {
-                                do_undo = true;
-                            }
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, "×").clicked() {
-                                self.message = None;
-                            }
-                        });
-                    });
-                    if do_undo {
-                        if let Some((_, u)) = self.undo.take() {
-                            self.run_undo(u);
-                        }
-                    }
-                    ui.add_space(8.0);
-                }
-                self.output_panel(ui);
                 if let Err(e) = &self.cfg {
                     ui.label(RichText::new(format!("checks.toml: {e}")).color(signal()));
                     ui.add_space(8.0);
@@ -3934,6 +4012,7 @@ impl eframe::App for App {
         self.add_check_dialog(&ctx);
         self.remove_dialog(&ctx);
         self.welcome_dialog(&ctx);
+        self.toasts_overlay(&ctx);
     }
 }
 
@@ -4761,6 +4840,45 @@ fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
 
 /// How long a result stays in the message bar.
 const MESSAGE_FADE: Duration = Duration::from_secs(8);
+/// A toast with Undo stays a little longer, so there's time to change your mind.
+const UNDO_FADE: Duration = Duration::from_secs(12);
+/// How long an action runs before it gets its own "running" toast.
+const SHOW_RUNNING_AFTER: Duration = Duration::from_secs(2);
+
+fn toast_fade(t: &Toast) -> Duration {
+    if t.undo.is_some() {
+        UNDO_FADE
+    } else {
+        MESSAGE_FADE
+    }
+}
+
+/// One toast's card; true while the pointer is over it.
+fn toast_card(ui: &mut egui::Ui, failed: bool, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let r = egui::Frame::new()
+        .fill(panel())
+        .stroke(Stroke::new(1.0, if failed { signal() } else { line() }))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(14, 10))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(70) })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        })
+        .response;
+    ui.add_space(8.0);
+    ui.rect_contains_pointer(r.rect)
+}
+
+/// "45 s", or "3 min 05 s" once it's past a minute.
+fn elapsed_text(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s} s")
+    } else {
+        format!("{} min {:02} s", s / 60, s % 60)
+    }
+}
 
 /// Whether a message reports something going wrong, so it stays and shows in red.
 fn is_failure(msg: &str) -> bool {
