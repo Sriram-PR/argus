@@ -335,6 +335,7 @@ pub struct App {
     app_updates: Option<Result<Vec<winget::Upgrade>, String>>,
     app_updates_job: Job<Vec<winget::Upgrade>>,
     show_removed_apps: bool,
+    show_other_apps: bool,
     /// Shown while the message it belongs to is.
     undo: Option<(String, Undo)>,
     size: [f32; 2],
@@ -410,6 +411,7 @@ impl App {
             app_updates: None,
             app_updates_job: None,
             show_removed_apps: false,
+            show_other_apps: false,
             undo: None,
             size: default_window_size(),
             maximized: false,
@@ -1386,11 +1388,19 @@ impl App {
         let new_end = now + Dur::days(maint::PAUSE_DAYS);
         let extends = p.end.is_none_or(|end| !p.active() || new_end - end >= Dur::hours(12));
         let pausing = self.is_running("pause-updates");
-        let (open, act) = section_row(ui, &mut self.open_sections, "windows-update", "Windows Update", &summary, if bad { signal() } else { dim() }, (extends && !pausing).then_some("Pause 35 days"));
+        let (open, act) = section_row(
+            ui,
+            &mut self.open_sections,
+            "windows-update",
+            "Windows Update",
+            &summary,
+            if bad { signal() } else { dim() },
+            (extends && !pausing).then_some(if p.active() { "Extend pause" } else { "Pause 35 days" }),
+        );
         if act {
             self.pending = Some(Pending {
                 id: "pause-updates".into(),
-                name: format!("Pause Windows Update until {}", new_end.format("%d %b %Y")),
+                name: if p.active() { format!("Extend the Windows Update pause to {}", new_end.format("%d %b %Y")) } else { format!("Pause Windows Update until {}", new_end.format("%d %b %Y")) },
                 kind: "MAINT",
                 plan: fix::Plan {
                     summary: format!(
@@ -2782,9 +2792,10 @@ impl App {
                 let removed = apps::PREINSTALLED
                     .iter()
                     .filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names)))
-                    .count()
-                    + watched.iter().chain(unwatched.iter()).filter(|w| !apps::PREINSTALLED.iter().any(|p| matches(w, p.names))).count();
-                format!("{} installed  ·  {removed} removed", apps::present(installed).len())
+                    .count();
+                let others = watched.iter().chain(unwatched.iter()).filter(|w| !apps::PREINSTALLED.iter().any(|p| matches(w, p.names))).count();
+                let others = if others == 0 { String::new() } else { format!("  ·  {others} other app{} you watch", if others == 1 { "" } else { "s" }) };
+                format!("{} installed  ·  {removed} removed{others}", apps::present(installed).len())
             }
         };
         let removing = self.is_running("remove-apps");
@@ -2822,8 +2833,6 @@ impl App {
                             .filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && (watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names))))
                             .count();
                         for installed_pass in [true, false] {
-                            // `used` is complete after the installed pass, so apps outside argus's list can be counted here.
-                            let removed_count = removed_count + if installed_pass { 0 } else { watched.iter().chain(unwatched.iter()).filter(|w| !used.contains(*w)).count() };
                             if !installed_pass && removed_count > 0 {
                                 ui.add_space(6.0);
                                 if bordered_button(ui, &if self.show_removed_apps { format!("Hide {removed_count} removed") } else { format!("Show {removed_count} removed") }).clicked() {
@@ -2906,7 +2915,15 @@ impl App {
                 let mut others: Vec<(String, bool)> =
                     watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
                 others.sort_by_key(|(p, _)| p.to_lowercase());
-                if !others.is_empty() && self.show_removed_apps {
+                if !others.is_empty() {
+                    // Kept apart from the list above: these aren't preinstalled, they're apps you chose to watch.
+                    toolbar(ui, &format!("{} other app{} you watch, from your checks.toml, not preinstalled", others.len(), if others.len() == 1 { "" } else { "s" }), |ui| {
+                        if bordered_button(ui, if self.show_other_apps { "Hide" } else { "Show" }).clicked() {
+                            self.show_other_apps = !self.show_other_apps;
+                        }
+                    });
+                }
+                if !others.is_empty() && self.show_other_apps {
                     {
                         for (part, on) in &others {
                             let plain = part.replace('\\', "");

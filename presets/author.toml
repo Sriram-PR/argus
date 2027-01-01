@@ -26,7 +26,7 @@
 
 [watch]
 # Store apps removed during the cleanup. Used by the app-install log watcher.
-removed_store_apps = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|GIMP|Slack|OneDrive'
+removed_store_apps = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|Slack|OneDrive'
 
 # ---------- Updates and app installs ----------
 [[check]]
@@ -272,7 +272,7 @@ id = "removed-store"
 name = "Removed Store apps stay removed"
 group = "Removed apps"
 kind = "store_apps_absent"
-pattern = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|GIMP|Slack|OneDrive'
+pattern = 'YourPhone|CrossDevice|MSTeams|MicrosoftTeams|MicrosoftFamily|StickyNotes|Clipchamp|BingNews|BingWeather|BingSearch|FeedbackHub|GetHelp|MicrosoftOfficeHub|PowerAutomate|DevHome|Todos|OutlookForWindows|ZuneMusic|QuickAssist|Slack|OneDrive'
 note = "Fix removes them for all accounts and from the default apps for new accounts."
 
 [[check]]
