@@ -105,7 +105,11 @@ pub fn startup_folder(scope: &str) -> (std::path::PathBuf, String) {
 }
 
 pub fn expand_env(s: &str) -> String {
-    let re = Regex::new(r"%([^%]+)%").unwrap();
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"%([^%]+)%").unwrap());
     re.replace_all(s, |c: &regex::Captures| std::env::var(&c[1]).unwrap_or_else(|_| c[0].to_string())).into_owned()
 }
 
