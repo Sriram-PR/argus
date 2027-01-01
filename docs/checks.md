@@ -98,6 +98,8 @@ The `[watch]` section tells argus which Store apps you removed on purpose. It re
 removed_store_apps = 'MicrosoftTeams|Clipchamp|BingNews'
 ```
 
+It's a regex on the package name, so a short part like `BingNews` matches any name that contains it. Apps argus removes itself are added as whole names, like `^Microsoft\.People$`, so they don't also match a longer name such as `Microsoft.PeopleExperienceHost`.
+
 ## When a setting changes on purpose
 
 If you change a watched setting yourself, update its check (or mute it from Checks). Otherwise argus keeps reporting it as changed.

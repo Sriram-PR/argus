@@ -265,23 +265,39 @@ fn with_check(text: &str, check: &str) -> Result<String, String> {
 
 const REMOVED_CHECK: &str = "removed-store";
 
-/// Adds Store apps argus removed to the `[watch]` list and to the "Removed Store apps stay removed"
-/// check, creating either if missing, so argus reports it when Windows brings one back.
-pub fn watch_removed_apps(names: &[String]) -> Result<(), String> {
+/// Adds pattern parts to the `[watch]` list and to the "Removed Store apps stay removed" check,
+/// creating either if missing, so argus reports it when Windows brings one back. Parts for apps
+/// argus removed come from [`name_pattern`]; Watch again passes back a part exactly as it was.
+pub fn watch_removed_apps(parts: &[String]) -> Result<(), String> {
     let path = checks_file();
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let out = with_removed_apps(&text, names);
+    let out = with_removed_apps(&text, parts);
     parse(&out)?;
     std::fs::write(&path, out).map_err(|e| e.to_string())
 }
 
-fn merged_pattern(old: &str, names: &[String]) -> String {
+/// The pattern part for one package name: the whole name, so Microsoft.People doesn't also match
+/// Microsoft.PeopleExperienceHost.
+pub fn name_pattern(name: &str) -> String {
+    format!("^{}$", regex::escape(name))
+}
+
+/// A pattern part as people read it: Microsoft.People for ^Microsoft\.People$.
+pub fn plain_part(part: &str) -> String {
+    part.trim_start_matches('^').trim_end_matches('$').replace('\\', "")
+}
+
+fn merged_pattern(old: &str, add: &[String]) -> String {
     let mut parts: Vec<String> = old.split('|').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
-    for n in names {
-        // A name with a backslash is a part of the pattern already, like one Stop watching took out.
-        let escaped = if n.contains('\\') { n.clone() } else { regex::escape(n) };
-        if !parts.iter().any(|p| p == n || *p == escaped) {
-            parts.push(escaped);
+    for a in add {
+        if parts.contains(a) {
+            continue;
+        }
+        // Before whole-name parts, removing an app wrote it unanchored; upgrade that part in place.
+        let bare = a.strip_prefix('^').and_then(|b| b.strip_suffix('$'));
+        match parts.iter_mut().find(|p| Some(p.as_str()) == bare) {
+            Some(p) => *p = a.clone(),
+            None => parts.push(a.clone()),
         }
     }
     parts.join("|")
@@ -499,28 +515,43 @@ mod tests {
 
     #[test]
     fn removed_apps_are_watched() {
-        let names = vec!["Microsoft.Copilot".to_string(), "MSTeams".to_string()];
+        let names: Vec<String> = ["Microsoft.Copilot", "MSTeams"].iter().map(|n| name_pattern(n)).collect();
         let base = "[settings]\ninterval_minutes = 60\n\n[watch]\nremoved_store_apps = ''\n\n[[check]]\nid = \"a\"\nname = \"A\"\ngroup = \"G\"\nkind = \"process_absent\"\nprocess = \"x\"\n";
         let out = with_removed_apps(base, &names);
         let cfg = parse(&out).unwrap();
-        assert_eq!(cfg.watch.removed_store_apps, r"Microsoft\.Copilot|MSTeams");
-        assert!(cfg.checks.iter().any(|c| c.id == "removed-store" && matches!(&c.kind, Kind::StoreAppsAbsent { pattern } if pattern == r"Microsoft\.Copilot|MSTeams")));
+        assert_eq!(cfg.watch.removed_store_apps, r"^Microsoft\.Copilot$|^MSTeams$");
+        assert!(cfg.checks.iter().any(|c| c.id == "removed-store" && matches!(&c.kind, Kind::StoreAppsAbsent { pattern } if pattern == r"^Microsoft\.Copilot$|^MSTeams$")));
         // Running it again with one more app extends both lists instead of adding a second check.
-        let again = with_removed_apps(&out, &["MSTeams".to_string(), "Clipchamp.Clipchamp".to_string()]);
+        let again = with_removed_apps(&out, &[name_pattern("MSTeams"), name_pattern("Clipchamp.Clipchamp")]);
         let cfg = parse(&again).unwrap();
         assert_eq!(cfg.checks.iter().filter(|c| c.id == "removed-store").count(), 1);
-        assert_eq!(cfg.watch.removed_store_apps, r"Microsoft\.Copilot|MSTeams|Clipchamp\.Clipchamp");
-        assert_eq!(watched_removed_apps(&cfg), vec![r"Microsoft\.Copilot", "MSTeams", r"Clipchamp\.Clipchamp"]);
+        assert_eq!(watched_removed_apps(&cfg), vec![r"^Microsoft\.Copilot$", "^MSTeams$", r"^Clipchamp\.Clipchamp$"]);
         // Unwatching takes it out of both; the last one takes the check with it.
-        let one = without_removed_app(&again, "MSTeams");
-        assert_eq!(watched_removed_apps(&parse(&one).unwrap()), vec![r"Microsoft\.Copilot", r"Clipchamp\.Clipchamp"]);
-        let none = without_removed_app(&without_removed_app(&one, r"Microsoft\.Copilot"), r"Clipchamp\.Clipchamp");
+        let one = without_removed_app(&again, "^MSTeams$");
+        assert_eq!(watched_removed_apps(&parse(&one).unwrap()), vec![r"^Microsoft\.Copilot$", r"^Clipchamp\.Clipchamp$"]);
+        let none = without_removed_app(&without_removed_app(&one, r"^Microsoft\.Copilot$"), r"^Clipchamp\.Clipchamp$");
         let cfg = parse(&none).unwrap();
         assert!(cfg.watch.removed_store_apps.is_empty() && !cfg.checks.iter().any(|c| c.id == "removed-store"));
         assert!(cfg.checks.iter().any(|c| c.id == "a"));
-        // Watch again puts the part back as it was, not escaped twice.
-        let back = parse(&with_removed_apps(&none, &[r"Microsoft\.Copilot".to_string()])).unwrap();
-        assert_eq!(watched_removed_apps(&back), vec![r"Microsoft\.Copilot"]);
+        // Watch again puts a part back exactly as it was, a hand-written fragment included.
+        let back = parse(&with_removed_apps(&none, &[r"^Microsoft\.Copilot$".to_string(), "StickyNotes".to_string()])).unwrap();
+        assert_eq!(watched_removed_apps(&back), vec![r"^Microsoft\.Copilot$", "StickyNotes"]);
+    }
+
+    #[test]
+    fn whole_name_parts_match_only_that_app() {
+        let re = regex::Regex::new(&name_pattern("Microsoft.People")).unwrap();
+        assert!(re.is_match("Microsoft.People"));
+        assert!(!re.is_match("Microsoft.PeopleExperienceHost"));
+        assert!(!re.is_match("MicrosoftXPeople"), "the dot is literal");
+        assert_eq!(plain_part(r"^Microsoft\.People$"), "Microsoft.People");
+        assert_eq!(plain_part("StickyNotes"), "StickyNotes");
+    }
+
+    #[test]
+    fn an_older_unanchored_part_is_upgraded_not_doubled() {
+        assert_eq!(merged_pattern(r"GetHelp|Microsoft\.People", &[name_pattern("Microsoft.People")]), r"GetHelp|^Microsoft\.People$");
+        assert_eq!(merged_pattern(r"^Microsoft\.People$", &[name_pattern("Microsoft.People")]), r"^Microsoft\.People$");
     }
 
     #[test]
@@ -674,16 +705,16 @@ mod tests {
     }
 
     #[test]
-    fn merged_pattern_escapes_and_dedupes() {
-        assert_eq!(merged_pattern("", &["A.B".into()]), r"A\.B");
-        assert_eq!(merged_pattern(r" A\.B | | C ", &["A.B".into(), "C".into(), "D+".into()]), r"A\.B|C|D\+");
+    fn merged_pattern_dedupes_and_trims() {
+        assert_eq!(merged_pattern("", &[name_pattern("A.B")]), r"^A\.B$");
+        assert_eq!(merged_pattern(r" ^A\.B$ | | C ", &[name_pattern("A.B"), "C".into(), name_pattern("D+")]), r"^A\.B$|C|^D\+$");
     }
 
     #[test]
     fn watch_section_is_created_when_missing() {
-        let out = with_removed_apps(TWO, &["Clipchamp.Clipchamp".into()]);
+        let out = with_removed_apps(TWO, &[name_pattern("Clipchamp.Clipchamp")]);
         let cfg = parse(&out).unwrap();
-        assert_eq!(cfg.watch.removed_store_apps, r"Clipchamp\.Clipchamp");
+        assert_eq!(cfg.watch.removed_store_apps, r"^Clipchamp\.Clipchamp$");
         assert_eq!(ids(&out), ["a", "b", "removed-store"]);
         let empty = parse(&with_removed_apps("", &["X".into()])).unwrap();
         assert_eq!(watched_removed_apps(&empty), ["X"]);

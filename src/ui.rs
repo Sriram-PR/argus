@@ -496,7 +496,7 @@ impl App {
 
     /// Stops or restarts watching removed apps, by their parts of the pattern, with Undo for the other.
     fn set_app_watch(&mut self, parts: &[String], on: bool) {
-        let plain = parts.iter().map(|p| p.replace('\\', "")).collect::<Vec<_>>().join(", ");
+        let plain = parts.iter().map(|p| config::plain_part(p)).collect::<Vec<_>>().join(", ");
         let result = if on { config::watch_removed_apps(parts) } else { parts.iter().try_for_each(|p| config::unwatch_removed_app(p)) };
         match result {
             Ok(()) => {
@@ -832,7 +832,8 @@ impl App {
                 if let (Ok(now), false) = (&r, self.removing.is_empty()) {
                     let gone: Vec<String> = self.removing.drain(..).filter(|n| !now.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
                     if !gone.is_empty() {
-                        match config::watch_removed_apps(&gone) {
+                        let parts: Vec<String> = gone.iter().map(|n| config::name_pattern(n)).collect();
+                        match config::watch_removed_apps(&parts) {
                             Ok(()) => {
                                 state::log("INFO", format!("Watching removed apps: {}", gone.join(", ")));
                                 self.cfg = config::load();
@@ -3123,7 +3124,7 @@ impl App {
                 if !others.is_empty() && self.show_other_apps {
                     {
                         for (part, on) in &others {
-                            let plain = part.replace('\\', "");
+                            let plain = config::plain_part(part);
                             list_row(ui, |ui| {
                                 ui.add(egui::Label::new(RichText::new(&plain).color(dim())).truncate()).on_hover_text(part);
                                 ui.label(RichText::new(if *on { "removed, watched" } else { "removed, not watched" }).color(dim()).size(12.5));
