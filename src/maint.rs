@@ -198,6 +198,17 @@ pub fn pause() -> Pause {
     Pause { start: reg_time("PauseUpdatesStartTime"), end: reg_time("PauseUpdatesExpiryTime") }
 }
 
+/// How long `pause_script` pauses for: the longest Windows Settings offers.
+pub const PAUSE_DAYS: i64 = 35;
+
+/// Pauses Windows Update from now until `PAUSE_DAYS` from now, by writing the same six values Windows
+/// Settings writes when you pause (all updates, feature updates and quality updates). Needs admin.
+pub fn pause_script() -> String {
+    format!(
+        "$k = 'HKLM:\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings'\n$now = (Get-Date).ToUniversalTime()\n$start = $now.ToString('yyyy-MM-ddTHH:mm:ssZ')\n$end = $now.AddDays({PAUSE_DAYS}).ToString('yyyy-MM-ddTHH:mm:ssZ')\nforeach ($n in 'PauseUpdatesStartTime', 'PauseFeatureUpdatesStartTime', 'PauseQualityUpdatesStartTime') {{ Set-ItemProperty -LiteralPath $k -Name $n -Value $start -Type String }}\nforeach ($n in 'PauseUpdatesExpiryTime', 'PauseFeatureUpdatesEndTime', 'PauseQualityUpdatesEndTime') {{ Set-ItemProperty -LiteralPath $k -Name $n -Value $end -Type String }}\n\"paused until $($now.AddDays({PAUSE_DAYS}).ToLocalTime().ToString('dd MMM yyyy HH:mm'))\""
+    )
+}
+
 pub fn install_mode() -> String {
     let au = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
     if matches!(reg_read(au, "NoAutoUpdate"), Some(RegVal::Int(1))) {
@@ -234,6 +245,23 @@ pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<St
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pause_script_writes_all_six_values_35_days_apart() {
+        // Run against a throwaway key under HKCU instead of the real one under HKLM.
+        let key = format!(r"HKCU:\Software\argus-pause-test-{}", std::process::id());
+        let script = pause_script().replace(r"HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", &key);
+        let read = "foreach ($n in 'PauseUpdatesStartTime','PauseFeatureUpdatesStartTime','PauseQualityUpdatesStartTime','PauseUpdatesExpiryTime','PauseFeatureUpdatesEndTime','PauseQualityUpdatesEndTime') { (Get-ItemProperty -LiteralPath $k).$n }";
+        let full = format!("New-Item -Path '{key}' -Force | Out-Null\n{script}\n{read}\nRemove-Item -LiteralPath '{key}' -Recurse -Force");
+        let out = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &full]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert!(lines[0].starts_with("paused until "), "{text}");
+        let times: Vec<Time> = lines[1..].iter().map(|l| Time::parse(l).unwrap_or_else(|| panic!("not a time: {l}"))).collect();
+        assert_eq!(times.len(), 6);
+        assert!(times[..3].iter().all(|t| *t == times[0]) && times[3..].iter().all(|t| *t == times[3]));
+        assert_eq!((times[3] - times[0]).num_days(), PAUSE_DAYS);
+    }
+
     #[test]
     fn hardware_summary_counts_errors_after_the_last_check() {
         let t = |s: &str| Time::parse(s).unwrap();

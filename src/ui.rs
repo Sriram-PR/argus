@@ -1382,12 +1382,35 @@ impl App {
             }
             _ => ("Not paused".to_string(), false),
         };
-        let (open, act) = section_row(ui, &mut self.open_sections, "windows-update", "Windows Update", &summary, if bad { signal() } else { dim() }, Some("Open"));
+        // Offered only when it would move the end later, so it can never shorten a pause.
+        let new_end = now + Dur::days(maint::PAUSE_DAYS);
+        let extends = p.end.is_none_or(|end| !p.active() || new_end - end >= Dur::hours(12));
+        let pausing = self.is_running("pause-updates");
+        let (open, act) = section_row(ui, &mut self.open_sections, "windows-update", "Windows Update", &summary, if bad { signal() } else { dim() }, (extends && !pausing).then_some("Pause 35 days"));
         if act {
-            let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
+            self.pending = Some(Pending {
+                id: "pause-updates".into(),
+                name: format!("Pause Windows Update until {}", new_end.format("%d %b %Y")),
+                kind: "MAINT",
+                plan: fix::Plan {
+                    summary: format!(
+                        "Pauses Windows Update from now until {}, {} days away, the longest Windows Settings offers. It writes the same pause values Windows Settings does. Windows updates, including security updates, wait until then or until you resume them in Windows Update.",
+                        new_end.format("%d %b %Y %H:%M"),
+                        maint::PAUSE_DAYS
+                    ),
+                    action: fix::Action::Script { script: maint::pause_script(), admin: true },
+                },
+                wait_minutes: 2,
+                after: After::RefreshMaint,
+            });
         }
         if open {
             section_body(ui, |ui| {
+                toolbar(ui, "Resuming, or pausing for less, is done in Windows' own settings.", |ui| {
+                    if bordered_button(ui, "Open Windows Update").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:windowsupdate").spawn();
+                    }
+                });
                 if let (Some(start), true) = (p.start, p.active()) {
                     kv(ui, "Paused since", &start.format("%d %b %Y").to_string(), false);
                 }
