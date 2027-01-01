@@ -859,20 +859,10 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            let title = ui.painter().layout_no_wrap(TITLE.to_string(), semibold(18.0), fg());
-            // The mark is centred on the name's height, so the two sit on one line.
-            let (row, _) = ui.allocate_exact_size(Vec2::new(10.0, title.size().y), Sense::hover());
-            ui.painter().rect_filled(egui::Rect::from_center_size(row.center(), Vec2::splat(10.0)), CornerRadius::ZERO, signal());
-            ui.add_space(4.0);
-            ui.label(RichText::new(TITLE).font(semibold(18.0)).color(fg()));
-        });
         // In a short window the items shrink, down to a size that's still easy to click, so all nine
         // stay above Check now.
-        let tight = ui.available_height() < 26.0 + 9.0 * 36.0 + 60.0;
-        ui.add_space(if tight { 10.0 } else { 26.0 });
+        let tight = ui.available_height() < 9.0 * 36.0 + 60.0;
+        ui.add_space(if tight { 0.0 } else { 4.0 });
         let item_h = ((ui.available_height() - 60.0) / 9.0).clamp(28.0, 36.0);
         let nf = self.st.counts().2;
         for (t, glyph) in [
@@ -1236,7 +1226,9 @@ impl App {
                 continue;
             }
             let fine = items.iter().all(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status == Status::Ok));
-            let w = ui.available_width();
+            // Rows sit 8 px in on both sides, like the group's heading and every other section's contents.
+            let full_w = ui.available_width();
+            let w = full_w - 16.0;
             // Tweaks' watch checks are written to the "optimize" group, from before the section was renamed.
             let mut title = if g.eq_ignore_ascii_case("optimize") { "Tweaks".to_string() } else { g.to_string() };
             if let Some(f) = title.get_mut(..1) {
@@ -1250,7 +1242,10 @@ impl App {
                 }
             } else {
                 ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(&title).font(semibold(14.5)).color(fg())));
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&title).font(semibold(14.5)).color(fg()));
+                });
                 ui.add_space(4.0);
             }
             for c in items {
@@ -1263,7 +1258,8 @@ impl App {
                     (_, Some(Status::Changed)) => ("changed", signal()),
                     (_, Some(Status::CantCheck)) => ("can't check", signal()),
                 };
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(full_w, ROW_H), Sense::hover());
+                let rect = rect.shrink2(Vec2::new(8.0, 0.0));
                 // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
                 let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
@@ -1302,7 +1298,8 @@ impl App {
                 resp.on_hover_text(tip);
             }
             for r in gone {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(full_w, ROW_H), Sense::hover());
+                let rect = rect.shrink2(Vec2::new(8.0, 0.0));
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                 let name_w = (w * 0.42).max(200.0);
                 fixed(&mut row, name_w, |ui| {
@@ -2692,7 +2689,9 @@ impl App {
                         });
                         row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             fixed(ui, 30.0, |ui| {
-                                ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { fg() } else { dim() }));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { fg() } else { dim() }));
+                                });
                             });
                             let label = if e.enabled { "Turn off" } else { "Turn on" };
                             if !busy && text_button(ui, label).clicked() {
@@ -3723,12 +3722,15 @@ impl App {
 impl App {
     fn title_bar(&self, ui: &mut egui::Ui) {
         use egui::ViewportCommand;
-        const HEIGHT: f32 = 22.0;
-        const CONTROL_WIDTH: f32 = 38.0;
+        const HEIGHT: f32 = 32.0;
+        const CONTROL_WIDTH: f32 = 46.0;
         egui::Panel::top("compact-title-bar").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel())).show(ui, |ui| {
             let rect = ui.max_rect();
             let painter = ui.painter();
-            painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, line()));
+            let name = painter.layout_no_wrap(TITLE.to_string(), semibold(13.5), fg());
+            let mark = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(8.0));
+            painter.rect_filled(mark, CornerRadius::ZERO, signal());
+            painter.galley(egui::pos2(mark.right() + 8.0, rect.center().y - name.size().y / 2.0), name, fg());
             let drag_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 4.0, rect.top() + 3.0), egui::pos2(rect.right() - 3.0 * CONTROL_WIDTH, rect.bottom() - 1.0));
             let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
             if drag.double_clicked() {
@@ -3736,7 +3738,6 @@ impl App {
             } else if drag.drag_started() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
-            // The name and mark are in the sidebar right below, so the bar only holds the window buttons.
             for index in 0..3 {
                 let left = rect.right() - (3 - index) as f32 * CONTROL_WIDTH;
                 let button = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(CONTROL_WIDTH, HEIGHT));
@@ -3833,92 +3834,97 @@ impl eframe::App for App {
         egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel()).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
             self.sidebar(ui);
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(Margin { left: 36, right: 14, top: 22, bottom: 18 })).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(fg()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(scroll_strip(ui));
-                    if circle_button(ui, "?", 13.0).on_hover_text(format!("Help for {}: opens the guide on GitHub", self.tab.title())).clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(self.tab.help_url()).spawn();
-                    }
-                });
-            });
-            ui.add_space(14.0);
-            if let Some(msg) = self.message.clone() {
-                let mut do_undo = false;
-                let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
-                let failed = is_failure(&msg);
-                if self.message_since.as_ref().is_none_or(|(m, _)| *m != msg) {
-                    self.message_since = Some((msg.clone(), Instant::now()));
-                }
-                // Results fade after a while; failures and anything with Undo stay until dealt with.
-                if !can_undo && !failed {
-                    let shown = self.message_since.as_ref().map(|(_, t)| t.elapsed()).unwrap_or_default();
-                    if shown >= MESSAGE_FADE {
-                        self.message = None;
-                    } else {
-                        ui.ctx().request_repaint_after(MESSAGE_FADE - shown);
-                    }
-                }
+        // The title bar and sidebar form one frame in the sidebar's colour, with the page set into it
+        // under a rounded corner, so there's no separate strip or line along the top.
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(panel())).show(ui, |ui| {
+            egui::Frame::new().fill(bg()).corner_radius(CornerRadius { nw: 10, ne: 0, sw: 0, se: 0 }).inner_margin(Margin { left: 36, right: 14, top: 22, bottom: 18 }).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).color(if failed { signal() } else { fg() }));
-                    if can_undo {
-                        ui.add_space(12.0);
-                        if text_button(ui, "Undo").clicked() {
-                            do_undo = true;
-                        }
-                    }
+                    ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(fg()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if text_button(ui, "×").clicked() {
-                            self.message = None;
+                        ui.add_space(scroll_strip(ui));
+                        if circle_button(ui, "?", 13.0).on_hover_text(format!("Help for {}: opens the guide on GitHub", self.tab.title())).clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(self.tab.help_url()).spawn();
                         }
                     });
                 });
-                if do_undo {
-                    if let Some((_, u)) = self.undo.take() {
-                        self.run_undo(u);
+                ui.add_space(14.0);
+                if let Some(msg) = self.message.clone() {
+                    let mut do_undo = false;
+                    let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
+                    let failed = is_failure(&msg);
+                    if self.message_since.as_ref().is_none_or(|(m, _)| *m != msg) {
+                        self.message_since = Some((msg.clone(), Instant::now()));
                     }
-                }
-                ui.add_space(8.0);
-            }
-            self.output_panel(ui);
-            if let Err(e) = &self.cfg {
-                ui.label(RichText::new(format!("checks.toml: {e}")).color(signal()));
-                ui.add_space(8.0);
-            }
-            match self.tab {
-                Tab::Log => self.log_page(ui),
-                tab => {
-                    // When the page fits and there's no scroll bar, the bar's strip is left empty anyway, so the
-                    // right edge stays level with the (?) above and doesn't jump when a section opens.
-                    let strip = scroll_strip(ui);
-                    let bar_id = egui::Id::unique(("page-scrolls", tab.title()));
-                    let scrolls = ui.ctx().data(|d| d.get_temp::<bool>(bar_id)).unwrap_or(false);
-                    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        if !scrolls {
-                            ui.set_max_width(ui.available_width() - strip);
+                    // Results fade after a while; failures and anything with Undo stay until dealt with.
+                    if !can_undo && !failed {
+                        let shown = self.message_since.as_ref().map(|(_, t)| t.elapsed()).unwrap_or_default();
+                        if shown >= MESSAGE_FADE {
+                            self.message = None;
+                        } else {
+                            ui.ctx().request_repaint_after(MESSAGE_FADE - shown);
                         }
-                        match tab {
-                            Tab::Home => self.overview_page(ui),
-                            Tab::Checks => self.checks_page(ui),
-                            Tab::Findings => self.findings_page(ui),
-                            Tab::Apps => self.apps_page(ui),
-                            Tab::System => {
-                                self.maintenance_page(ui);
-                                self.cleanup_page(ui);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(msg).color(if failed { signal() } else { fg() }));
+                        if can_undo {
+                            ui.add_space(12.0);
+                            if text_button(ui, "Undo").clicked() {
+                                do_undo = true;
                             }
-                            Tab::Tweaks => self.optimize_page(ui),
-                            Tab::Activity => self.activity_page(ui),
-                            _ => self.settings_page(ui),
                         }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "×").clicked() {
+                                self.message = None;
+                            }
+                        });
                     });
-                    let now_scrolls = out.content_size.y > out.inner_rect.height() + 1.0;
-                    if now_scrolls != scrolls {
-                        ui.ctx().data_mut(|d| d.insert_temp(bar_id, now_scrolls));
-                        ui.ctx().request_repaint();
+                    if do_undo {
+                        if let Some((_, u)) = self.undo.take() {
+                            self.run_undo(u);
+                        }
+                    }
+                    ui.add_space(8.0);
+                }
+                self.output_panel(ui);
+                if let Err(e) = &self.cfg {
+                    ui.label(RichText::new(format!("checks.toml: {e}")).color(signal()));
+                    ui.add_space(8.0);
+                }
+                match self.tab {
+                    Tab::Log => self.log_page(ui),
+                    tab => {
+                        // When the page fits and there's no scroll bar, the bar's strip is left empty anyway, so the
+                        // right edge stays level with the (?) above and doesn't jump when a section opens.
+                        let strip = scroll_strip(ui);
+                        let bar_id = egui::Id::unique(("page-scrolls", tab.title()));
+                        let scrolls = ui.ctx().data(|d| d.get_temp::<bool>(bar_id)).unwrap_or(false);
+                        let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            if !scrolls {
+                                ui.set_max_width(ui.available_width() - strip);
+                            }
+                            match tab {
+                                Tab::Home => self.overview_page(ui),
+                                Tab::Checks => self.checks_page(ui),
+                                Tab::Findings => self.findings_page(ui),
+                                Tab::Apps => self.apps_page(ui),
+                                Tab::System => {
+                                    self.maintenance_page(ui);
+                                    self.cleanup_page(ui);
+                                }
+                                Tab::Tweaks => self.optimize_page(ui),
+                                Tab::Activity => self.activity_page(ui),
+                                _ => self.settings_page(ui),
+                            }
+                        });
+                        let now_scrolls = out.content_size.y > out.inner_rect.height() + 1.0;
+                        if now_scrolls != scrolls {
+                            ui.ctx().data_mut(|d| d.insert_temp(bar_id, now_scrolls));
+                            ui.ctx().request_repaint();
+                        }
                     }
                 }
-            }
+            });
         });
         self.confirm_dialog(&ctx);
         self.app_picker(&ctx);
@@ -4587,9 +4593,11 @@ fn section_row(ui: &mut egui::Ui, open_set: &mut std::collections::HashSet<Strin
 
 /// An opened section's details, indented under its name.
 fn section_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    // In by 8 px on both sides, the same as the section's heading, so contents end under its arrow.
     ui.horizontal_top(|ui| {
         ui.add_space(8.0);
         ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width() - 8.0);
             add(ui);
         });
     });
@@ -4735,8 +4743,8 @@ fn toolbar(ui: &mut egui::Ui, note: &str, buttons: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(RichText::new(note).color(dim()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // The section's line has its open/close arrow here.
-            ui.add_space(37.0);
+            // Lines up with the section line's own button, which sits left of its open/close arrow.
+            ui.add_space(29.0);
             buttons(ui);
         });
     });
