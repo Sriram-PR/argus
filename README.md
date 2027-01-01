@@ -37,6 +37,15 @@ Checking is read-only. argus changes nothing unless you press a button and confi
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 
+### Other languages
+
+argus has been tested on English Windows only, and its window is in English. Most of what it reads is language-independent: registry values, services, event IDs and their data fields. A few findings are read from the text of Windows' own messages, which Windows writes in its display language. On Windows in another language these may be less accurate:
+
+- a Store app that Windows reinstalled may be missed,
+- the name of a graphics driver that stopped responding shows as *unknown*.
+
+If your Windows is in another language, help is welcome: open an issue with the text of such an event from Event Viewer (Windows Logs > System, or Applications and Services Logs > Microsoft > Windows > AppXDeployment-Server for Store installs), and argus can learn to read it. Translations of argus's own window are welcome too.
+
 ## Docs
 
 - [Installing, updating and removing](docs/install.md)
