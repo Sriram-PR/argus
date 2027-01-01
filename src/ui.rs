@@ -965,21 +965,31 @@ impl App {
             ui.label(RichText::new(line).size(15.0).color(fg()));
         }
         let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
+        // Fixed columns, so the buttons line up whatever the length of each problem's text.
+        let w = ui.available_width();
+        let action_w = 150.0;
+        let name_w = ((w - action_w) * 0.45).clamp(160.0, 360.0);
         for (c, r) in problems.iter().take(3) {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&c.name).size(15.0).color(fg()));
-                ui.label(RichText::new(&r.detail).color(dim()));
-                ui.add_space(8.0);
-                if r.status == Status::Changed {
-                    if let Some(plan) = fix::plan(c, r) {
-                        if ui.add_enabled(!busy, flat_button("Fix", false)).on_hover_text(&plan.summary).clicked() {
-                            want = Some(Pending { id: c.id.clone(), name: c.name.clone(), kind: "FIX", plan, wait_minutes: 10, after: After::Recheck });
+            ui.allocate_ui_with_layout(Vec2::new(w, 34.0), Layout::left_to_right(Align::Center), |ui| {
+                fixed(ui, name_w, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&c.name).size(15.0).color(fg())).truncate());
+                });
+                fixed(ui, (w - action_w - name_w - 2.0 * ui.spacing().item_spacing.x).max(60.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&r.detail).color(dim())).truncate());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if text_button(ui, "Mute").clicked() {
+                        mute = Some((c.id.clone(), c.name.clone()));
+                    }
+                    ui.add_space(8.0);
+                    if r.status == Status::Changed {
+                        if let Some(plan) = fix::plan(c, r) {
+                            if ui.add_enabled(!busy, flat_button("Fix", false)).on_hover_text(&plan.summary).clicked() {
+                                want = Some(Pending { id: c.id.clone(), name: c.name.clone(), kind: "FIX", plan, wait_minutes: 10, after: After::Recheck });
+                            }
                         }
                     }
-                }
-                if text_button(ui, "Mute").clicked() {
-                    mute = Some((c.id.clone(), c.name.clone()));
-                }
+                });
             });
         }
         if problems.len() > 3 && bordered_button(ui, &format!("and {} more", problems.len() - 3)).clicked() {
@@ -1155,22 +1165,30 @@ impl App {
                     });
                 }
             });
+            let action_w = 170.0;
             for c in problems {
                 let r = self.st.result(&c.id).unwrap();
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                let text_w = (ui.available_width() - action_w - ui.spacing().item_spacing.x).max(200.0);
+                ui.horizontal_top(|ui| {
+                    // The text keeps to its own column, so long text wraps instead of running under the buttons.
+                    fixed_top(ui, text_w, |ui| {
                         ui.label(RichText::new(&c.name).color(signal()));
-                        ui.add(egui::Label::new(RichText::new(&r.detail).color(fg())).wrap());
+                        let shown = short_list(&r.detail, 12);
+                        let label = ui.add(egui::Label::new(RichText::new(&shown).color(fg())).wrap());
+                        if shown != r.detail {
+                            label.on_hover_text(&r.detail);
+                        }
                         let mut sub = format!("since {}", r.since.format("%d %b %H:%M"));
                         if !c.note.is_empty() {
                             sub = format!("{sub}  ·  {}", c.note);
                         }
                         ui.add(egui::Label::new(RichText::new(sub).color(dim()).size(12.5)).wrap());
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(action_w, 30.0), Layout::right_to_left(Align::Center), |ui| {
                         if text_button(ui, "Mute").clicked() {
                             mute_toggle = Some((c.id.clone(), true, c.name.clone()));
                         }
+                        ui.add_space(8.0);
                         if r.status == Status::Changed {
                             if let Some(plan) = fix::plan(c, r) {
                                 if ui.add_enabled(!busy, flat_button("Fix", true)).on_hover_text(&plan.summary).clicked() {
@@ -3848,21 +3866,18 @@ impl eframe::App for App {
             match self.tab {
                 Tab::Log => self.log_page(ui),
                 tab => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_width(ui.available_width() - 14.0);
-                        match tab {
-                            Tab::Home => self.overview_page(ui),
-                            Tab::Checks => self.checks_page(ui),
-                            Tab::Findings => self.findings_page(ui),
-                            Tab::Apps => self.apps_page(ui),
-                            Tab::System => {
-                                self.maintenance_page(ui);
-                                self.cleanup_page(ui);
-                            }
-                            Tab::Tweaks => self.optimize_page(ui),
-                            Tab::Activity => self.activity_page(ui),
-                            _ => self.settings_page(ui),
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+                        Tab::Home => self.overview_page(ui),
+                        Tab::Checks => self.checks_page(ui),
+                        Tab::Findings => self.findings_page(ui),
+                        Tab::Apps => self.apps_page(ui),
+                        Tab::System => {
+                            self.maintenance_page(ui);
+                            self.cleanup_page(ui);
                         }
+                        Tab::Tweaks => self.optimize_page(ui),
+                        Tab::Activity => self.activity_page(ui),
+                        _ => self.settings_page(ui),
                     });
                 }
             }
@@ -4088,11 +4103,13 @@ fn bordered_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 fn flat_button(label: &str, primary: bool) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).color(if primary { bg() } else { fg() }))
-        .fill(if primary { fg() } else { bg() })
-        .stroke(Stroke::new(1.0, if primary { fg() } else { line() }))
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(72.0, 28.0))
+    let b = egui::Button::new(RichText::new(label).color(if primary { bg() } else { fg() })).corner_radius(CornerRadius::same(2)).min_size(Vec2::new(72.0, 28.0));
+    // A plain button takes the theme's colours, which change on hover; setting its own would freeze them.
+    if primary {
+        b.fill(fg()).stroke(Stroke::new(1.0, fg()))
+    } else {
+        b
+    }
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -4139,6 +4156,8 @@ fn setup_style(ctx: &egui::Context) {
         s.interaction.show_tooltips_only_when_still = false;
         // Text isn't for copying here, and selectable labels turn the pointer into a text cursor and get in the way of tooltips.
         s.interaction.selectable_labels = false;
+        // A solid bar takes its own space; the default floats over the content and covers its right edge.
+        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 6.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() };
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
     });
 }
@@ -4458,6 +4477,7 @@ fn apply_visuals(ctx: &egui::Context) {
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, dim());
     v.widgets.hovered.weak_bg_fill = hover();
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     ctx.set_visuals(v);
 }
 
@@ -4680,9 +4700,32 @@ fn is_failure(msg: &str) -> bool {
     ["failed", "couldn't", "can't", "could not", "error", "declined"].iter().any(|w| m.contains(w))
 }
 
+/// A long comma-separated list, such as the programs a check found back, cut to its first `keep` items
+/// and "and N more"; anything else comes back unchanged.
+fn short_list(text: &str, keep: usize) -> String {
+    let (head, list) = match text.split_once(": ") {
+        Some((h, l)) if l.contains(", ") => (format!("{h}: "), l),
+        _ => (String::new(), text),
+    };
+    let items: Vec<&str> = list.split(", ").collect();
+    if items.len() <= keep + 1 {
+        return text.to_string();
+    }
+    format!("{head}{} and {} more", items[..keep].join(", "), items.len() - keep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lists_are_cut_short() {
+        let many = format!("back: {}", (1..=20).map(|n| format!("App {n}")).collect::<Vec<_>>().join(", "));
+        assert_eq!(short_list(&many, 3), "back: App 1, App 2, App 3 and 17 more");
+        assert_eq!(short_list("back: A, B, C", 3), "back: A, B, C", "short lists stay whole");
+        assert_eq!(short_list("back: A, B, C, D", 3), "back: A, B, C, D", "never 'and 1 more'");
+        assert_eq!(short_list("expected 1, now not set", 3), "expected 1, now not set");
+    }
     use crate::activity::{Event, Kind};
     use crate::time::Dur;
 
