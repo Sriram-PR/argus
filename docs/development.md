@@ -8,6 +8,7 @@ Needs Rust with the MSVC toolchain, which needs Visual Studio Build Tools with t
 cargo build --release      # target\release\argus.exe
 cargo test
 cargo clippy --all-targets
+cargo fmt                  # format, with the settings in rustfmt.toml; CI fails on unformatted code
 ```
 
 Quit the running argus before replacing its exe. The code only builds and runs on Windows; on Linux or macOS you can edit it, and CI builds and tests every push.
@@ -47,10 +48,6 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 
 Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value inherited from PowerShell 7 makes 5.1 load the wrong modules.
 
-## CI
-
-`.github/workflows/ci.yml` runs `cargo check`, `cargo clippy` and `cargo test` on Windows for every push and pull request. Dependabot opens one grouped PR a month for crates and one for GitHub Actions.
-
 ## Releasing
 
 Tag the commit with a short description, and push the tag:
@@ -76,4 +73,6 @@ CI checks the tag is `vX.Y.Z` and sits on the commit being built, builds `argus.
 
 ## CI
 
-Every push and pull request builds, lints (`clippy` with warnings as errors) and tests on Windows, with the Rust version pinned in `rust-toolchain.toml`. A second job runs `cargo-deny` (`deny.toml`): no crate with a known vulnerability, only the listed licences, and crates only from crates.io. A `vX.Y.Z` tag also builds the release and publishes `argus.exe`, its SHA-256 and a signed build provenance attestation. Bump `rust-toolchain.toml` by hand to move to a newer Rust.
+Every push and pull request checks formatting (`cargo fmt --check`), builds, lints (`clippy` with warnings as errors) and tests on Windows, with the Rust version pinned in `rust-toolchain.toml`. A second job runs `cargo-deny` (`deny.toml`): no crate with a known vulnerability, only the listed licences, and crates only from crates.io. It also runs zizmor on the workflow itself, for injection, broad permissions and unpinned actions. That second job also runs every Monday, so a vulnerability published against a crate already in use shows up between pushes. A `vX.Y.Z` tag also builds the release and publishes `argus.exe`, its SHA-256 and a signed build provenance attestation. Bump `rust-toolchain.toml` by hand to move to a newer Rust. Dependabot opens one grouped PR a month for crates and one for GitHub Actions.
+
+Formatting-only commits are listed in `.git-blame-ignore-revs`, so blame skips them; GitHub does this on its own, and locally `git config blame.ignoreRevsFile .git-blame-ignore-revs` does the same.
