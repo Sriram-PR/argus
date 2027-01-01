@@ -2121,8 +2121,8 @@ impl App {
             let text_w = (ui.available_width() - prefix_w - ui.spacing().item_spacing.x).max(200.0);
             let mut shown: Vec<(&String, usize)> = vec![];
             for l in self.log_lines.iter().rev() {
-                let kind = log_parts(l).1;
-                let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
+                let (_, kind, text) = log_parts(l);
+                let problem = log_problem(kind, text);
                 let keep = match self.log_filter {
                     LogFilter::Important => kind != "INFO",
                     LogFilter::All => true,
@@ -2140,7 +2140,7 @@ impl App {
             }
             for (l, n) in shown {
                 let (when, kind, text) = log_parts(l);
-                let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
+                let problem = log_problem(kind, text);
                 let color = if problem {
                     signal()
                 } else if matches!(kind, "OK" | "INFO") {
@@ -4769,6 +4769,12 @@ fn is_failure(msg: &str) -> bool {
     ["failed", "couldn't", "can't", "could not", "error", "declined"].iter().any(|w| m.contains(w))
 }
 
+/// A log line worth red and the problems filter: a check that changed or couldn't run, an error, or
+/// a fix or action whose script failed, which `fix` logs as "name: FAILED: reason".
+fn log_problem(kind: &str, text: &str) -> bool {
+    matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR") || (matches!(kind, "FIX" | "MAINT") && text.contains(": FAILED: "))
+}
+
 /// A long comma-separated list, such as the programs a check found back, cut to its first `keep` items
 /// and "and N more"; anything else comes back unchanged.
 fn short_list(text: &str, keep: usize) -> String {
@@ -4786,6 +4792,15 @@ fn short_list(text: &str, keep: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_actions_count_as_problems() {
+        assert!(log_problem("MAINT", "Turn off Widgets: FAILED: Attempted to perform an unauthorized operation. (fixes\\x.ps1)"));
+        assert!(log_problem("FIX", "Driver updates block: FAILED: boom (fixes\\y.ps1)"));
+        assert!(!log_problem("MAINT", "Trim RAM cache: OK (fixes\\z.ps1)"));
+        assert!(!log_problem("NEW", "New app: FAILED: Reborn"), "only fixes and actions report script failures");
+        assert!(log_problem("CHANGED", "anything"));
+    }
 
     #[test]
     fn long_lists_are_cut_short() {

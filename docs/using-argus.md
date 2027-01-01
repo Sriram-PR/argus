@@ -123,7 +123,7 @@ Keys are only created when missing; existing keys and their other values are lef
 
 ## Log
 
-**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. The same message repeated in a row shows once with a count (`×12`). Each line shows its time, what kind of line it is (such as *checked*, *changed*, *new*, *fix* or *action*, which covers scans, tweaks, cleanups and other things you started) and the message. **Open file** opens `argus.log`, where the same kinds appear as short codes (*OK*, *CHANGED*, *NEW*, *FIX*, *MAINT* and so on).
+**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. Problems, including fixes and actions that failed, show in red. The same message repeated in a row shows once with a count (`×12`). Each line shows its time, what kind of line it is (such as *checked*, *changed*, *new*, *fix* or *action*, which covers scans, tweaks, cleanups and other things you started) and the message. **Open file** opens `argus.log`, where the same kinds appear as short codes (*OK*, *CHANGED*, *NEW*, *FIX*, *MAINT* and so on).
 
 ## Settings
 
