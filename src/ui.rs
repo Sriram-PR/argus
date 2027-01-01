@@ -1236,7 +1236,7 @@ impl App {
                 // Not resp.hovered(): that turns false over the Mute button itself, which then disappears mid-click.
                 let hovered = ui.rect_contains_pointer(rect);
                 if hovered {
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                    row_highlight(ui, rect);
                 }
                 // A child UI drawn into the row's already-reserved rect, so the row isn't laid out twice.
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
@@ -1536,7 +1536,7 @@ impl App {
                         for d in list {
                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                             if resp.hovered() {
-                                ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                                row_highlight(ui, rect);
                             }
                             let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                             fixed(&mut row, class_w, |ui| {
@@ -1612,7 +1612,7 @@ impl App {
                             let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
                             let hovered = ui.rect_contains_pointer(rect);
                             if hovered {
-                                ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                                row_highlight(ui, rect);
                             }
                             let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                             let shown = l.path.display().to_string();
@@ -2525,7 +2525,7 @@ impl App {
                             listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), if added { Sense::hover() } else { Sense::click() });
                         if resp.hovered() && !added {
-                            ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+                            row_highlight(ui, rect);
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 4.0))).layout(Layout::top_down(Align::Min)));
@@ -4381,7 +4381,7 @@ fn section_row(ui: &mut egui::Ui, open_set: &mut std::collections::HashSet<Strin
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(2), hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(6), hover());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let mut acted = false;
@@ -4451,7 +4451,7 @@ fn list_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
     let hovered = ui.rect_contains_pointer(rect);
     if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
+        row_highlight(ui, rect);
     }
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
     faint_buttons(!hovered);
@@ -4476,7 +4476,7 @@ fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui))
         .response;
     let rect = resp.rect.expand2(Vec2::new(0.0, 5.0));
     if hovered {
-        ui.painter().set(bg_slot, egui::Shape::rect_filled(rect, CornerRadius::ZERO, hover()));
+        ui.painter().set(bg_slot, egui::Shape::rect_filled(rect.expand2(Vec2::new(ROW_PAD, 0.0)), CornerRadius::same(6), hover()));
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, rect));
     ui.add_space(10.0);
@@ -4592,4 +4592,12 @@ fn toolbar(ui: &mut egui::Ui, note: &str, buttons: impl FnOnce(&mut egui::Ui)) {
         });
     });
     ui.add_space(4.0);
+}
+
+/// How far a row's highlight reaches past its text on each side, so the text doesn't touch its edge.
+const ROW_PAD: f32 = 6.0;
+
+/// The highlight under a hovered row: a little wider than the row, with the sidebar's rounding.
+fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
+    ui.painter().rect_filled(rect.expand2(Vec2::new(ROW_PAD, 0.0)), CornerRadius::same(6), hover());
 }
