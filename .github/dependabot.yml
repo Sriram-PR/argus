@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # A new release waits a week first: compromised releases are usually caught and pulled within days.
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ['*']
@@ -14,6 +17,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # A new release waits a week first: compromised releases are usually caught and pulled within days.
+    cooldown:
+      default-days: 7
     groups:
       crates:
         patterns: ['*']
