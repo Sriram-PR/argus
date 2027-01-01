@@ -237,6 +237,10 @@ enum Undo {
     ToggleSkip(String),
     ShowReport(Time),
     ShowFinding(Time, String),
+    /// Mute (true) or unmute (false) this check again: id and name.
+    Mute(String, bool, String),
+    /// Put a forgotten removed check back in its group.
+    Unforget(state::RemovedCheck),
 }
 
 struct Pending {
@@ -512,6 +516,16 @@ impl App {
                 self.reload_state();
                 self.say("The update report is back in Findings.");
             }
+            Undo::Mute(id, mute, name) => self.set_muted(&id, mute, &name),
+            Undo::Unforget(r) => {
+                let name = r.name.clone();
+                let _ = state::update(|s| {
+                    s.removed_checks.retain(|x| x.time != r.time || x.name != r.name);
+                    s.removed_checks.insert(0, r);
+                });
+                self.reload_state();
+                self.say(format!("{name} is back, with Add back."));
+            }
             Undo::ShowFinding(t, text) => {
                 let _ = state::update(|s| {
                     if let Some(f) = s.findings.iter_mut().find(|f| f.time == t && f.text == text && f.dismissed) {
@@ -611,6 +625,8 @@ impl App {
         });
         state::log("INFO", format!("{} {name}", if mute { "Muted check:" } else { "Unmuted check:" }));
         self.reload_state();
+        let text = if mute { format!("Muted {name}. It's still checked, but doesn't count as a problem.") } else { format!("Unmuted {name}.") };
+        self.say_with_undo(text, Undo::Mute(id.to_string(), !mute, name.to_string()));
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -1358,6 +1374,7 @@ impl App {
         if let Some(r) = forget {
             let _ = state::update(|s| s.removed_checks.retain(|x| x.time != r.time || x.name != r.name));
             self.reload_state();
+            self.say_with_undo(format!("Forgot {}.", r.name), Undo::Unforget(r));
         }
         if let Some((id, m, name)) = mute_toggle {
             self.set_muted(&id, m, &name);
