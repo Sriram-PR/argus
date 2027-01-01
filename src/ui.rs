@@ -1242,21 +1242,24 @@ impl App {
                 let r = self.st.result(&c.id).unwrap();
                 let text_w = (ui.available_width() - action_w - ui.spacing().item_spacing.x).max(200.0);
                 ui.horizontal_top(|ui| {
-                    // The text keeps to its own column, so long text wraps instead of running under the buttons.
-                    fixed_top(ui, text_w, |ui| {
-                        ui.label(RichText::new(&c.name).color(signal()));
-                        let shown = short_list(&r.detail, 12);
-                        let label = ui.add(egui::Label::new(RichText::new(&shown).color(fg())).wrap());
-                        if shown != r.detail {
-                            label.on_hover_text(&r.detail);
-                        }
-                        let mut sub = format!("since {}", r.since.format("%d %b %H:%M"));
-                        if !c.note.is_empty() {
-                            sub = format!("{sub}  ·  {}", c.note);
-                        }
-                        ui.add(egui::Label::new(RichText::new(sub).color(dim()).size(12.5)).wrap());
+                    // The text keeps to its own column, so long text wraps instead of running under the buttons,
+                    // which then centre on however tall the text turned out.
+                    let text = ui.scope(|ui| {
+                        fixed_top(ui, text_w, |ui| {
+                            ui.label(RichText::new(&c.name).color(signal()));
+                            let shown = short_list(&r.detail, 12);
+                            let label = ui.add(egui::Label::new(RichText::new(&shown).color(fg())).wrap());
+                            if shown != r.detail {
+                                label.on_hover_text(&r.detail);
+                            }
+                            let mut sub = format!("since {}", r.since.format("%d %b %H:%M"));
+                            if !c.note.is_empty() {
+                                sub = format!("{sub}  ·  {}", c.note);
+                            }
+                            ui.add(egui::Label::new(RichText::new(sub).color(dim()).size(12.5)).wrap());
+                        });
                     });
-                    ui.allocate_ui_with_layout(Vec2::new(action_w, 30.0), Layout::right_to_left(Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(action_w, text.response.rect.height()), Layout::right_to_left(Align::Center), |ui| {
                         if text_button(ui, "Mute").clicked() {
                             mute_toggle = Some((c.id.clone(), true, c.name.clone()));
                         }
@@ -2062,24 +2065,29 @@ impl App {
                     fixed_top(ui, time_w, |ui| {
                         ui.label(RichText::new(r.installed.format("%d %b %H:%M").to_string()).color(dim()));
                     });
-                    fixed_top(ui, text_w, |ui| {
-                        ui.vertical(|ui| {
-                            ui.add(egui::Label::new(RichText::new(crate::checks::report_title(r)).color(fg())).wrap());
-                            let status = if !r.done {
-                                "watching for changes until the next restart".to_string()
-                            } else if r.found.is_empty() {
-                                "nothing argus watches changed".to_string()
-                            } else {
-                                format!("found after it ({}):", r.found.len())
-                            };
-                            ui.label(RichText::new(status).color(if r.done && !r.found.is_empty() { signal() } else { dim() }).size(12.5));
-                            for f in &r.found {
-                                ui.add(egui::Label::new(RichText::new(format!("·  {}", f.split(", runs ").next().unwrap_or(f))).color(dim()).size(12.5)).wrap());
-                            }
-                        });
-                    });
-                    fixed_top(ui, action_w, |ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    let text = ui
+                        .scope(|ui| {
+                            fixed_top(ui, text_w, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(crate::checks::report_title(r)).color(fg())).wrap());
+                                    let status = if !r.done {
+                                        "watching for changes until the next restart".to_string()
+                                    } else if r.found.is_empty() {
+                                        "nothing argus watches changed".to_string()
+                                    } else {
+                                        format!("found after it ({}):", r.found.len())
+                                    };
+                                    ui.label(RichText::new(status).color(if r.done && !r.found.is_empty() { signal() } else { dim() }).size(12.5));
+                                    for f in &r.found {
+                                        ui.add(egui::Label::new(RichText::new(format!("·  {}", f.split(", runs ").next().unwrap_or(f))).color(dim()).size(12.5)).wrap());
+                                    }
+                                });
+                            })
+                        })
+                        .response;
+                    // Centred on however tall the text turned out.
+                    ui.allocate_ui_with_layout(Vec2::new(action_w, text.rect.height()), Layout::right_to_left(Align::Center), |ui| {
+                        ui.scope(|ui| {
                             if r.done && !r.dismissed && text_button(ui, "Dismiss").clicked() {
                                 dismiss_report = Some(r.installed);
                             }
@@ -2112,7 +2120,7 @@ impl App {
                 fixed_top(ui, time_w, |ui| {
                     ui.label(RichText::new(f.time.format("%d %b %H:%M").to_string()).color(dim()));
                 });
-                fixed_top(ui, text_w, |ui| {
+                let text = ui.scope(|ui| fixed_top(ui, text_w, |ui| {
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(RichText::new(&head).color(if f.dismissed { dim() } else { fg() })).wrap());
                         if !detail.is_empty() {
@@ -2135,9 +2143,10 @@ impl App {
                             let _ = std::process::Command::new("mmc.exe").arg("devmgmt.msc").spawn();
                         }
                     });
-                });
-                fixed_top(ui, action_w, |ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                })).response;
+                // Centred on however tall the text turned out.
+                ui.allocate_ui_with_layout(Vec2::new(action_w, text.rect.height()), Layout::right_to_left(Align::Center), |ui| {
+                    ui.scope(|ui| {
                         if !f.dismissed && text_button(ui, "Dismiss").clicked() {
                             dismiss = Some(i);
                         }
