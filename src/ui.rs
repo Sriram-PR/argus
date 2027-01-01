@@ -596,6 +596,14 @@ impl App {
 
     fn reload_state(&mut self) {
         self.st = state::load();
+        if !self.st.window_notices.is_empty() {
+            let mut notices = vec![];
+            let _ = state::update(|s| notices = std::mem::take(&mut s.window_notices));
+            self.st.window_notices.clear();
+            for n in notices {
+                self.say(notice_text(&n));
+            }
+        }
         self.st_mtime = state::modified_time();
         self.log_lines = state::read_log_tail(2000);
     }
@@ -634,9 +642,13 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.running = None;
                 let failed = r.is_err();
+                // The same news a scheduled check's notification would carry, pause notices and update
+                // reports included, since this run has used them up.
                 let text = match r {
-                    Ok(o) if o.new_issues.is_empty() && o.new_findings.is_empty() => "Checked. Nothing new.".into(),
-                    Ok(o) => format!("Checked. {} new problem(s), {} new finding(s).", o.new_issues.len(), o.new_findings.len()),
+                    Ok(o) => match crate::notify::compose(&o, self.st.settings.monthly_notice) {
+                        Some((title, line, _)) => format!("Checked. {}", notice_text(&format!("{title}: {line}"))),
+                        None => "Checked. Nothing new.".into(),
+                    },
                     Err(e) => format!("Check failed: {e}"),
                 };
                 self.toast(Some("check"), text, failed, None);
@@ -4887,6 +4899,19 @@ fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
 
 /// How long a result stays in the message bar.
 const MESSAGE_FADE: Duration = Duration::from_secs(8);
+/// A notification's "title: line" as a toast: without the "argus: " a Windows notification needs to
+/// say where it's from, and starting with a capital unless it starts with argus's own name.
+fn notice_text(n: &str) -> String {
+    let n = n.strip_prefix("argus: ").unwrap_or(n);
+    // A toast in the window isn't clickable the way a Windows notification is.
+    let n = n.strip_suffix(" Click to see it.").unwrap_or(n);
+    if n.starts_with("argus") {
+        return n.to_string();
+    }
+    let mut c = n.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// What a button shows while its action runs, in place of the button, the same everywhere.
 fn busy_note(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).color(dim()));
@@ -4962,6 +4987,15 @@ fn short_list(text: &str, keep: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_read_as_toasts() {
+        assert_eq!(notice_text("argus: 2 new: Driver updates block · +1 more"), "2 new: Driver updates block · +1 more");
+        assert_eq!(notice_text("argus update: Version 0.3.0 is available. Click to see it."), "argus update: Version 0.3.0 is available.");
+        assert_eq!(notice_text("Windows Update: paused until 05 Feb"), "Windows Update: paused until 05 Feb");
+        assert_eq!(notice_text("argus: can't check 1: X"), "Can't check 1: X");
+        assert_eq!(notice_text(""), "");
+    }
 
     #[test]
     fn failed_actions_count_as_problems() {

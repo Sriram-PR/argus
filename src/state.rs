@@ -140,6 +140,9 @@ pub struct AppState {
     pub runs_since_heartbeat: u32,
     /// Notifications held back during quiet hours, as "title: line", shown together when they end.
     pub held_notices: Vec<String>,
+    /// Notifications the tray passed to the argus window because it was in front, for it to show
+    /// as its own toasts; the window takes them as it reads the state.
+    pub window_notices: Vec<String>,
     /// False only on a new install until the welcome is finished; a state file from before it existed counts as done.
     #[serde(default = "yes")]
     pub setup_done: bool,

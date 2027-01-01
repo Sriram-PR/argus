@@ -100,8 +100,13 @@ fn local_hour() -> u8 {
     crate::time::Time::now().format("%H").parse().unwrap_or(12)
 }
 
-/// Shows a notification, or holds it for after quiet hours.
+/// Shows a notification, or holds it for after quiet hours. While the argus window is the one in
+/// front, it's passed to the window instead, which shows it as a toast of its own.
 pub fn deliver(title: &str, line: &str, tab: &str) {
+    if window_in_front() {
+        let _ = state::update(|s| s.window_notices.push(format!("{title}: {line}")));
+        return;
+    }
     if is_quiet(&state::load().settings, local_hour()) {
         let held = format!("{title}: {line}");
         let _ = state::update(|s| s.held_notices.push(held));
@@ -109,6 +114,36 @@ pub fn deliver(title: &str, line: &str, tab: &str) {
         return;
     }
     toast(title, line, tab);
+}
+
+/// True while the window in front is argus's own: titled argus and run from this same exe.
+fn window_in_front() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_null() {
+            return false;
+        }
+        let mut title = [0u16; 32];
+        let n = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+        if String::from_utf16_lossy(&title[..n]) != crate::ui::TITLE {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(p);
+        let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        ok && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase() == exe
+    }
 }
 
 /// After quiet hours, shows what was held as one notification.
@@ -132,7 +167,7 @@ pub fn for_outcome(o: &Outcome) {
 }
 
 /// The title, line and tab of the notification for `o`, if it calls for one.
-fn compose(o: &Outcome, monthly: bool) -> Option<(String, String, &'static str)> {
+pub fn compose(o: &Outcome, monthly: bool) -> Option<(String, String, &'static str)> {
     let mut parts: Vec<(String, String, &'static str)> = vec![];
     let alerts: Vec<String> = o.new_issues.iter().chain(o.new_findings.iter()).cloned().collect();
     if !alerts.is_empty() {
