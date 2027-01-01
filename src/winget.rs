@@ -84,7 +84,71 @@ CrystalDiskInfo 9.7.2        XP8K4RGX25G3GM         9.7.2      9.9.6      msstor
         assert_eq!(found.len(), 3);
         assert_eq!(found[0], Upgrade { name: "Git".into(), id: "Git.Git".into(), version: "2.50.0".into(), available: "2.56.1.2".into(), source: "winget".into() });
         assert_eq!(found[1].version, "6.7.2 (26)");
+        assert_eq!(found[1].available, "7.3.0 (55)");
+        assert_eq!(found[2].name, "CrystalDiskInfo 9.7.2");
         assert_eq!(found[2].source, "msstore");
+    }
+
+    #[test]
+    fn no_table_means_nothing_to_update() {
+        assert!(parse("").is_empty());
         assert!(parse("No installed package found matching input criteria.").is_empty());
+        assert!(parse("-------------------------\r\nGit Git.Git 1 2 winget").is_empty(), "no header line");
+        assert!(parse("Name Id Version\r\n-----------------\r\nGit Git.Git 1\r\n").is_empty(), "too few columns");
+    }
+
+    #[test]
+    fn columns_count_characters_not_bytes() {
+        // Names winget shortened end in "…", and names can have accents: each is one column wide.
+        let text = "Name                 Id                Version Available Source\n\
+-------------------------------------------------------------\n\
+Microsoft Visual C…  Microsoft.VCRedi… 14.38   14.44     winget\n\
+Café Müller Tool     Cafe.Muller       1.0     1.1       winget\n";
+        let found = parse(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].name.as_str(), found[0].id.as_str(), found[0].version.as_str()), ("Microsoft Visual C…", "Microsoft.VCRedi…", "14.38"));
+        assert_eq!((found[1].name.as_str(), found[1].id.as_str(), found[1].available.as_str(), found[1].source.as_str()), ("Café Müller Tool", "Cafe.Muller", "1.1", "winget"));
+    }
+
+    #[test]
+    fn header_after_progress_output() {
+        // The spinner winget draws before the table ends in a carriage return on the header's line.
+        let text = "   - \r   \\ \rName   Id      Version Available Source\r\n--------------------------------------\r\nGit    Git.Git 2.50.0  2.56.1    winget\r\n";
+        let found = parse(text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].id.as_str(), found[0].available.as_str()), ("Git.Git", "2.56.1"));
+    }
+
+    #[test]
+    fn stops_at_the_end_of_the_first_table() {
+        // The second table lists apps that need --id to update; only the first is read.
+        let text = "Name   Id      Version Available Source\n\
+--------------------------------------\n\
+Git    Git.Git 2.50.0  2.56.1    winget\n\
+1 upgrades available.\n\
+\n\
+The following packages have an upgrade available, but require explicit targeting for upgrade:\n\
+Name   Id      Version Available Source\n\
+--------------------------------------\n\
+Tool   Tool.X  1.0     2.0       winget\n";
+        let ids: Vec<String> = parse(text).into_iter().map(|u| u.id).collect();
+        assert_eq!(ids, ["Git.Git"]);
+    }
+
+    #[test]
+    fn rows_without_an_available_version_are_skipped() {
+        let text = "Name   Id      Version Available Source\n\
+--------------------------------------\n\
+Odd    Odd.App 1.0               winget\n\
+Git    Git.Git 2.50.0  2.56.1    winget\n";
+        let ids: Vec<String> = parse(text).into_iter().map(|u| u.id).collect();
+        assert_eq!(ids, ["Git.Git"]);
+    }
+
+    #[test]
+    fn upgrade_script_quotes_ids() {
+        let script = upgrade_script(&["Git.Git".into(), "Odd'Id".into()]);
+        assert!(script.starts_with("foreach ($id in @('Git.Git', 'Odd''Id'))"), "{script}");
+        assert!(crate::maint::ps_syntax_errors(&script).is_empty());
     }
 }

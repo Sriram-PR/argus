@@ -109,10 +109,40 @@ mod tests {
         assert_eq!(describe(200, &m), None);
     }
 
+    fn plain(apics: &[u32], thread_bits: u32) -> Vec<Logical> {
+        apics.iter().enumerate().map(|(cpu, &apic)| Logical { cpu, apic, core: apic >> thread_bits, kind: CoreType::Plain }).collect()
+    }
+
+    #[test]
+    fn non_hybrid_with_gaps_in_the_apic_ids() {
+        // Two threads per core, with the APIC IDs of the second group of cores starting at 8.
+        let m = plain(&[0, 1, 2, 3, 8, 9, 10, 11], 1);
+        assert_eq!(describe(0, &m).as_deref(), Some("core 0 (CPUs 0 and 1)"));
+        assert_eq!(describe(9, &m).as_deref(), Some("core 2 (CPUs 4 and 5)"));
+        assert_eq!(describe(11, &m).as_deref(), Some("core 3 (CPUs 6 and 7)"));
+        assert_eq!(describe(4, &m), None);
+    }
+
+    #[test]
+    fn one_thread_per_core_and_more_than_two() {
+        let m = plain(&[0, 2, 4, 6], 1);
+        assert_eq!(describe(4, &m).as_deref(), Some("core 2 (CPU 2)"));
+        let m = plain(&[0, 1, 2, 3], 2);
+        assert_eq!(describe(2, &m).as_deref(), Some("core 0 (CPUs 0, 1, 2 and 3)"));
+    }
+
+    #[test]
+    fn nothing_known_nothing_said() {
+        assert_eq!(describe(0, &[]), None);
+    }
+
     #[test]
     fn reads_this_machine() {
         let m = map();
         assert!(!m.is_empty());
+        assert!(m.iter().enumerate().all(|(i, l)| l.cpu == i), "in Windows' CPU order");
+        // Each ID came from a different processor, so pinning the thread worked.
+        assert!(m.iter().all(|a| m.iter().filter(|b| b.apic == a.apic).count() == 1), "{m:?}");
         assert!(m.iter().all(|l| describe(l.apic, m).is_some()));
     }
 }

@@ -135,17 +135,19 @@ pub fn drivers() -> Vec<Driver> {
                 continue;
             }
             let name: String = k.get_value("DriverDesc").unwrap_or_default();
-            // Stored as M-D-YYYY.
-            let date = k.get_value::<String, _>("DriverDate").ok().and_then(|d| {
-                let p: Vec<&str> = d.split('-').collect();
-                (p.len() == 3).then(|| format!("{}-{:0>2}-{:0>2}", p[2], p[0], p[1]))
-            });
+            let date = k.get_value::<String, _>("DriverDate").ok().and_then(|d| driver_date(&d));
             out.push(Driver { class: class.clone(), name, provider, version, date });
         }
     }
     out.sort_by(|a, b| (a.class.to_lowercase(), &a.name, &a.version).cmp(&(b.class.to_lowercase(), &b.name, &b.version)));
     out.dedup_by(|a, b| a.class == b.class && a.name == b.name && a.version == b.version);
     out
+}
+
+/// The registry stores it as M-D-YYYY; this gives YYYY-MM-DD.
+fn driver_date(d: &str) -> Option<String> {
+    let p: Vec<&str> = d.split('-').collect();
+    (p.len() == 3).then(|| format!("{}-{:0>2}-{:0>2}", p[2], p[0], p[1]))
 }
 
 pub struct GamingSetting {
@@ -184,6 +186,15 @@ pub struct Pause {
 impl Pause {
     pub fn active(&self) -> bool {
         self.end.is_some_and(|e| e > Time::now())
+    }
+
+    /// Whether pausing until `new_end` would move the end later, by at least half a day, so the
+    /// button that does it can never shorten a pause.
+    pub fn would_extend(&self, new_end: Time, now: Time) -> bool {
+        match self.end {
+            Some(end) if end > now => new_end - end >= Dur::hours(12),
+            _ => true,
+        }
     }
 }
 
@@ -243,32 +254,28 @@ pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<St
     Some(if left > Dur::ZERO { format!("Windows Update pause ends {when}") } else { format!("Windows Update pause ended {when}") })
 }
 
+/// The parse errors PowerShell finds in a script, without running it.
+#[cfg(test)]
+pub(crate) fn ps_syntax_errors(script: &str) -> Vec<String> {
+    let check = "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($env:ARGUS_TEST_SCRIPT, [ref]$null, [ref]$e); $e | ForEach-Object { $_.Message }";
+    let out = crate::checks::powershell().env("ARGUS_TEST_SCRIPT", script).args(["-NoProfile", "-NonInteractive", "-Command", check]).output().expect("PowerShell runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
-    fn pause_script_writes_all_six_values_35_days_apart() {
-        // Run against a throwaway key under HKCU instead of the real one under HKLM.
-        let key = format!(r"HKCU:\Software\argus-pause-test-{}", std::process::id());
-        let script = pause_script().replace(r"HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", &key);
-        let read = "foreach ($n in 'PauseUpdatesStartTime','PauseFeatureUpdatesStartTime','PauseQualityUpdatesStartTime','PauseUpdatesExpiryTime','PauseFeatureUpdatesEndTime','PauseQualityUpdatesEndTime') { (Get-ItemProperty -LiteralPath $k).$n }";
-        let full = format!("New-Item -Path '{key}' -Force | Out-Null\n{script}\n{read}\nRemove-Item -LiteralPath '{key}' -Recurse -Force");
-        let out = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &full]).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        assert!(lines[0].starts_with("paused until "), "{text}");
-        let times: Vec<Time> = lines[1..].iter().map(|l| Time::parse(l).unwrap_or_else(|| panic!("not a time: {l}"))).collect();
-        assert_eq!(times.len(), 6);
-        assert!(times[..3].iter().all(|t| *t == times[0]) && times[3..].iter().all(|t| *t == times[3]));
-        assert_eq!((times[3] - times[0]).num_days(), PAUSE_DAYS);
-    }
-
-    #[test]
-    fn hardware_summary_counts_errors_after_the_last_check() {
-        let t = |s: &str| Time::parse(s).unwrap();
-        let times = [t("2027-01-01T03:27:20Z"), t("2027-01-01T03:37:36Z"), t("2026-12-28T11:06:45Z")];
-        assert_eq!(hardware_summary(&[], None, false), "No hardware errors in 30 days");
-        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T03:30:00Z")), true), "3 corrected errors in 30 days, 1 since the last check");
-        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T04:00:00Z")), false), "3 corrected errors in 30 days");
+    fn pausing_again_never_shortens_a_pause() {
+        let now = Time::local(2027, 1, 1, 12, 0, 0);
+        let new_end = now + Dur::days(PAUSE_DAYS);
+        let pause = |end: Option<Time>| Pause { start: None, end };
+        assert!(pause(None).would_extend(new_end, now));
+        assert!(pause(Some(now - Dur::days(1))).would_extend(new_end, now), "an ended pause can start again");
+        assert!(pause(Some(now + Dur::days(10))).would_extend(new_end, now));
+        assert!(!pause(Some(now + Dur::days(PAUSE_DAYS))).would_extend(new_end, now), "same end");
+        assert!(!pause(Some(now + Dur::days(40))).would_extend(new_end, now), "would shorten");
+        assert!(!pause(Some(new_end - Dur::hours(11))).would_extend(new_end, now), "less than half a day later");
     }
 
     use super::*;
@@ -276,6 +283,61 @@ mod tests {
 
     fn at(d: i8, h: i8) -> Time {
         Time::local(2027, 1, d, h, 0, 0)
+    }
+
+    fn t(s: &str) -> Time {
+        Time::parse(s).unwrap()
+    }
+
+    /// Deletes the throwaway key even if the test fails halfway.
+    struct TestKey(String);
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn pause_script_writes_all_six_values_35_days_apart() {
+        // Run against a throwaway key under HKCU instead of the real one under HKLM.
+        let guard = TestKey(format!(r"Software\argus-test-{}", std::process::id()));
+        let key = format!(r"HKCU:\{}", guard.0);
+        let script = pause_script().replace(r"HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", &key);
+        assert_ne!(script, pause_script(), "the script no longer names the key this test swaps out");
+        let read = "foreach ($n in 'PauseUpdatesStartTime','PauseFeatureUpdatesStartTime','PauseQualityUpdatesStartTime','PauseUpdatesExpiryTime','PauseFeatureUpdatesEndTime','PauseQualityUpdatesEndTime') { (Get-ItemProperty -LiteralPath $k).$n }";
+        let full = format!("New-Item -Path '{key}' -Force | Out-Null\n{script}\n{read}");
+        let before = Time::now();
+        let out = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &full]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert!(lines.first().is_some_and(|l| l.starts_with("paused until ")), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        let times: Vec<Time> = lines[1..].iter().map(|l| Time::parse(l).unwrap_or_else(|| panic!("not a time: {l}"))).collect();
+        assert_eq!(times.len(), 6);
+        assert!(times[..3].iter().all(|t| *t == times[0]) && times[3..].iter().all(|t| *t == times[3]));
+        assert_eq!((times[3] - times[0]).num_days(), PAUSE_DAYS);
+        // Written as UTC, so the start is now and not hours off by the time zone.
+        assert!((times[0] - before).num_minutes().abs() <= 1, "start {times:?} vs {before:?}");
+    }
+
+    #[test]
+    fn hardware_summary_counts_errors_after_the_last_check() {
+        let times = [t("2027-01-01T03:27:20Z"), t("2027-01-01T03:37:36Z"), t("2026-12-28T11:06:45Z")];
+        assert_eq!(hardware_summary(&[], None, false), "No hardware errors in 30 days");
+        assert_eq!(hardware_summary(&[], Some(t("2027-01-01T03:30:00Z")), false), "No hardware errors in 30 days");
+        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T03:30:00Z")), true), "3 corrected errors in 30 days, 1 since the last check");
+        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T03:30:00Z")), false), "3 corrected errors in 30 days  ·  1 since the last check, in Findings after the next one");
+        assert_eq!(hardware_summary(&times, Some(t("2026-12-01T00:00:00Z")), true), "3 corrected errors in 30 days, 3 since the last check");
+        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T04:00:00Z")), false), "3 corrected errors in 30 days");
+        assert_eq!(hardware_summary(&times, None, false), "3 corrected errors in 30 days", "never checked: nothing to call new");
+    }
+
+    #[test]
+    fn hardware_summary_one_error_and_one_at_the_check_time() {
+        let one = [t("2027-01-01T03:30:00Z")];
+        assert_eq!(hardware_summary(&one, None, true), "1 corrected error in 30 days");
+        // An error logged at the very moment of the last check was read by that check.
+        assert_eq!(hardware_summary(&one, Some(t("2027-01-01T03:30:00Z")), true), "1 corrected error in 30 days");
+        assert_eq!(hardware_summary(&one, Some(t("2027-01-01T03:29:59Z")), true), "1 corrected error in 30 days, 1 since the last check");
     }
 
     #[test]
@@ -294,6 +356,47 @@ mod tests {
     #[test]
     fn ended_pause_is_reported_for_a_week() {
         assert!(pause_notice(at(10, 12), at(12, 0), None).is_some_and(|t| t.contains("ended")));
+        assert!(pause_notice(at(10, 12), at(10, 12), None).is_some_and(|t| t.contains("ended")), "at the moment it ends");
+        assert!(pause_notice(at(10, 12), at(17, 12), None).is_some(), "exactly a week after");
         assert_eq!(pause_notice(at(1, 12), at(9, 0), None), None);
+    }
+
+    #[test]
+    fn driver_dates_become_year_first() {
+        assert_eq!(driver_date("3-7-2024").as_deref(), Some("2024-03-07"));
+        assert_eq!(driver_date("12-31-2023").as_deref(), Some("2023-12-31"));
+        assert_eq!(driver_date("2024"), None);
+        assert_eq!(driver_date(""), None);
+    }
+
+    #[test]
+    fn drivers_leave_out_microsoft_and_repeats() {
+        let list = drivers();
+        assert!(list.iter().all(|d| !d.provider.to_ascii_lowercase().starts_with("microsoft")));
+        assert!(list.windows(2).all(|w| !(w[0].class == w[1].class && w[0].name == w[1].name && w[0].version == w[1].version)));
+        assert!(list.iter().filter_map(|d| d.date.as_deref()).all(|d| d.len() == 10 && d.as_bytes()[4] == b'-'), "dates are YYYY-MM-DD");
+    }
+
+    #[test]
+    fn defender_result_reads() {
+        // The shape INFO_PS prints, with the offsets and seven-digit fractions PowerShell's 'o' format gives.
+        let on: Info = serde_json::from_str(
+            r#"{"defender":{"rtp":true,"sig_version":"1.443.12.0","sig_updated":"2027-01-01T15:41:49.3880000+11:00","sig_installed":null,"quick":"2027-01-01T17:46:25.9282152+11:00","full":null,"detections":2}}"#,
+        )
+        .unwrap();
+        let d = on.defender.unwrap();
+        assert!(d.rtp && d.detections == 2 && d.full.is_none() && d.sig_installed.is_none());
+        assert_eq!(d.sig_updated, Some(t("2027-01-01T04:41:49.388Z")));
+        assert!(d.quick.is_some());
+        let off: Info = serde_json::from_str(r#"{"defender_error":"Invalid class"}"#).unwrap();
+        assert!(off.defender.is_none() && off.defender_error.as_deref() == Some("Invalid class"));
+    }
+
+    #[test]
+    fn scripts_parse() {
+        for script in [INFO_PS.to_string(), pause_script(), quick_scan_script(), full_scan_script(), definitions_script()] {
+            assert_eq!(ps_syntax_errors(&script), Vec::<String>::new(), "{script}");
+        }
+        assert!(!ps_syntax_errors("if ($x {").is_empty(), "the check finds errors");
     }
 }

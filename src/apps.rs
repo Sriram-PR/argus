@@ -67,5 +67,26 @@ mod tests {
         let labels: Vec<&str> = found.iter().map(|(p, _)| p.label).collect();
         assert_eq!(labels, vec!["News", "Microsoft Teams"]);
         assert_eq!(found[1].1, vec!["MSTeams"]);
+        assert!(present(&[]).is_empty());
+    }
+
+    #[test]
+    fn matches_ignore_case_and_keep_every_name() {
+        let found = present(&["microsoft.windows.ai.copilot.provider".into(), "Microsoft.Copilot".into(), "Microsoft.Copilot".into()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.label, "Copilot");
+        assert_eq!(found[0].1, vec!["Microsoft.Copilot", "Microsoft.Windows.Ai.Copilot.Provider"]);
+    }
+
+    #[test]
+    fn list_has_no_repeats_and_nothing_games_need() {
+        let mut names: Vec<String> = PREINSTALLED.iter().flat_map(|p| p.names.iter().map(|n| n.to_ascii_lowercase())).collect();
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "a package is listed twice");
+        for kept in ["microsoft.xboxgamingoverlay", "microsoft.xboxidentityprovider", "microsoft.xbox.tcui", "microsoft.xboxgamecallableui"] {
+            assert!(!names.iter().any(|n| n == kept), "{kept} is needed by games");
+        }
     }
 }

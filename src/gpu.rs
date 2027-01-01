@@ -182,13 +182,17 @@ fn read_chips() -> Chips {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn asks_windows_for_the_graphics_chips() {
         // Whatever the machine has, including none on a CI runner, reading it mustn't fail.
-        eprintln!("{:?}", super::chips());
+        match chips() {
+            Chips::Two { integrated, discrete } => assert!(!integrated.is_empty() && !discrete.is_empty()),
+            Chips::One(name) => assert!(!name.is_empty()),
+            Chips::Unknown => {}
+        }
     }
-
-    use super::*;
 
     #[test]
     fn each_mode_picks_its_gpu() {
@@ -198,6 +202,7 @@ mod tests {
             assert!(wants_discrete(&game, &d, &i, plugged), "always discrete");
             assert!(!wants_discrete(&chat, &d, &i, plugged), "always integrated");
             assert_eq!(wants_discrete(&other, &d, &i, plugged), plugged, "by power source");
+            assert!(!wants_discrete(&game, &d, &d, plugged), "in both lists, integrated wins");
         }
     }
 
@@ -208,6 +213,9 @@ mod tests {
         assert_eq!(with_preference("AppStatus=0;", Some(1)), "GpuPreference=1;AppStatus=0;");
         assert_eq!(with_preference("GpuPreference=2;", None), "");
         assert_eq!(with_preference("GpuPreference=2;AppStatus=0;", None), "AppStatus=0;");
+        assert_eq!(with_preference("AutoHDREnable=1", Some(1)), "GpuPreference=1;AutoHDREnable=1;");
+        assert_eq!(with_preference("GpuPreference=1;GpuPreference=2;", Some(2)), "GpuPreference=2;");
+        assert_eq!(with_preference("", None), "");
     }
 
     #[test]
@@ -229,6 +237,9 @@ mod tests {
         std::fs::write(&plain, b"").unwrap();
         assert_eq!(targets(&plain.display().to_string()), vec![plain.clone()]);
         assert_eq!(display_name(&plain.display().to_string()), "tool");
+        std::fs::create_dir_all(root.join("app-0.9")).unwrap();
+        assert_eq!(targets(&entry).len(), 2, "a version folder without the exe is left out");
+        assert!(targets(&root.join("gone.exe").display().to_string()).is_empty(), "a missing exe stands for nothing");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -68,21 +68,89 @@ pub struct Watch {
 
 impl Watch {
     pub fn update(&mut self, busy: bool, settings: &state::Settings) {
+        for (title, text) in self.warnings(busy, settings, Instant::now(), on_battery, || vpn_adapter(&settings.vpn_words)) {
+            alert(title, &text);
+        }
+    }
+
+    /// The warnings due at a game start. The battery and VPN checks run only when a warning could follow.
+    fn warnings(&mut self, busy: bool, settings: &state::Settings, now: Instant, battery: impl FnOnce() -> bool, vpn: impl FnOnce() -> Option<String>) -> Vec<(&'static str, String)> {
         let started = busy && !self.was_busy;
         self.was_busy = busy;
+        let mut out = vec![];
         if !started || !settings.game_warnings {
-            return;
+            return out;
         }
-        let due = |t: Option<Instant>| t.is_none_or(|t| t.elapsed() > COOLDOWN);
-        if on_battery() && due(self.battery_warned) {
-            self.battery_warned = Some(Instant::now());
-            alert("Game started on battery", "Plug in the charger for full performance.");
+        let due = |t: Option<Instant>| t.is_none_or(|t| now.duration_since(t) > COOLDOWN);
+        if battery() && due(self.battery_warned) {
+            self.battery_warned = Some(now);
+            out.push(("Game started on battery", "Plug in the charger for full performance.".to_string()));
         }
         if due(self.vpn_warned) {
-            if let Some(name) = vpn_adapter(&settings.vpn_words) {
-                self.vpn_warned = Some(Instant::now());
-                alert("Game started with a VPN on", &format!("{name} is connected. Disconnect it if online play stutters."));
+            if let Some(name) = vpn() {
+                self.vpn_warned = Some(now);
+                out.push(("Game started with a VPN on", format!("{name} is connected. Disconnect it if online play stutters.")));
             }
         }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(w: Vec<(&'static str, String)>) -> Vec<&'static str> {
+        w.into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn warns_once_when_a_game_starts() {
+        let (s, t0) = (state::Settings::default(), Instant::now());
+        let mut w = Watch::default();
+        assert_eq!(titles(w.warnings(true, &s, t0, || true, || Some("WireGuard".into()))), ["Game started on battery", "Game started with a VPN on"]);
+        assert!(w.warnings(true, &s, t0 + Duration::from_secs(60), || panic!("checked mid-game"), || panic!("checked mid-game")).is_empty());
+    }
+
+    #[test]
+    fn vpn_warning_names_the_adapter() {
+        let mut w = Watch::default();
+        let out = w.warnings(true, &state::Settings::default(), Instant::now(), || false, || Some("Proton VPN".into()));
+        assert_eq!(out, [("Game started with a VPN on", "Proton VPN is connected. Disconnect it if online play stutters.".to_string())]);
+    }
+
+    #[test]
+    fn nothing_when_turned_off_or_nothing_to_say() {
+        let mut s = state::Settings::default();
+        let t0 = Instant::now();
+        let mut w = Watch::default();
+        assert!(w.warnings(true, &s, t0, || false, || None).is_empty());
+        s.game_warnings = false;
+        let mut w = Watch::default();
+        assert!(w.warnings(true, &s, t0, || panic!("checked while off"), || panic!("checked while off")).is_empty());
+        // Turning warnings on during a game doesn't count as the game starting.
+        s.game_warnings = true;
+        assert!(w.warnings(true, &s, t0, || true, || None).is_empty());
+    }
+
+    #[test]
+    fn a_restart_within_half_an_hour_is_not_warned_again() {
+        let (s, t0) = (state::Settings::default(), Instant::now());
+        let mut w = Watch::default();
+        assert_eq!(w.warnings(true, &s, t0, || true, || None).len(), 1);
+        w.warnings(false, &s, t0, || true, || None);
+        // The VPN came on after the first start, so it hasn't been warned about yet.
+        assert_eq!(titles(w.warnings(true, &s, t0 + Duration::from_secs(10 * 60), || true, || Some("vpn".into()))), ["Game started with a VPN on"]);
+        w.warnings(false, &s, t0, || true, || None);
+        assert!(w.warnings(true, &s, t0 + COOLDOWN, || true, || Some("vpn".into())).is_empty(), "exactly 30 minutes is still too soon");
+        w.warnings(false, &s, t0, || true, || None);
+        assert_eq!(titles(w.warnings(true, &s, t0 + COOLDOWN + Duration::from_secs(1), || true, || Some("vpn".into()))), ["Game started on battery"]);
+    }
+
+    #[test]
+    fn no_vpn_words_means_no_vpn_check() {
+        assert_eq!(vpn_adapter(""), None);
+        assert_eq!(vpn_adapter(" , ,"), None);
+        assert_eq!(vpn_adapter("argus-no-such-adapter-name"), None);
     }
 }

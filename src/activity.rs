@@ -238,6 +238,71 @@ mod tests {
     }
 
     #[test]
+    fn missing_detail_and_carriage_returns() {
+        let e = parse(&lines(&["2026-12-31T10:00:00Z\tstart\r", "2026-12-31T11:00:00Z\twake\tPower button\r", "", "2026-12-31T12:00:00Z"]));
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].kind, e[0].detail.as_str()), (Kind::Wake, "Power button"));
+        assert_eq!((e[1].kind, e[1].detail.as_str()), (Kind::Start, ""));
+        assert!(parse(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_tag_the_scripts_print_is_read() {
+        let tags = ["start", "stop", "unclean", "sleep", "hibernate", "wake", "signin", "signout", "unlock", "failed"];
+        let input: Vec<String> = tags.iter().enumerate().map(|(i, t)| format!("2026-12-31T10:{i:02}:00Z\t{t}\tx")).collect();
+        assert_eq!(parse(&input).len(), tags.len());
+        for t in tags.iter().chain(["request"].iter()) {
+            assert!(SYSTEM_PS.contains(&format!("'{t}'")) || SECURITY_PS.contains(&format!("'{t}'")), "no script prints {t}");
+        }
+    }
+
+    #[test]
+    fn the_request_is_folded_past_a_sign_out() {
+        // Shutting down signs the person out between the request and the stop.
+        let e = parse(&lines(&["2026-12-31T22:25:22Z\trequest\tshut down, asked by Explorer for me", "2026-12-31T22:25:30Z\tsignout\tme", "2026-12-31T22:25:47Z\tstop\t"]));
+        assert_eq!(e.iter().map(|e| e.kind).collect::<Vec<_>>(), vec![Kind::Stop, Kind::SignOut]);
+        assert_eq!(e[0].detail, "shut down, asked by Explorer for me");
+    }
+
+    #[test]
+    fn windows_request_first_then_the_person_s() {
+        let e = parse(&lines(&[
+            "2026-12-30T11:03:48Z\trequest\trestart, asked by Windows for NT AUTHORITY\\SYSTEM",
+            "2026-12-30T11:03:49Z\trequest\trestart, asked by the Start menu for me",
+            "2026-12-30T11:03:53Z\tstop\t",
+        ]));
+        assert_eq!(e[0].detail, "restart, asked by the Start menu for me");
+    }
+
+    #[test]
+    fn a_request_is_used_once() {
+        let e = parse(&lines(&["2026-12-31T10:00:00Z\trequest\trestart, asked by x for y", "2026-12-31T10:01:00Z\tstop\t", "2026-12-31T10:03:00Z\tstart\t", "2026-12-31T10:04:00Z\tstop\t"]));
+        assert_eq!(e.iter().filter(|e| e.kind == Kind::Stop).map(|e| e.detail.as_str()).collect::<Vec<_>>(), ["", "restart, asked by x for y"]);
+    }
+
+    #[test]
+    fn unlocks_by_different_people_or_seconds_apart_all_count() {
+        let e = parse(&lines(&[
+            "2027-01-01T03:10:11Z\tunlock\tme",
+            "2027-01-01T03:10:11Z\tunlock\tyou",
+            "2027-01-01T03:20:11Z\tunlock\tme",
+            "2027-01-01T03:20:14Z\tunlock\tme",
+            "2027-01-01T03:20:14Z\tfailed\tme: wrong password or PIN",
+            "2027-01-01T03:30:00Z\tunlock\tme",
+            "2027-01-01T03:30:02Z\tunlock\tme",
+        ]));
+        assert_eq!(e.len(), 6, "only the last two, 2 seconds apart, are one unlock");
+    }
+
+    #[test]
+    fn admin_script_uses_the_days_and_parses() {
+        let script = admin_script(7);
+        assert!(script.contains("AddDays(-7)") && !script.contains("__DAYS__"));
+        assert_eq!(crate::maint::ps_syntax_errors(&script), Vec::<String>::new());
+        assert_eq!(crate::maint::ps_syntax_errors(&SYSTEM_PS.replace("__DAYS__", "7")), Vec::<String>::new());
+    }
+
+    #[test]
     fn an_old_request_is_not_folded() {
         let e = parse(&lines(&["2026-12-31T20:00:00Z\trequest\trestart, asked by x for y", "2026-12-31T22:00:00Z\tstop\t"]));
         assert_eq!(e.len(), 1);

@@ -126,8 +126,14 @@ pub fn release_held() {
 
 /// One notification per check: the most important thing as the headline, the rest named after it.
 pub fn for_outcome(o: &Outcome) {
-    let monthly = state::load().settings.monthly_notice;
-    let mut parts: Vec<(String, String, &str)> = vec![];
+    if let Some((title, line, tab)) = compose(o, state::load().settings.monthly_notice) {
+        deliver(&title, &line, tab);
+    }
+}
+
+/// The title, line and tab of the notification for `o`, if it calls for one.
+fn compose(o: &Outcome, monthly: bool) -> Option<(String, String, &'static str)> {
+    let mut parts: Vec<(String, String, &'static str)> = vec![];
     let alerts: Vec<String> = o.new_issues.iter().chain(o.new_findings.iter()).cloned().collect();
     if !alerts.is_empty() {
         parts.push((format!("argus: {} new", alerts.len()), summary(&alerts), if o.new_issues.is_empty() { "findings" } else { "checks" }));
@@ -145,10 +151,10 @@ pub fn for_outcome(o: &Outcome) {
     if let (Some((runs, found)), true) = (o.heartbeat, monthly) {
         parts.push(("argus is still running".into(), format!("{runs} checks and {found} findings in the last 30 days"), "checks"));
     }
-    let Some((title, line, tab)) = parts.first().cloned() else { return };
+    let (title, line, tab) = parts.first().cloned()?;
     let also: Vec<&str> = parts[1..].iter().map(|p| p.0.as_str()).collect();
     let line = if also.is_empty() { line } else { format!("{line} · also: {}", also.join(", ")) };
-    deliver(&title, &line, tab);
+    Some((title, line, tab))
 }
 
 #[cfg(test)]
@@ -158,11 +164,20 @@ mod tests {
     #[test]
     fn quiet_hours_can_run_past_midnight() {
         let mut s = state::Settings::default();
-        assert!(is_quiet(&s, 23) && is_quiet(&s, 3) && !is_quiet(&s, 8) && !is_quiet(&s, 22));
+        assert!(is_quiet(&s, 23) && is_quiet(&s, 0) && is_quiet(&s, 7) && !is_quiet(&s, 8) && !is_quiet(&s, 22));
         (s.quiet_from, s.quiet_to) = (13, 15);
-        assert!(is_quiet(&s, 14) && !is_quiet(&s, 15) && !is_quiet(&s, 12));
+        assert!(is_quiet(&s, 13) && is_quiet(&s, 14) && !is_quiet(&s, 15) && !is_quiet(&s, 12));
+        (s.quiet_from, s.quiet_to) = (0, 6);
+        assert!(is_quiet(&s, 0) && is_quiet(&s, 5) && !is_quiet(&s, 6) && !is_quiet(&s, 23));
         s.quiet_hours = false;
-        assert!(!is_quiet(&s, 14));
+        assert!(!is_quiet(&s, 3));
+    }
+
+    #[test]
+    fn same_start_and_end_is_never_quiet() {
+        let mut s = state::Settings::default();
+        (s.quiet_from, s.quiet_to) = (22, 22);
+        assert!((0..24).all(|h| !is_quiet(&s, h)));
     }
 
     #[test]
@@ -173,6 +188,71 @@ mod tests {
         ];
         assert_eq!(summary(&items), "New service: Steam Client Service (manual) · +1 more");
         assert_eq!(summary(&items[1..]), r"New scheduled task: \FxSound\Update (enabled)");
-        assert!(short(&"x".repeat(200)).chars().count() == 70);
+        assert_eq!(summary(&[]), "");
+        assert_eq!(short("Startup script added (script C:\\x.ps1)"), "Startup script added");
+    }
+
+    #[test]
+    fn long_lines_are_cut_by_characters() {
+        assert_eq!(short(&"x".repeat(70)), "x".repeat(70));
+        let cut = short(&"é".repeat(200));
+        assert_eq!(cut.chars().count(), 70);
+        assert!(cut.ends_with("é…"));
+    }
+
+    #[test]
+    fn xml_special_characters_are_escaped() {
+        assert_eq!(xml_escape(r#"AT&T <VPN> "on""#), "AT&amp;T &lt;VPN&gt; &quot;on&quot;");
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn nothing_new_means_no_notification() {
+        assert_eq!(compose(&Outcome::default(), true), None);
+        assert_eq!(compose(&Outcome { open_issues: strings(&["a"]), ..Default::default() }, true), None, "still changed, but no reminder due");
+        assert_eq!(compose(&Outcome { heartbeat: Some((100, 2)), ..Default::default() }, false), None, "monthly notice turned off");
+    }
+
+    #[test]
+    fn changes_and_findings_are_the_headline() {
+        let o = Outcome {
+            new_issues: strings(&["Game Mode turned off"]),
+            new_findings: strings(&["New service: X (manual), runs C:\\x.exe"]),
+            new_cant: strings(&["c"]),
+            remind: true,
+            ..Default::default()
+        };
+        let (title, line, tab) = compose(&o, true).unwrap();
+        assert_eq!((title.as_str(), line.as_str(), tab), ("argus: 2 new", "Game Mode turned off · +1 more", "checks"));
+        let o = Outcome { new_findings: strings(&["New service: X (manual), runs C:\\x.exe"]), ..Default::default() };
+        assert_eq!(compose(&o, true), Some(("argus: 1 new".into(), "New service: X (manual)".into(), "findings")));
+    }
+
+    #[test]
+    fn can_t_check_comes_before_a_reminder() {
+        let o = Outcome { new_cant: strings(&["a", "b"]), open_issues: strings(&["x"]), remind: true, ..Default::default() };
+        assert_eq!(compose(&o, true).unwrap().0, "argus: can't check 2");
+        let o = Outcome { open_issues: strings(&["x"]), remind: true, ..Default::default() };
+        assert_eq!(compose(&o, true), Some(("argus: 1 still changed".into(), "x".into(), "checks")));
+    }
+
+    #[test]
+    fn the_rest_are_named_after_the_headline() {
+        let o = Outcome {
+            new_issues: strings(&["Game Mode turned off"]),
+            update_reports: strings(&["KB1 installed"]),
+            pause_notice: Some("Windows Update pause ends Fri 08 Jan 12:00".into()),
+            heartbeat: Some((100, 2)),
+            ..Default::default()
+        };
+        let line = compose(&o, true).unwrap().1;
+        assert_eq!(line, "Game Mode turned off · also: Windows Update report, Windows Update, argus is still running");
+        let o = Outcome { pause_notice: Some("Windows Update pause ended Fri 08 Jan 12:00".into()), heartbeat: Some((100, 2)), ..Default::default() };
+        assert_eq!(compose(&o, false), Some(("Windows Update".into(), "Windows Update pause ended Fri 08 Jan 12:00".into(), "system")));
+        let o = Outcome { heartbeat: Some((100, 2)), ..Default::default() };
+        assert_eq!(compose(&o, true).unwrap().1, "100 checks and 2 findings in the last 30 days");
     }
 }
