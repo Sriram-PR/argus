@@ -10,7 +10,6 @@ use winreg::RegKey;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-
 #[derive(Debug, Clone)]
 pub enum RegVal {
     Int(i64),
@@ -183,22 +182,23 @@ pub fn service_list() -> Result<Vec<ServiceInfo>, String> {
 fn service_start(name: &str) -> Option<String> {
     let path = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
     open_key(&path)?;
-    Some(match reg_read(&path, "Start") {
-        Some(RegVal::Int(2)) => "Automatic",
-        Some(RegVal::Int(3)) => "Manual",
-        Some(RegVal::Int(4)) => "Disabled",
-        Some(RegVal::Int(0)) => "Boot",
-        Some(RegVal::Int(1)) => "System",
-        _ => "Unknown",
-    }
-    .to_string())
+    Some(
+        match reg_read(&path, "Start") {
+            Some(RegVal::Int(2)) => "Automatic",
+            Some(RegVal::Int(3)) => "Manual",
+            Some(RegVal::Int(4)) => "Disabled",
+            Some(RegVal::Int(0)) => "Boot",
+            Some(RegVal::Int(1)) => "System",
+            _ => "Unknown",
+        }
+        .to_string(),
+    )
 }
 
 fn glob_to_regex(glob: &str) -> Regex {
     let esc = regex::escape(glob).replace(r"\*", ".*").replace(r"\?", ".");
     Regex::new(&format!("(?i)^{esc}$")).unwrap()
 }
-
 
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
@@ -271,7 +271,9 @@ fn stop_code_name(code: u32) -> Option<&'static str> {
     })
 }
 
-fn local_time(t: &str) -> String { Time::parse(t).map(|t| t.format("%d %b %H:%M")).unwrap_or_default() }
+fn local_time(t: &str) -> String {
+    Time::parse(t).map(|t| t.format("%d %b %H:%M")).unwrap_or_default()
+}
 
 /// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
 /// Defender's signature updates arrive several times a day and Store app updates are listed by product id;
@@ -378,9 +380,7 @@ pub fn driver_findings(before: &std::collections::BTreeMap<String, String>, now:
 }
 
 pub fn disk_findings(before: &std::collections::BTreeMap<String, String>, now: &[crate::maint::Disk]) -> Vec<String> {
-    now.iter()
-        .filter_map(|d| before.get(&d.name).filter(|was| **was != d.health).map(|was| format!("Disk health changed: {} is now {} (was {was})", d.name, d.health)))
-        .collect()
+    now.iter().filter_map(|d| before.get(&d.name).filter(|was| **was != d.health).map(|was| format!("Disk health changed: {} is now {} (was {was})", d.name, d.health))).collect()
 }
 
 /// One finding per blue screen, unexpected shutdown and driver reset; app crashes grouped per app.
@@ -450,7 +450,13 @@ pub fn whea_line(msg: &str) -> String {
 fn whea_line_with(msg: &str, cpus: &[crate::cpu::Logical]) -> String {
     let field = |key: &str| msg.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
     let first = msg.lines().next().unwrap_or("").to_lowercase();
-    let kind = if first.contains("corrected") { "corrected" } else if first.contains("fatal") { "fatal" } else { "logged" };
+    let kind = if first.contains("corrected") {
+        "corrected"
+    } else if first.contains("fatal") {
+        "fatal"
+    } else {
+        "logged"
+    };
     let mut parts = vec![];
     if let Some(c) = field("Reported by component:") {
         parts.push(c);
@@ -573,7 +579,6 @@ pub fn snapshot(since: Time) -> Result<Snapshot, String> {
     })
 }
 
-
 /// A watched startup entry that's gone may only have moved: the check then follows it.
 fn moved_or_missing(name: &str, missing: &str) -> Eval {
     match crate::startup::moved(name) {
@@ -589,9 +594,15 @@ struct Eval {
     items: Vec<String>,
 }
 
-fn ok(detail: impl Into<String>) -> Eval { Eval { status: Status::Ok, detail: detail.into(), items: vec![] } }
-fn changed(detail: impl Into<String>) -> Eval { Eval { status: Status::Changed, detail: detail.into(), items: vec![] } }
-fn cant(detail: impl Into<String>) -> Eval { Eval { status: Status::CantCheck, detail: detail.into(), items: vec![] } }
+fn ok(detail: impl Into<String>) -> Eval {
+    Eval { status: Status::Ok, detail: detail.into(), items: vec![] }
+}
+fn changed(detail: impl Into<String>) -> Eval {
+    Eval { status: Status::Changed, detail: detail.into(), items: vec![] }
+}
+fn cant(detail: impl Into<String>) -> Eval {
+    Eval { status: Status::CantCheck, detail: detail.into(), items: vec![] }
+}
 
 struct Ctx<'a> {
     snap: &'a Result<Snapshot, String>,
@@ -660,7 +671,11 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
             Ok(tasks) => {
                 let re = glob_to_regex(task);
                 let found: Vec<String> = tasks.iter().filter(|t| re.is_match(&t.name)).map(|t| t.name.clone()).collect();
-                if found.is_empty() { ok("none found") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+                if found.is_empty() {
+                    ok("none found")
+                } else {
+                    Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found }
+                }
             }
         },
         Kind::Service { service, start } => match service_start(service) {
@@ -679,7 +694,11 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                 Some(RegVal::Text(t)) => {
                     let now = expand_env(&t);
                     let want = expand_env(expected);
-                    if now.trim_end_matches('\\').eq_ignore_ascii_case(want.trim_end_matches('\\')) { ok(now) } else { changed(format!("moved to {now}")) }
+                    if now.trim_end_matches('\\').eq_ignore_ascii_case(want.trim_end_matches('\\')) {
+                        ok(now)
+                    } else {
+                        changed(format!("moved to {now}"))
+                    }
                 }
                 _ => cant("folder setting not found"),
             }
@@ -697,7 +716,11 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                         (serde_json::Value::String(a), Expected::Text(b)) => a == b,
                         _ => false,
                     };
-                    if same { ok(v.to_string()) } else { changed(format!("expected {expected}, now {v}")) }
+                    if same {
+                        ok(v.to_string())
+                    } else {
+                        changed(format!("expected {expected}, now {v}"))
+                    }
                 }
             }
         }
@@ -709,7 +732,11 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                 let mut found: Vec<String> = a.iter().filter(|p| re.is_match(&p.name)).map(|p| p.name.clone()).collect();
                 found.sort();
                 found.dedup();
-                if found.is_empty() { ok("none installed") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+                if found.is_empty() {
+                    ok("none installed")
+                } else {
+                    Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found }
+                }
             }
         },
         Kind::ProgramsAbsent { pattern } => match Regex::new(pattern) {
@@ -717,13 +744,21 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
             Ok(_) if ctx.programs.len() < 10 => cant(format!("only {} installed programs listed", ctx.programs.len())),
             Ok(re) => {
                 let found: Vec<String> = ctx.programs.iter().filter(|p| re.is_match(p)).cloned().collect();
-                if found.is_empty() { ok("none installed") } else { Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found } }
+                if found.is_empty() {
+                    ok("none installed")
+                } else {
+                    Eval { status: Status::Changed, detail: format!("back: {}", found.join(", ")), items: found }
+                }
             }
         },
         Kind::ProcessAbsent { process } => match ctx.snap_part(|s| (&s.procs, &s.procs_error)) {
             Err(e) => cant(format!("could not list processes: {e}")),
             Ok(p) => {
-                if p.iter().any(|n| n.eq_ignore_ascii_case(process)) { changed("running again") } else { ok("not running") }
+                if p.iter().any(|n| n.eq_ignore_ascii_case(process)) {
+                    changed("running again")
+                } else {
+                    ok("not running")
+                }
             }
         },
         Kind::DiskFree { drive, min_gb } => match disk_free_gb(drive) {
@@ -734,7 +769,9 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
     }
 }
 
-fn disk_free_gb(drive: &str) -> Option<f64> { disk_space(drive).map(|(free, _)| free as f64 / 1024f64.powi(3)) }
+fn disk_free_gb(drive: &str) -> Option<f64> {
+    disk_space(drive).map(|(free, _)| free as f64 / 1024f64.powi(3))
+}
 
 /// Free and total bytes on a drive such as `C:`.
 pub fn disk_space(drive: &str) -> Option<(u64, u64)> {
@@ -744,7 +781,6 @@ pub fn disk_space(drive: &str) -> Option<(u64, u64)> {
     let ok = unsafe { GetDiskFreeSpaceExW(crate::state::wide(&root).as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
     (ok != 0).then_some((free, total))
 }
-
 
 #[derive(Default, Debug, Clone)]
 pub struct Outcome {
@@ -834,7 +870,15 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
                 if !re.is_match(&name) {
                     continue;
                 }
-                let what = if op.starts_with("Stage") { "downloaded" } else if op.starts_with("Provision") { "added to the default apps" } else if op.contains("Register") { "installed" } else { op.as_str() };
+                let what = if op.starts_with("Stage") {
+                    "downloaded"
+                } else if op.starts_with("Provision") {
+                    "added to the default apps"
+                } else if op.contains("Register") {
+                    "installed"
+                } else {
+                    op.as_str()
+                };
                 if seen.insert(format!("{name}|{what}")) {
                     let when = Time::parse(&ev.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default();
                     findings.push(format!("Removed app {what} by Windows/Store: {name} ({when})"));
@@ -859,14 +903,16 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
         let lines: Vec<(String, String)> = whea.iter().map(|e| (whea_line(&e.msg), Time::parse(&e.time).map(|t| t.format("%d %b %H:%M")).unwrap_or_default())).collect();
         findings.extend(whea_findings(&lines));
     }
-    let updates_now: Vec<(Time, String)> = snap.as_ref().ok().and_then(|s| s.updates.as_ref()).map(|u| {
-        let mut v: Vec<(Time, String)> = u.iter()
-            .filter(|e| worth_reporting(&e.msg))
-            .filter_map(|e| Time::parse(&e.time).map(|t| (t, e.msg.trim().to_string())))
-            .collect();
-        v.sort();
-        v
-    }).unwrap_or_default();
+    let updates_now: Vec<(Time, String)> = snap
+        .as_ref()
+        .ok()
+        .and_then(|s| s.updates.as_ref())
+        .map(|u| {
+            let mut v: Vec<(Time, String)> = u.iter().filter(|e| worth_reporting(&e.msg)).filter_map(|e| Time::parse(&e.time).map(|t| (t, e.msg.trim().to_string()))).collect();
+            v.sort();
+            v
+        })
+        .unwrap_or_default();
     let (booted, pending) = (booted_at(started), restart_pending());
     let names = |id: &str| cfg.checks.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_else(|| id.to_string());
     let outcome = state::update(|st| {
@@ -882,11 +928,15 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
                 match r.status {
                     Status::Changed => {
                         log_changed.push(label.clone());
-                        if !muted { o.new_issues.push(label.clone()) }
+                        if !muted {
+                            o.new_issues.push(label.clone())
+                        }
                     }
                     Status::CantCheck => {
                         log_cant.push(label.clone());
-                        if !muted { o.new_cant.push(label.clone()) }
+                        if !muted {
+                            o.new_cant.push(label.clone())
+                        }
                     }
                     Status::Ok if was.is_some() => {
                         log_resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
@@ -994,7 +1044,6 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
     Ok(outcome)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, wake_findings, whea_line_with, worth_reporting, Crash, Wake};
@@ -1043,12 +1092,15 @@ mod tests {
         let m = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<std::collections::BTreeMap<_, _>>();
         let before = m(&[("GPU", "32.0.15.6094"), ("Audio", "6.0.9.1"), ("Pad", "1.2")]);
         let now = m(&[("GPU", "32.0.15.6109"), ("Audio", "6.0.8.9"), ("Wifi", "23.1")]);
-        assert_eq!(driver_findings(&before, &now), vec![
-            "Driver rolled back: Audio 6.0.9.1 → 6.0.8.9",
-            "Driver updated: GPU 32.0.15.6094 → 32.0.15.6109",
-            "New driver installed: Wifi 23.1",
-            "Driver removed or replaced by a Microsoft one: Pad 1.2",
-        ]);
+        assert_eq!(
+            driver_findings(&before, &now),
+            vec![
+                "Driver rolled back: Audio 6.0.9.1 → 6.0.8.9",
+                "Driver updated: GPU 32.0.15.6094 → 32.0.15.6109",
+                "New driver installed: Wifi 23.1",
+                "Driver removed or replaced by a Microsoft one: Pad 1.2",
+            ]
+        );
     }
 
     #[test]
@@ -1060,7 +1112,13 @@ mod tests {
 
     #[test]
     fn crashes_read_plainly() {
-        let ev = |source: &str, id: u32, data: &[&str], msg: &str| Crash { time: "2026-12-30T21:00:00+05:30".into(), source: source.into(), id, data: data.iter().map(|d| d.to_string()).collect(), msg: msg.into() };
+        let ev = |source: &str, id: u32, data: &[&str], msg: &str| Crash {
+            time: "2026-12-30T21:00:00+05:30".into(),
+            source: source.into(),
+            id,
+            data: data.iter().map(|d| d.to_string()).collect(),
+            msg: msg.into(),
+        };
         let found = crash_findings(&[
             ev("Microsoft-Windows-WER-SystemErrorReporting", 1001, &[], "The computer has rebooted from a bugcheck.  The bugcheck was: 0x00000133 (0x0000000000000001, 0x0)."),
             ev("Microsoft-Windows-Kernel-Power", 41, &["307"], "The system has rebooted without cleanly shutting down first."),

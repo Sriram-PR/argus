@@ -35,7 +35,9 @@ pub fn parse_tag(tag: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-fn current() -> (u64, u64, u64) { parse_tag(&format!("v{CURRENT}")).unwrap_or((0, 0, 0)) }
+fn current() -> (u64, u64, u64) {
+    parse_tag(&format!("v{CURRENT}")).unwrap_or((0, 0, 0))
+}
 
 fn api_url() -> String {
     let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
@@ -125,11 +127,8 @@ mod tests {
     use super::*;
 
     fn rel(tag: &str, draft: bool, pre: bool, files: bool) -> GhRelease {
-        let assets = if files {
-            vec![GhAsset { name: "argus.exe".into(), browser_download_url: "e".into() }, GhAsset { name: "argus.exe.sha256".into(), browser_download_url: "s".into() }]
-        } else {
-            vec![]
-        };
+        let assets =
+            if files { vec![GhAsset { name: "argus.exe".into(), browser_download_url: "e".into() }, GhAsset { name: "argus.exe.sha256".into(), browser_download_url: "s".into() }] } else { vec![] };
         GhRelease { tag_name: tag.into(), draft, prerelease: pre, html_url: String::new(), assets }
     }
 
@@ -144,7 +143,14 @@ mod tests {
 
     #[test]
     fn picks_newest_proper_release() {
-        let list = vec![rel("v0.3.0", false, true, true), rel("v0.2.1", false, false, true), rel("v0.2.0", false, false, true), rel("v9.0.0", true, false, true), rel("v0.4.0", false, false, false), rel("latest", false, false, true)];
+        let list = vec![
+            rel("v0.3.0", false, true, true),
+            rel("v0.2.1", false, false, true),
+            rel("v0.2.0", false, false, true),
+            rel("v9.0.0", true, false, true),
+            rel("v0.4.0", false, false, false),
+            rel("latest", false, false, true),
+        ];
         assert_eq!(newest(list, (0, 1, 0)).map(|r| r.version), Some("0.2.1".into()));
     }
 

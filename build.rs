@@ -3,9 +3,7 @@ use std::process::Command;
 // The version comes from the newest vX.Y.Z tag, so releasing is only tagging.
 // Builds after that tag keep its number for update checks and show which commit they are.
 fn main() {
-    let git = |args: &[&str]| {
-        Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
+    let git = |args: &[&str]| Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let (version, build) = match git(&["describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*"]).as_deref().and_then(parse) {
         Some((v, 0, _)) => (v, String::new()),
         Some((v, _, hash)) => (v, format!(" (dev {hash})")),
@@ -36,7 +34,8 @@ fn parse(describe: &str) -> Option<(String, u32, String)> {
 fn resources(version: &str) {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let nums: Vec<String> = version.split('.').map(|n| n.parse::<u16>().unwrap_or(0).to_string()).chain(std::iter::repeat("0".into())).take(3).collect();
-    let rc = std::fs::read_to_string(format!("{dir}/assets/argus.rc.in")).expect("assets/argus.rc.in")
+    let rc = std::fs::read_to_string(format!("{dir}/assets/argus.rc.in"))
+        .expect("assets/argus.rc.in")
         .replace("__ICON__", &format!("{dir}/assets/argus.ico").replace('\\', "/"))
         .replace("__VERSION__", version)
         .replace("__V1__", &nums[0])

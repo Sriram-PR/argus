@@ -25,7 +25,9 @@ pub fn register_identity() {
     }
 }
 
-fn xml_escape(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
 
 fn show(title: &str, line: &str, tab: &str, tag: Option<&str>) -> windows::core::Result<()> {
     use windows::core::HSTRING;
@@ -54,7 +56,11 @@ fn show(title: &str, line: &str, tab: &str, tag: Option<&str>) -> windows::core:
 fn short(s: &str) -> String {
     let head = s.split(", runs ").next().unwrap_or(s);
     let head = head.split(" (script ").next().unwrap_or(head);
-    if head.chars().count() > 70 { format!("{}…", head.chars().take(69).collect::<String>()) } else { head.to_string() }
+    if head.chars().count() > 70 {
+        format!("{}…", head.chars().take(69).collect::<String>())
+    } else {
+        head.to_string()
+    }
 }
 
 fn summary(items: &[String]) -> String {

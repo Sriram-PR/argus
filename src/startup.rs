@@ -24,12 +24,22 @@ impl Entry {
     }
 
     /// Entries for every account are switched in HKLM, which needs admin.
-    pub fn admin(&self) -> bool { matches!(self.place, Place::Run("HKLM" | "HKLM32") | Place::Folder("all")) }
+    pub fn admin(&self) -> bool {
+        matches!(self.place, Place::Run("HKLM" | "HKLM32") | Place::Folder("all"))
+    }
 
-    pub fn for_whom(&self) -> &'static str { if self.admin() { "all users" } else { "you" } }
+    pub fn for_whom(&self) -> &'static str {
+        if self.admin() {
+            "all users"
+        } else {
+            "you"
+        }
+    }
 
     /// The name without a shortcut's `.lnk`, for showing.
-    pub fn label(&self) -> &str { self.name.strip_suffix(".lnk").unwrap_or(&self.name) }
+    pub fn label(&self) -> &str {
+        self.name.strip_suffix(".lnk").unwrap_or(&self.name)
+    }
 
     /// Where it starts from, in words: the program for Run entries, the folder for shortcuts.
     pub fn source(&self) -> String {
@@ -52,7 +62,9 @@ impl Entry {
             .map(|c| c.id.clone())
     }
 
-    pub fn check_id(&self) -> String { format!("startup-{}", slug(&self.name)) }
+    pub fn check_id(&self) -> String {
+        format!("startup-{}", slug(&self.name))
+    }
 
     /// A check that the entry stays off; argus reports it if it turns back on.
     pub fn check(&self) -> toml::Table {
@@ -133,7 +145,9 @@ impl Place {
     }
 }
 
-fn q(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
 
 /// Turns an entry on or off the way Task Manager does: an even first byte under StartupApproved means on,
 /// an odd one off. The program and its startup entry stay where they are.

@@ -73,11 +73,12 @@ pub fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std:
     }
     let text = out_t.join().unwrap_or_default();
     let err = err_t.join().unwrap_or_default();
-    serde_json::from_str(text.trim().trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("unreadable result ({e}); {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("")))
+    serde_json::from_str(text.trim().trim_start_matches('\u{feff}')).map_err(|e| format!("unreadable result ({e}); {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("")))
 }
 
-pub fn info() -> Result<Info, String> { powershell_json(INFO_PS, std::time::Duration::from_secs(120)) }
+pub fn info() -> Result<Info, String> {
+    powershell_json(INFO_PS, std::time::Duration::from_secs(120))
+}
 
 /// When each hardware error Windows logged in the last 30 days happened.
 pub fn hardware_errors() -> Result<Vec<Time>, String> {
@@ -158,11 +159,7 @@ pub fn gaming() -> Vec<GamingSetting> {
         // Windows treats a missing value as on.
         GamingSetting { name: "Game Mode", on: Some(dword(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") != Some(0)), page: "ms-settings:gaming-gamemode" },
         // Windows 11 has no single Game Bar switch; this is the controller button that opens it. Recording is a tweak.
-        GamingSetting {
-            name: "Xbox Game Bar controller button",
-            on: dword(r"HKCU\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled").map(|v| v != 0),
-            page: "ms-settings:gaming-gamebar",
-        },
+        GamingSetting { name: "Xbox Game Bar controller button", on: dword(r"HKCU\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled").map(|v| v != 0), page: "ms-settings:gaming-gamebar" },
         GamingSetting {
             name: "Hardware-accelerated GPU scheduling",
             on: dword(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode").map(|v| v == 2),
@@ -178,7 +175,9 @@ pub struct Pause {
 }
 
 impl Pause {
-    pub fn active(&self) -> bool { self.end.is_some_and(|e| e > Time::now()) }
+    pub fn active(&self) -> bool {
+        self.end.is_some_and(|e| e > Time::now())
+    }
 }
 
 fn reg_time(name: &str) -> Option<Time> {
@@ -188,7 +187,9 @@ fn reg_time(name: &str) -> Option<Time> {
     }
 }
 
-pub fn pause() -> Pause { Pause { start: reg_time("PauseUpdatesStartTime"), end: reg_time("PauseUpdatesExpiryTime") } }
+pub fn pause() -> Pause {
+    Pause { start: reg_time("PauseUpdatesStartTime"), end: reg_time("PauseUpdatesExpiryTime") }
+}
 
 pub fn install_mode() -> String {
     let au = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
@@ -204,10 +205,15 @@ pub fn install_mode() -> String {
     }
 }
 
-pub fn quick_scan_script() -> String { "Start-MpScan -ScanType QuickScan\n'quick scan finished'".into() }
-pub fn full_scan_script() -> String { "Start-MpScan -ScanType FullScan\n'full scan finished'".into() }
-pub fn definitions_script() -> String { "Update-MpSignature\n\"definitions now $((Get-MpComputerStatus).AntivirusSignatureVersion)\"".into() }
-
+pub fn quick_scan_script() -> String {
+    "Start-MpScan -ScanType QuickScan\n'quick scan finished'".into()
+}
+pub fn full_scan_script() -> String {
+    "Start-MpScan -ScanType FullScan\n'full scan finished'".into()
+}
+pub fn definitions_script() -> String {
+    "Update-MpSignature\n\"definitions now $((Get-MpComputerStatus).AntivirusSignatureVersion)\"".into()
+}
 
 /// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.
 pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<String> {
@@ -233,7 +239,9 @@ mod tests {
     use super::*;
     use crate::time::{Dur, Time};
 
-    fn at(d: i8, h: i8) -> Time { Time::local(2027, 1, d, h, 0, 0) }
+    fn at(d: i8, h: i8) -> Time {
+        Time::local(2027, 1, d, h, 0, 0)
+    }
 
     #[test]
     fn quiet_until_three_days_before() {

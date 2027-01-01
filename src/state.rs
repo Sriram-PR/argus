@@ -147,8 +147,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn is_muted(&self, id: &str) -> bool { self.muted.iter().any(|m| m == id) }
-    pub fn result(&self, id: &str) -> Option<&CheckResult> { self.results.iter().find(|r| r.id == id) }
+    pub fn is_muted(&self, id: &str) -> bool {
+        self.muted.iter().any(|m| m == id)
+    }
+    pub fn result(&self, id: &str) -> Option<&CheckResult> {
+        self.results.iter().find(|r| r.id == id)
+    }
 
     pub fn counts(&self) -> (usize, usize, usize) {
         let live = self.results.iter().filter(|r| !self.is_muted(&r.id));
@@ -164,7 +168,9 @@ impl AppState {
     }
 }
 
-fn yes() -> bool { true }
+fn yes() -> bool {
+    true
+}
 
 pub fn load() -> AppState {
     let path = config::state_file();
@@ -203,7 +209,6 @@ pub fn update<R>(f: impl FnOnce(&mut AppState) -> R) -> Result<R, String> {
 pub fn modified_time() -> Option<std::time::SystemTime> {
     std::fs::metadata(config::state_file()).and_then(|m| m.modified()).ok()
 }
-
 
 pub struct Lock(windows_sys::Win32::Foundation::HANDLE);
 
@@ -278,8 +283,9 @@ impl Drop for SingleInstance {
     }
 }
 
-pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
-
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
 
 /// Line types are padded so the messages line up.
 pub fn log_lines(kind: &str, lines: &[String]) {
@@ -297,7 +303,9 @@ pub fn log_lines(kind: &str, lines: &[String]) {
     trim_log(&path);
 }
 
-pub fn log(kind: &str, line: impl Into<String>) { log_lines(kind, &[line.into()]); }
+pub fn log(kind: &str, line: impl Into<String>) {
+    log_lines(kind, &[line.into()]);
+}
 
 fn trim_log(path: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(path) else { return };

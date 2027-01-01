@@ -1,5 +1,5 @@
-use crate::{awake, checks, config, keys, notify, state};
 use crate::time::{Dur, Time};
+use crate::{awake, checks, config, keys, notify, state};
 use std::sync::mpsc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -46,7 +46,13 @@ pub fn icon_rgba_inset(light: Light, size: u32, margin: f32) -> Vec<u8> {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let inside = fx > lo && fx < hi && fy > lo && fy < hi;
             let edge = inside && (fx < lo + 1.5 || fx > hi - 1.5 || fy < lo + 1.5 || fy > hi - 1.5);
-            let (pr, pg, pb, a) = if !inside { (0, 0, 0, 0) } else if edge { (18, 18, 18, 255) } else { (r, g, b, 255) };
+            let (pr, pg, pb, a) = if !inside {
+                (0, 0, 0, 0)
+            } else if edge {
+                (18, 18, 18, 255)
+            } else {
+                (r, g, b, 255)
+            };
             px.extend_from_slice(&[pr, pg, pb, a]);
         }
     }
@@ -66,15 +72,23 @@ fn tooltip(s: &state::AppState) -> String {
         "all good".to_string()
     } else {
         let mut parts = vec![];
-        if ch > 0 { parts.push(format!("{ch} changed")) }
-        if cc > 0 { parts.push(format!("{cc} can't check")) }
-        if nf > 0 { parts.push(format!("{nf} new finding(s)")) }
+        if ch > 0 {
+            parts.push(format!("{ch} changed"))
+        }
+        if cc > 0 {
+            parts.push(format!("{cc} can't check"))
+        }
+        if nf > 0 {
+            parts.push(format!("{nf} new finding(s)"))
+        }
         parts.join(", ")
     };
     format!("argus: {what}\nLast check: {when}")
 }
 
-pub fn open_window() { open_window_at("overview") }
+pub fn open_window() {
+    open_window_at("overview")
+}
 
 pub fn open_window_at(tab: &str) {
     if let Ok(exe) = std::env::current_exe() {
@@ -165,13 +179,7 @@ pub fn run() {
     let mut applied = awake::Want::Off;
     sync_extras(&st, &aw, &copilot, &mut applied);
     let mut light = light_for(&st);
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip(tooltip(&st))
-        .with_icon(tray_icon(light))
-        .build()
-        .expect("could not create the tray icon");
+    let tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip(tooltip(&st)).with_icon(tray_icon(light)).build().expect("could not create the tray icon");
 
     state::log("INFO", "argus started (tray)");
     notify::register_identity();
@@ -255,7 +263,11 @@ pub fn run() {
                 // One notice per switch, and only when an app that follows the power source is open, since it keeps its GPU until restarted.
                 if power_changed && s.notifications {
                     let running = crate::leftovers::running_programs();
-                    let any_open = s.gpu_by_power.iter().filter(|e| !s.gpu_always_discrete.contains(e) && !s.gpu_always_integrated.contains(e)).any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
+                    let any_open = s
+                        .gpu_by_power
+                        .iter()
+                        .filter(|e| !s.gpu_always_discrete.contains(e) && !s.gpu_always_integrated.contains(e))
+                        .any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
                     if any_open {
                         let source = if plugged { "Plugged in" } else { "On battery" };
                         notify::toast_replacing("gpu", "argus", &format!("{source}: apps set by power source use the {which} GPU. Open ones switch after a restart."), "settings");
@@ -368,10 +380,8 @@ impl AwakeMenu {
     fn new() -> Self {
         let off = CheckMenuItem::new("Off", true, true, None);
         let forever = CheckMenuItem::new("Until turned off", true, false, None);
-        let timed: Vec<(u32, CheckMenuItem)> = [(30, "For 30 minutes"), (60, "For 1 hour"), (120, "For 2 hours"), (240, "For 4 hours")]
-            .into_iter()
-            .map(|(m, label)| (m, CheckMenuItem::new(label, true, false, None)))
-            .collect();
+        let timed: Vec<(u32, CheckMenuItem)> =
+            [(30, "For 30 minutes"), (60, "For 1 hour"), (120, "For 2 hours"), (240, "For 4 hours")].into_iter().map(|(m, label)| (m, CheckMenuItem::new(label, true, false, None))).collect();
         let screen = CheckMenuItem::new("Keep screen on too", true, false, None);
         let menu = Submenu::new("Keep awake", true);
         let _ = menu.append_items(&[&off, &forever]);

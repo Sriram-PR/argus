@@ -15,11 +15,13 @@ pub struct Upgrade {
 /// Apps with an update available. winget has no JSON output for this, so the table it prints is read
 /// by the columns its header and dashed line set out; redirected, it doesn't shorten anything.
 pub fn list() -> Result<Vec<Upgrade>, String> {
-    let out = std::process::Command::new("winget")
-        .args(["upgrade", "--accept-source-agreements", "--disable-interactivity"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "winget isn't installed (it comes with App Installer from the Microsoft Store)".to_string() } else { format!("could not start winget: {e}") })?;
+    let out = std::process::Command::new("winget").args(["upgrade", "--accept-source-agreements", "--disable-interactivity"]).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "winget isn't installed (it comes with App Installer from the Microsoft Store)".to_string()
+        } else {
+            format!("could not start winget: {e}")
+        }
+    })?;
     let text = String::from_utf8_lossy(&out.stdout);
     let found = parse(&text);
     if found.is_empty() && !text.contains("----") && !out.status.success() {

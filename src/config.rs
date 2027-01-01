@@ -28,14 +28,14 @@ pub const PRESETS: &[Preset] = &[
 ];
 
 pub fn data_dir() -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("AppData").join("Local")
-    });
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("AppData").join("Local"));
     local.join("argus")
 }
 
 /// Earlier versions kept their data in %USERPROFILE%\Tools\argus, often next to the exe itself.
-fn old_data_dir() -> Option<PathBuf> { std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Tools").join("argus")) }
+fn old_data_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Tools").join("argus"))
+}
 
 /// Moves argus's files from the old data folder once, leaving any exe there in place.
 /// Runs under a lock: after an update the tray and the window start together, and the second must not
@@ -73,11 +73,21 @@ fn move_files(old: &std::path::Path, new: &std::path::Path) -> usize {
     moved
 }
 
-pub fn checks_file() -> PathBuf { data_dir().join("checks.toml") }
-pub fn log_file() -> PathBuf { data_dir().join("argus.log") }
-pub fn state_file() -> PathBuf { data_dir().join("app-state.json") }
-pub fn fixes_dir() -> PathBuf { data_dir().join("fixes") }
-pub fn backups_dir() -> PathBuf { data_dir().join("backups") }
+pub fn checks_file() -> PathBuf {
+    data_dir().join("checks.toml")
+}
+pub fn log_file() -> PathBuf {
+    data_dir().join("argus.log")
+}
+pub fn state_file() -> PathBuf {
+    data_dir().join("app-state.json")
+}
+pub fn fixes_dir() -> PathBuf {
+    data_dir().join("fixes")
+}
+pub fn backups_dir() -> PathBuf {
+    data_dir().join("backups")
+}
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Config {
@@ -110,7 +120,9 @@ pub struct Check {
     pub kind: Kind,
 }
 
-fn default_group() -> String { "Other".into() }
+fn default_group() -> String {
+    "Other".into()
+}
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -519,7 +531,14 @@ mod tests {
     fn expected_keeps_its_type() {
         let check = |e: &str| format!("[[check]]\nid = \"{e}\"\nname = \"A\"\nkind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"v\"\nexpected = {e}\n");
         let cfg = parse(&[check("0"), check("true"), check("'0'")].concat()).unwrap();
-        let got: Vec<Expected> = cfg.checks.into_iter().map(|c| match c.kind { Kind::Registry { expected, .. } => expected, _ => unreachable!() }).collect();
+        let got: Vec<Expected> = cfg
+            .checks
+            .into_iter()
+            .map(|c| match c.kind {
+                Kind::Registry { expected, .. } => expected,
+                _ => unreachable!(),
+            })
+            .collect();
         assert_eq!(got, [Expected::Int(0), Expected::Bool(true), Expected::Text("0".into())]);
     }
 }

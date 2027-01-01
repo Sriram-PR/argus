@@ -10,16 +10,55 @@ pub struct Leftover {
 
 /// Windows' own folders, which no uninstall entry names.
 const WINDOWS_OWN: &[&str] = &[
-    "packages", "comms", "connecteddevicesplatform", "crashdumps", "d3dscache", "placeholdertilelogofolder", "publishers",
-    "toastnotificationmanagercompat", "virtualstore", "microsoft", "temp", "programs", "common", "softwaredistribution",
-    "ssh", "usoprivate", "usoshared", "whesvc", "commonfiles", "dotnet", "internetexplorer", "modifiablewindowsapps",
-    "msbuild", "referenceassemblies", "uninstallinformation", "windowsdefender", "windowsmail", "windowsmediaplayer",
-    "windowsnt", "windowsphotoviewer", "windowssidebar", "windowspowershell", "windowsapps", "windowskits", "wsl",
-    "applicationdata", "history", "squirreltemp", "downloadedinstallations", "speech", "regid199106commicrosoft",
-    "config", "local", "cache",
+    "packages",
+    "comms",
+    "connecteddevicesplatform",
+    "crashdumps",
+    "d3dscache",
+    "placeholdertilelogofolder",
+    "publishers",
+    "toastnotificationmanagercompat",
+    "virtualstore",
+    "microsoft",
+    "temp",
+    "programs",
+    "common",
+    "softwaredistribution",
+    "ssh",
+    "usoprivate",
+    "usoshared",
+    "whesvc",
+    "commonfiles",
+    "dotnet",
+    "internetexplorer",
+    "modifiablewindowsapps",
+    "msbuild",
+    "referenceassemblies",
+    "uninstallinformation",
+    "windowsdefender",
+    "windowsmail",
+    "windowsmediaplayer",
+    "windowsnt",
+    "windowsphotoviewer",
+    "windowssidebar",
+    "windowspowershell",
+    "windowsapps",
+    "windowskits",
+    "wsl",
+    "applicationdata",
+    "history",
+    "squirreltemp",
+    "downloadedinstallations",
+    "speech",
+    "regid199106commicrosoft",
+    "config",
+    "local",
+    "cache",
 ];
 
-fn norm(s: &str) -> String { s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase() }
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase()
+}
 
 fn roots() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);

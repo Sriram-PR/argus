@@ -18,14 +18,8 @@ pub fn targets(entry: &str) -> Vec<PathBuf> {
     let Some(root) = root else {
         return if path.is_file() { vec![path.to_path_buf()] } else { vec![] };
     };
-    let mut out: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("app-"))
-        .map(|e| e.path().join(file))
-        .filter(|p| p.is_file())
-        .collect();
+    let mut out: Vec<PathBuf> =
+        std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("app-")).map(|e| e.path().join(file)).filter(|p| p.is_file()).collect();
     out.sort();
     out
 }
@@ -162,7 +156,9 @@ pub fn chips() -> &'static Chips {
 }
 
 fn read_chips() -> Chips {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER};
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+    };
     // SAFETY: plain DXGI calls with no pointers of ours; every result is checked.
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory6>() else { return Chips::Unknown };

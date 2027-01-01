@@ -1,7 +1,7 @@
-use crate::time::Time;
 use crate::checks::{run_key, startup_folder};
 use crate::config::{self, Check, Expected, Kind};
 use crate::state::{self, CheckResult};
+use crate::time::Time;
 
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -15,7 +15,9 @@ pub struct Plan {
     pub action: Action,
 }
 
-fn q(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
 
 fn ps_path(reg: &str) -> String {
     let p = reg.replace(":\\", "\\");
@@ -23,7 +25,9 @@ fn ps_path(reg: &str) -> String {
     format!("{}:\\{}", hive.to_ascii_uppercase(), rest)
 }
 
-fn is_hklm(path: &str) -> bool { path.to_ascii_uppercase().starts_with("HKLM") }
+fn is_hklm(path: &str) -> bool {
+    path.to_ascii_uppercase().starts_with("HKLM")
+}
 
 /// Check ids can hold a full path (leftover-C:\\Users\\...), which isn't a valid file name.
 /// Removes Store apps for every account and from the default apps new accounts get. Needs admin.
@@ -34,7 +38,9 @@ pub fn remove_store_apps_script(names: &[String]) -> String {
     )
 }
 
-fn file_id(id: &str) -> String { id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect() }
+fn file_id(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect()
+}
 
 fn disable_approved(approved: &str, name: &str) -> String {
     format!(
@@ -49,10 +55,7 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
         if custom.trim().eq_ignore_ascii_case("none") {
             return None;
         }
-        return Some(Plan {
-            summary: "Runs the fix written in checks.toml for this check.".into(),
-            action: Action::Script { script: custom.clone(), admin: check.fix_admin.unwrap_or(true) },
-        });
+        return Some(Plan { summary: "Runs the fix written in checks.toml for this check.".into(), action: Action::Script { script: custom.clone(), admin: check.fix_admin.unwrap_or(true) } });
     }
     let script = |s: String, admin: bool| Action::Script { script: s, admin: check.fix_admin.unwrap_or(admin) };
     let p = match &check.kind {
@@ -74,10 +77,9 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
                 ),
             }
         }
-        Kind::RegistryAbsent { path, value } => Plan {
-            summary: format!("Deletes the registry value {value}."),
-            action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), is_hklm(path)),
-        },
+        Kind::RegistryAbsent { path, value } => {
+            Plan { summary: format!("Deletes the registry value {value}."), action: script(format!("Remove-ItemProperty -Path {} -Name {}", q(&ps_path(path)), q(value)), is_hklm(path)) }
+        }
         Kind::StartupRun { value, .. } | Kind::StartupFolder { file: value, .. } if result.detail.starts_with("moved to ") => {
             let e = crate::startup::moved(value)?;
             Plan {
@@ -109,23 +111,13 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             if result.items.is_empty() {
                 return None;
             }
-            Plan {
-                summary: format!("Removes {} for all accounts and from the default apps for new accounts.", result.items.join(", ")),
-                action: script(remove_store_apps_script(&result.items), true),
-            }
+            Plan { summary: format!("Removes {} for all accounts and from the default apps for new accounts.", result.items.join(", ")), action: script(remove_store_apps_script(&result.items), true) }
         }
-        Kind::ProgramsAbsent { .. } => Plan {
-            summary: format!("Opens Settings > Apps > Installed apps so you can uninstall: {}.", result.items.join(", ")),
-            action: Action::Open { target: "ms-settings:appsfeatures".into() },
-        },
-        Kind::ProcessAbsent { process } => Plan {
-            summary: format!("Closes {process}.exe (it doesn't uninstall it)."),
-            action: script(format!("Stop-Process -Name {} -Force", q(process)), false),
-        },
-        Kind::DiskFree { drive, .. } => Plan {
-            summary: format!("Opens Settings > System > Storage to see what's using {drive}."),
-            action: Action::Open { target: "ms-settings:storagesense".into() },
-        },
+        Kind::ProgramsAbsent { .. } => {
+            Plan { summary: format!("Opens Settings > Apps > Installed apps so you can uninstall: {}.", result.items.join(", ")), action: Action::Open { target: "ms-settings:appsfeatures".into() } }
+        }
+        Kind::ProcessAbsent { process } => Plan { summary: format!("Closes {process}.exe (it doesn't uninstall it)."), action: script(format!("Stop-Process -Name {} -Force", q(process)), false) },
+        Kind::DiskFree { drive, .. } => Plan { summary: format!("Opens Settings > System > Storage to see what's using {drive}."), action: Action::Open { target: "ms-settings:storagesense".into() } },
         Kind::TasksAbsent { .. } | Kind::KnownFolder { .. } | Kind::JsonFlag { .. } => return None,
     };
     Some(p)
@@ -223,10 +215,7 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32, mut
                 let args = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
                 run_elevated("powershell.exe", &args, deadline, || tail.read(&mut on_line))?;
             } else {
-                let mut child = crate::checks::powershell()
-                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()])
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
+                let mut child = crate::checks::powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &ps1.display().to_string()]).spawn().map_err(|e| e.to_string())?;
                 while child.try_wait().map_err(|e| e.to_string())?.is_none() && std::time::Instant::now() < deadline {
                     tail.read(&mut on_line);
                     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -234,10 +223,15 @@ pub fn run(id: &str, name: &str, kind: &str, plan: &Plan, wait_minutes: u32, mut
             }
             tail.read(&mut on_line);
             let _ = std::fs::remove_file(&stream);
-            let text = std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
+            let text =
+                std::fs::read(&out).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_else(|_| "FAILED: the script produced no result file".into());
             let first = text.lines().next().unwrap_or("").to_string();
             state::log(kind, format!("{name}: {first} (fixes\\{})", ps1.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-            if first == "OK" { Ok(text) } else { Err(text) }
+            if first == "OK" {
+                Ok(text)
+            } else {
+                Err(text)
+            }
         }
     }
 }
@@ -295,10 +289,12 @@ mod tests {
 
     #[test]
     fn registry_fix_quotes_and_picks_admin_by_hive() {
-        let (s, admin) = script(&check(r#"kind = "registry"
+        let (s, admin) = script(&check(
+            r#"kind = "registry"
 path = "HKLM\\SOFTWARE\\It's"
 value = "V"
-expected = 2"#));
+expected = 2"#,
+        ));
         assert!(admin);
         assert!(s.contains("'HKLM:\\SOFTWARE\\It''s'") && s.contains("-Value 2 -PropertyType DWord"), "{s}");
         let (s, admin) = script(&check("kind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"V\"\nexpected = \"a'b\""));

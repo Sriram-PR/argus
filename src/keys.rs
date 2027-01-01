@@ -1,5 +1,5 @@
-use crate::time::Time;
 use crate::config;
+use crate::time::Time;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;

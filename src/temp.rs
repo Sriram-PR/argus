@@ -11,7 +11,9 @@ pub struct Sizes {
     pub updates: Option<u64>,
 }
 
-fn windows_dir() -> PathBuf { PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())) }
+fn windows_dir() -> PathBuf {
+    PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+}
 
 fn readable_size(dir: &std::path::Path) -> Option<u64> {
     std::fs::read_dir(dir).ok()?;
@@ -47,7 +49,9 @@ fn clean(folders: &str) -> String {
     )
 }
 
-pub fn user_script() -> String { clean("$env:TEMP") }
+pub fn user_script() -> String {
+    clean("$env:TEMP")
+}
 
 /// Windows' temp folder and Windows Update's downloads; Windows downloads an update again if it still
 /// needs it. Windows Update is stopped while its folder is emptied. Needs admin.

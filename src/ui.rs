@@ -1,6 +1,6 @@
-use crate::time::{Dur, Time};
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
+use crate::time::{Dur, Time};
 use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, temp, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
@@ -27,30 +27,114 @@ pub struct Palette {
     pub dark: bool,
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color32 { Color32::from_rgb(r, g, b) }
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
 
 /// Settings → Appearance, by id and name. The first is the default.
 pub const THEMES: [(&str, &str, Palette); 4] = [
-    ("ink", "Ink", Palette { bg: rgb(12, 12, 13), panel: rgb(17, 17, 18), hover: rgb(25, 25, 27), fg: rgb(238, 238, 236), dim: rgb(138, 138, 142), faint: rgb(74, 74, 78), line: rgb(42, 42, 45), signal: rgb(255, 69, 46), ok: rgb(238, 238, 236), dark: true }),
-    ("ember", "Ember", Palette { bg: rgb(18, 17, 16), panel: rgb(24, 22, 20), hover: rgb(34, 31, 28), fg: rgb(236, 230, 220), dim: rgb(149, 141, 130), faint: rgb(90, 84, 76), line: rgb(52, 48, 43), signal: rgb(255, 176, 32), ok: rgb(140, 196, 154), dark: true }),
-    ("harbor", "Harbor", Palette { bg: rgb(14, 17, 22), panel: rgb(19, 23, 30), hover: rgb(28, 34, 44), fg: rgb(230, 235, 242), dim: rgb(135, 146, 162), faint: rgb(80, 90, 104), line: rgb(40, 48, 60), signal: rgb(255, 90, 78), ok: rgb(91, 157, 255), dark: true }),
-    ("paper", "Paper", Palette { bg: rgb(243, 241, 236), panel: rgb(233, 230, 223), hover: rgb(222, 218, 210), fg: rgb(20, 20, 20), dim: rgb(100, 97, 91), faint: rgb(165, 161, 152), line: rgb(196, 192, 184), signal: rgb(206, 50, 24), ok: rgb(20, 20, 20), dark: false }),
+    (
+        "ink",
+        "Ink",
+        Palette {
+            bg: rgb(12, 12, 13),
+            panel: rgb(17, 17, 18),
+            hover: rgb(25, 25, 27),
+            fg: rgb(238, 238, 236),
+            dim: rgb(138, 138, 142),
+            faint: rgb(74, 74, 78),
+            line: rgb(42, 42, 45),
+            signal: rgb(255, 69, 46),
+            ok: rgb(238, 238, 236),
+            dark: true,
+        },
+    ),
+    (
+        "ember",
+        "Ember",
+        Palette {
+            bg: rgb(18, 17, 16),
+            panel: rgb(24, 22, 20),
+            hover: rgb(34, 31, 28),
+            fg: rgb(236, 230, 220),
+            dim: rgb(149, 141, 130),
+            faint: rgb(90, 84, 76),
+            line: rgb(52, 48, 43),
+            signal: rgb(255, 176, 32),
+            ok: rgb(140, 196, 154),
+            dark: true,
+        },
+    ),
+    (
+        "harbor",
+        "Harbor",
+        Palette {
+            bg: rgb(14, 17, 22),
+            panel: rgb(19, 23, 30),
+            hover: rgb(28, 34, 44),
+            fg: rgb(230, 235, 242),
+            dim: rgb(135, 146, 162),
+            faint: rgb(80, 90, 104),
+            line: rgb(40, 48, 60),
+            signal: rgb(255, 90, 78),
+            ok: rgb(91, 157, 255),
+            dark: true,
+        },
+    ),
+    (
+        "paper",
+        "Paper",
+        Palette {
+            bg: rgb(243, 241, 236),
+            panel: rgb(233, 230, 223),
+            hover: rgb(222, 218, 210),
+            fg: rgb(20, 20, 20),
+            dim: rgb(100, 97, 91),
+            faint: rgb(165, 161, 152),
+            line: rgb(196, 192, 184),
+            signal: rgb(206, 50, 24),
+            ok: rgb(20, 20, 20),
+            dark: false,
+        },
+    ),
 ];
 
 static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn set_theme(id: &str) { THEME.store(THEMES.iter().position(|t| t.0 == id).unwrap_or(0), std::sync::atomic::Ordering::Relaxed); }
+fn set_theme(id: &str) {
+    THEME.store(THEMES.iter().position(|t| t.0 == id).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
 
-fn pal() -> Palette { THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed)].2 }
-fn bg() -> Color32 { pal().bg }
-fn panel() -> Color32 { pal().panel }
-fn hover() -> Color32 { pal().hover }
-fn fg() -> Color32 { pal().fg }
-fn dim() -> Color32 { pal().dim }
-fn faint() -> Color32 { pal().faint }
-fn line() -> Color32 { pal().line }
-fn signal() -> Color32 { pal().signal }
-fn ok() -> Color32 { pal().ok }
+fn pal() -> Palette {
+    THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed)].2
+}
+fn bg() -> Color32 {
+    pal().bg
+}
+fn panel() -> Color32 {
+    pal().panel
+}
+fn hover() -> Color32 {
+    pal().hover
+}
+fn fg() -> Color32 {
+    pal().fg
+}
+fn dim() -> Color32 {
+    pal().dim
+}
+fn faint() -> Color32 {
+    pal().faint
+}
+fn line() -> Color32 {
+    pal().line
+}
+fn signal() -> Color32 {
+    pal().signal
+}
+fn ok() -> Color32 {
+    pal().ok
+}
 
 const ROW_H: f32 = 28.0;
 /// Shared width for the label column on Maintenance, so values line up across sections.
@@ -71,12 +155,16 @@ const CREDITS: &[(&str, &str, &str)] = &[
     ("jiff", "dates and times", "MIT or Unlicense"),
 ];
 
-fn semibold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
+fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semi".into()))
+}
 
 /// Whether Windows' icon font loaded; without it the sidebar shows names only.
 static ICONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-fn icon_font(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
+fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
 
 /// Segoe Fluent Icons / MDL2 Assets glyphs.
 mod icon {
@@ -367,7 +455,6 @@ impl App {
         }
     }
 
-
     fn scan_leftovers(&mut self, ctx: &egui::Context) {
         if self.leftovers_job.is_none() {
             let ignored = self.st.ignored_leftovers.clone();
@@ -460,7 +547,9 @@ impl App {
         self.undo = Some((msg, undo));
     }
 
-    fn is_running(&self, id: &str) -> bool { self.actions.iter().any(|a| a.id == id) }
+    fn is_running(&self, id: &str) -> bool {
+        self.actions.iter().any(|a| a.id == id)
+    }
 
     fn reload_state(&mut self) {
         self.st = state::load();
@@ -552,7 +641,12 @@ impl App {
                     match r {
                         Ok(_) => {
                             let found = activity::parse(&lines);
-                            self.message = Some(format!("Read {} unlock{} and failed sign-in{} from the Security log.", found.len(), if found.len() == 1 { "" } else { "s" }, if found.len() == 1 { "" } else { "s" }));
+                            self.message = Some(format!(
+                                "Read {} unlock{} and failed sign-in{} from the Security log.",
+                                found.len(),
+                                if found.len() == 1 { "" } else { "s" },
+                                if found.len() == 1 { "" } else { "s" }
+                            ));
                             self.activity_admin = Some(found);
                             // What it found is in the Activity list now, so the raw lines aren't needed.
                             self.output = None;
@@ -573,7 +667,10 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.message = Some(match &r {
-                            Ok(out) => format!("{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
+                            Ok(out) => format!(
+                                "{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.",
+                                out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")
+                            ),
                             Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
                         });
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
@@ -823,7 +920,6 @@ impl App {
         });
     }
 
-
     fn overview_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.info.is_none() || self.hardware.is_none() {
@@ -904,17 +1000,41 @@ impl App {
             _ => String::new(),
         };
         let figs = [
-            Fig { value: nf.to_string(), unit: "", label: if nf == 1 { "new finding" } else { "new findings" }.into(), note: latest.unwrap_or_else(|| "nothing new".into()), bad: false, good: false, tab: Tab::Findings },
+            Fig {
+                value: nf.to_string(),
+                unit: "",
+                label: if nf == 1 { "new finding" } else { "new findings" }.into(),
+                note: latest.unwrap_or_else(|| "nothing new".into()),
+                bad: false,
+                good: false,
+                tab: Tab::Findings,
+            },
             match (p.active(), p.end) {
                 (true, Some(end)) => {
                     let left = (end - now).num_days().max(0);
-                    Fig { value: left.to_string(), unit: if left == 1 { "day" } else { "days" }, label: "updates stay paused".into(), note: format!("until {}", end.format("%d %b")), bad: left <= 3, good: false, tab: Tab::System }
+                    Fig {
+                        value: left.to_string(),
+                        unit: if left == 1 { "day" } else { "days" },
+                        label: "updates stay paused".into(),
+                        note: format!("until {}", end.format("%d %b")),
+                        bad: left <= 3,
+                        good: false,
+                        tab: Tab::System,
+                    }
                 }
                 _ => Fig { value: "Off".into(), unit: "", label: "update pause".into(), note: maint::install_mode(), bad: false, good: false, tab: Tab::System },
             },
             match &defender {
                 Some(d) if !d.rtp => Fig { value: "Off".into(), unit: "", label: "Defender".into(), note: "real-time protection is off".into(), bad: true, good: false, tab: Tab::System },
-                Some(d) => Fig { value: "On".into(), unit: "", label: "Defender".into(), note: d.quick.map(|t| format!("quick scan {}", short_ago(now, t))).unwrap_or_else(|| "no scan yet".into()), bad: false, good: true, tab: Tab::System },
+                Some(d) => Fig {
+                    value: "On".into(),
+                    unit: "",
+                    label: "Defender".into(),
+                    note: d.quick.map(|t| format!("quick scan {}", short_ago(now, t))).unwrap_or_else(|| "no scan yet".into()),
+                    bad: false,
+                    good: true,
+                    tab: Tab::System,
+                },
                 None => Fig { value: "…".into(), unit: "", label: "Defender".into(), note: "reading".into(), bad: false, good: false, tab: Tab::System },
             },
             match disk {
@@ -924,11 +1044,19 @@ impl App {
                 }
                 None => Fig { value: "?".into(), unit: "", label: "free on C:".into(), note: "can't read the drive".into(), bad: false, good: false, tab: Tab::System },
             },
-            Fig { value: starting.len().to_string(), unit: "", label: "start with Windows".into(), note: match starting.len() {
+            Fig {
+                value: starting.len().to_string(),
+                unit: "",
+                label: "start with Windows".into(),
+                note: match starting.len() {
                     0 => format!("{off} turned off"),
                     1..=3 => starting.join(", "),
                     n => format!("{} and {} more", starting[..2].join(", "), n - 2),
-                }, bad: false, good: false, tab: Tab::Apps },
+                },
+                bad: false,
+                good: false,
+                tab: Tab::Apps,
+            },
             match crate::gpu::chips() {
                 // One chip does everything, so plugged in or not there's nothing to switch to.
                 crate::gpu::Chips::One(name) => Fig { value: "1".into(), unit: "", label: "graphics chip".into(), note: name.clone(), bad: false, good: false, tab: Tab::Settings },
@@ -945,8 +1073,24 @@ impl App {
                     tab: Tab::Settings,
                 },
             },
-            Fig { value: if turbo { "Off" } else { "On" }.into(), unit: "", label: "turbo on battery".into(), note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() }, bad: false, good: false, tab: Tab::Tweaks },
-            Fig { value: healthy.to_string(), unit: if disks > 0 && healthy == disks { "healthy" } else { "" }, label: if disks == 1 { "disk" } else { "disks" }.into(), note: hw, bad: disks > 0 && healthy < disks, good: disks > 0 && healthy == disks, tab: Tab::System },
+            Fig {
+                value: if turbo { "Off" } else { "On" }.into(),
+                unit: "",
+                label: "turbo on battery".into(),
+                note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() },
+                bad: false,
+                good: false,
+                tab: Tab::Tweaks,
+            },
+            Fig {
+                value: healthy.to_string(),
+                unit: if disks > 0 && healthy == disks { "healthy" } else { "" },
+                label: if disks == 1 { "disk" } else { "disks" }.into(),
+                note: hw,
+                bad: disks > 0 && healthy < disks,
+                good: disks > 0 && healthy == disks,
+                tab: Tab::System,
+            },
         ];
         for row in figs.chunks(4) {
             ui.columns(4, |cols| {
@@ -979,11 +1123,7 @@ impl App {
         let mut mute_toggle: Option<(String, bool, String)> = None;
         let mut want_fix: Option<Pending> = None;
 
-        let problems: Vec<&Check> = cfg
-            .checks
-            .iter()
-            .filter(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status != Status::Ok))
-            .collect();
+        let problems: Vec<&Check> = cfg.checks.iter().filter(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status != Status::Ok)).collect();
         if !problems.is_empty() {
             let fixes: Vec<(String, fix::Plan)> = problems
                 .iter()
@@ -1021,14 +1161,7 @@ impl App {
                         if r.status == Status::Changed {
                             if let Some(plan) = fix::plan(c, r) {
                                 if ui.add_enabled(!busy, flat_button("Fix", true)).on_hover_text(&plan.summary).clicked() {
-                                    want_fix = Some(Pending {
-                                        id: c.id.clone(),
-                                        name: c.name.clone(),
-                                        kind: "FIX",
-                                        plan,
-                                                                    wait_minutes: 10,
-                                        after: After::Recheck,
-                                    });
+                                    want_fix = Some(Pending { id: c.id.clone(), name: c.name.clone(), kind: "FIX", plan, wait_minutes: 10, after: After::Recheck });
                                 }
                             }
                         }
@@ -1050,7 +1183,8 @@ impl App {
         separator(ui);
 
         let q = self.search.to_lowercase();
-        let removed: Vec<(String, state::RemovedCheck)> = self.st.removed_checks.iter().map(|r| (removed_group(&r.toml), r.clone())).filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect();
+        let removed: Vec<(String, state::RemovedCheck)> =
+            self.st.removed_checks.iter().map(|r| (removed_group(&r.toml), r.clone())).filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect();
         let mut groups: Vec<String> = vec![];
         for g in cfg.checks.iter().map(|c| c.group.clone()).chain(removed.iter().map(|(g, _)| g.clone())) {
             if !groups.contains(&g) {
@@ -1061,12 +1195,8 @@ impl App {
         for g in &groups {
             let g = g.as_str();
             let gone: Vec<&state::RemovedCheck> = removed.iter().filter(|(rg, _)| rg == g).map(|(_, r)| r).collect();
-            let items: Vec<&Check> = cfg
-                .checks
-                .iter()
-                .filter(|c| c.group == g)
-                .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.kind.describe().to_lowercase().contains(&q))
-                .collect();
+            let items: Vec<&Check> =
+                cfg.checks.iter().filter(|c| c.group == g).filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.kind.describe().to_lowercase().contains(&q)).collect();
             if items.is_empty() && gone.is_empty() {
                 continue;
             }
@@ -1286,7 +1416,12 @@ impl App {
             section_body(ui, |ui| {
                 ui.horizontal(|ui| {
                     if !running_create && ui.add(flat_button("Create one now", false)).clicked() {
-                        want = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
+                        want = Some(restore_pending(
+                            "restore-create",
+                            "Create a restore point",
+                            optimize::restore_point_script("argus: created on request"),
+                            "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead.",
+                        ));
                     }
                     if ui.add(flat_button("Open System Restore", false)).on_hover_text("Windows' own tool for going back to a restore point").clicked() {
                         // rstrui needs admin, which a plain process start can't ask for; Explorer's launch shows the prompt.
@@ -1323,8 +1458,30 @@ impl App {
 
         // Gaming
         let gaming = maint::gaming();
-        let short = |name: &'static str| if name.starts_with("Hardware-accelerated") { "GPU scheduling" } else if name.starts_with("Xbox Game Bar") { "Game Bar button" } else { name };
-        let summary = gaming.iter().map(|g| format!("{} {}", short(g.name), match g.on { Some(true) => "on", Some(false) => "off", None => "not set" })).collect::<Vec<_>>().join("  ·  ");
+        let short = |name: &'static str| {
+            if name.starts_with("Hardware-accelerated") {
+                "GPU scheduling"
+            } else if name.starts_with("Xbox Game Bar") {
+                "Game Bar button"
+            } else {
+                name
+            }
+        };
+        let summary = gaming
+            .iter()
+            .map(|g| {
+                format!(
+                    "{} {}",
+                    short(g.name),
+                    match g.on {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "not set",
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("  ·  ");
         let (open, _) = section_row(ui, &mut self.open_sections, "gaming", "Gaming", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
@@ -1355,7 +1512,11 @@ impl App {
         let (open, _) = section_row(ui, &mut self.open_sections, "drivers", "Drivers", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
-                let shown = if self.show_all_drivers { "All of them, with software components, system devices and USB".to_string() } else { "The main hardware; the rest are software components, system devices and USB".to_string() };
+                let shown = if self.show_all_drivers {
+                    "All of them, with software components, system devices and USB".to_string()
+                } else {
+                    "The main hardware; the rest are software components, system devices and USB".to_string()
+                };
                 toolbar(ui, &shown, |ui| {
                     if driver_count > 0 && bordered_button(ui, &if self.show_all_drivers { "Main hardware only".to_string() } else { format!("Show all {driver_count}") }).clicked() {
                         self.show_all_drivers = !self.show_all_drivers;
@@ -1367,42 +1528,39 @@ impl App {
                         ui.label(RichText::new("Can't read the driver list.").color(signal()));
                     }
                     Some(list) => {
-                        {
-                            let mut list: Vec<&maint::Driver> = list.iter().filter(|d| self.show_all_drivers || driver_kind(&d.class).1).collect();
-                            list.sort_by_key(|d| (driver_kind(&d.class).0, d.name.clone()));
-                            let w = ui.available_width();
-                            let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 110.0);
-                            let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
-                            for d in list {
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
-                                if resp.hovered() {
-                                    ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
-                                }
-                                let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-                                fixed(&mut row, class_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(dim())).truncate());
-                                });
-                                fixed(&mut row, name_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&d.name).color(fg())).truncate());
-                                });
-                                fixed(&mut row, provider_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&d.provider).color(dim())).truncate());
-                                });
-                                fixed(&mut row, version_w, |ui| {
-                                    ui.label(RichText::new(&d.version).color(fg()));
-                                });
-                                fixed(&mut row, date_w, |ui| {
-                                    ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(dim()));
-                                });
-                                resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
+                        let mut list: Vec<&maint::Driver> = list.iter().filter(|d| self.show_all_drivers || driver_kind(&d.class).1).collect();
+                        list.sort_by_key(|d| (driver_kind(&d.class).0, d.name.clone()));
+                        let w = ui.available_width();
+                        let (class_w, provider_w, version_w, date_w) = (150.0, 190.0, 130.0, 110.0);
+                        let name_w = (w - class_w - provider_w - version_w - date_w - 4.0 * ui.spacing().item_spacing.x).max(160.0);
+                        for d in list {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
                             }
+                            let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+                            fixed(&mut row, class_w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(driver_kind(&d.class).0).color(dim())).truncate());
+                            });
+                            fixed(&mut row, name_w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&d.name).color(fg())).truncate());
+                            });
+                            fixed(&mut row, provider_w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&d.provider).color(dim())).truncate());
+                            });
+                            fixed(&mut row, version_w, |ui| {
+                                ui.label(RichText::new(&d.version).color(fg()));
+                            });
+                            fixed(&mut row, date_w, |ui| {
+                                ui.label(RichText::new(d.date.clone().unwrap_or_default()).color(dim()));
+                            });
+                            resp.on_hover_text(format!("{}\n{}  ·  {}", d.name, d.provider, d.version));
                         }
                     }
                     None => {
                         ui.label(RichText::new("reading…").color(dim()));
                     }
                 }
-
             });
         }
 
@@ -1438,7 +1596,11 @@ impl App {
         }
         if open_left {
             section_body(ui, |ui| {
-                ui.label(RichText::new("Folders no installed program, driver, service or running app uses. Check each before deleting: some belong to apps that are still installed.").color(dim()).size(12.5));
+                ui.label(
+                    RichText::new("Folders no installed program, driver, service or running app uses. Check each before deleting: some belong to apps that are still installed.")
+                        .color(dim())
+                        .size(12.5),
+                );
                 ui.add_space(6.0);
                 match &self.leftovers {
                     Some(list) if !list.is_empty() => {
@@ -1459,12 +1621,12 @@ impl App {
                                 let home = std::env::var("USERPROFILE").unwrap_or_default();
                                 let place = l.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                                 let place = if !home.is_empty() && place.eq_ignore_ascii_case(&home) {
-                                "your user folder".to_string()
-                            } else if !home.is_empty() && place.starts_with(&home) {
-                                format!("~{}", &place[home.len()..])
-                            } else {
-                                place
-                            };
+                                    "your user folder".to_string()
+                                } else if !home.is_empty() && place.starts_with(&home) {
+                                    format!("~{}", &place[home.len()..])
+                                } else {
+                                    place
+                                };
                                 ui.label(RichText::new(name).color(fg()));
                                 ui.add(egui::Label::new(RichText::new(place).color(dim()).size(12.5)).truncate()).on_hover_text(&shown);
                             });
@@ -1565,7 +1727,6 @@ impl App {
                     }
                     self.reload_state();
                 }
-
             });
         }
 
@@ -1664,7 +1825,10 @@ impl App {
         });
         if failed_any {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.").color(dim()));
+                ui.label(
+                    RichText::new("A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.")
+                        .color(dim()),
+                );
                 if bordered_button(ui, "Open sign-in options").clicked() {
                     let _ = std::process::Command::new("explorer.exe").arg("ms-settings:signinoptions").spawn();
                 }
@@ -1905,7 +2069,13 @@ impl App {
             for (l, n) in shown {
                 let (when, kind, text) = log_parts(l);
                 let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
-                let color = if problem { signal() } else if matches!(kind, "OK" | "INFO") { dim() } else { fg() };
+                let color = if problem {
+                    signal()
+                } else if matches!(kind, "OK" | "INFO") {
+                    dim()
+                } else {
+                    fg()
+                };
                 let prefix = format!("{when}  {}", log_label(kind));
                 let text = if n > 1 { format!("{text}  ×{n}") } else { text.to_string() };
                 ui.horizontal_top(|ui| {
@@ -1936,7 +2106,8 @@ impl App {
             ui.add_space(10.0);
         }
 
-        let (open, _) = section_row(ui, &mut self.open_sections, "set-appearance", "Appearance", &format!("{} theme", THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.1).unwrap_or(THEMES[0].1)), dim(), None);
+        let (open, _) =
+            section_row(ui, &mut self.open_sections, "set-appearance", "Appearance", &format!("{} theme", THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.1).unwrap_or(THEMES[0].1)), dim(), None);
         if open {
             section_body(ui, |ui| {
                 setting_row(ui, "Theme", "Ink is argus's own look. Ember is warmer, Harbor is cool like Windows, Paper is light.", |ui| {
@@ -1986,11 +2157,16 @@ impl App {
                 });
                 let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
                 if backup_count > 0 {
-                    setting_row(ui, "Backups", &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }), |ui| {
-                        if bordered_button(ui, "Restore").clicked() {
-                            self.backup_picker = true;
-                        }
-                    });
+                    setting_row(
+                        ui,
+                        "Backups",
+                        &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }),
+                        |ui| {
+                            if bordered_button(ui, "Restore").clicked() {
+                                self.backup_picker = true;
+                            }
+                        },
+                    );
                 }
                 setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
                     if self.import_job.is_some() || self.export_job.is_some() {
@@ -2024,7 +2200,15 @@ impl App {
         }
 
         let onoff = |b: bool| if b { "on" } else { "off" };
-        let (open, _) = section_row(ui, &mut self.open_sections, "set-gaming", "Gaming", &format!("Postpone during games {}  ·  game warnings {}", onoff(s.defer_while_gaming), onoff(s.game_warnings)), dim(), None);
+        let (open, _) = section_row(
+            ui,
+            &mut self.open_sections,
+            "set-gaming",
+            "Gaming",
+            &format!("Postpone during games {}  ·  game warnings {}", onoff(s.defer_while_gaming), onoff(s.game_warnings)),
+            dim(),
+            None,
+        );
         if open {
             section_body(ui, |ui| {
                 setting_row(ui, "Postpone checks during games", "Waits while a full-screen game runs, so nothing can cause a hitch.", |ui| {
@@ -2085,7 +2269,13 @@ impl App {
                             1 => entry.clone(),
                             _ => format!("{entry}  ·  covers updates"),
                         };
-                        let current = if s.gpu_always_discrete.contains(entry) { 1 } else if s.gpu_always_integrated.contains(entry) { 2 } else { 0 };
+                        let current = if s.gpu_always_discrete.contains(entry) {
+                            1
+                        } else if s.gpu_always_integrated.contains(entry) {
+                            2
+                        } else {
+                            0
+                        };
                         setting_row(ui, &crate::gpu::display_name(entry), &desc, |ui| {
                             if text_button(ui, "Remove").clicked() {
                                 remove = Some(entry.clone());
@@ -2152,7 +2342,21 @@ impl App {
             });
         }
 
-        let (open, _) = section_row(ui, &mut self.open_sections, "set-general", "General", &format!("Notifications {}  ·  start with Windows {}  ·  in Start {}  ·  Copilot key as Right Ctrl {}", onoff(s.notifications), onoff(self.startup_enabled), onoff(start_menu_link().exists()), onoff(s.remap_copilot)), dim(), None);
+        let (open, _) = section_row(
+            ui,
+            &mut self.open_sections,
+            "set-general",
+            "General",
+            &format!(
+                "Notifications {}  ·  start with Windows {}  ·  in Start {}  ·  Copilot key as Right Ctrl {}",
+                onoff(s.notifications),
+                onoff(self.startup_enabled),
+                onoff(start_menu_link().exists()),
+                onoff(s.remap_copilot)
+            ),
+            dim(),
+            None,
+        );
         if open {
             section_body(ui, |ui| {
                 setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
@@ -2201,7 +2405,15 @@ impl App {
             _ => "Only releases tagged vX.Y.Z count, and nothing installs until you click Update.".to_string(),
         };
         let checking = self.update_job.is_some();
-        let (open, act) = section_row(ui, &mut self.open_sections, "set-updates", "Updates", &format!("argus v{}  ·  {}", update::CURRENT, if self.update.is_none() && !checking { "not checked yet" } else { update_note.trim_end_matches('.') }), if matches!(self.update, Some(Ok(Some(_)))) { fg() } else { dim() }, (!checking).then_some("Check"));
+        let (open, act) = section_row(
+            ui,
+            &mut self.open_sections,
+            "set-updates",
+            "Updates",
+            &format!("argus v{}  ·  {}", update::CURRENT, if self.update.is_none() && !checking { "not checked yet" } else { update_note.trim_end_matches('.') }),
+            if matches!(self.update, Some(Ok(Some(_)))) { fg() } else { dim() },
+            (!checking).then_some("Check"),
+        );
         if act {
             let ctx = ui.ctx().clone();
             self.update_job = Some(spawn_job(&ctx, update::check));
@@ -2221,7 +2433,8 @@ impl App {
                                     name: format!("Update argus to v{}", r.version),
                                     kind: "MAINT",
                                     plan: fix::Plan {
-                                        summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept.".into(),
+                                        summary: "Downloads the release from GitHub, checks it against its published SHA-256, swaps the exe and restarts argus. Settings, checks and the log are kept."
+                                            .into(),
                                         action: fix::Action::Script { script, admin: false },
                                     },
                                     wait_minutes: 5,
@@ -2308,7 +2521,8 @@ impl App {
                 Some(Ok(apps)) => {
                     let w = ui.available_width();
                     for a in apps.iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.path.to_lowercase().contains(&q)) {
-                        let added = listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
+                        let added =
+                            listed.iter().any(|l| l.eq_ignore_ascii_case(&a.path)) || listed.iter().any(|l| crate::gpu::targets(l).first().is_some_and(|t| crate::gpu::targets(&a.path).contains(t)));
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), if added { Sense::hover() } else { Sense::click() });
                         if resp.hovered() && !added {
                             ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
@@ -2387,7 +2601,11 @@ impl App {
                                     name: format!("{} {} at startup", if e.enabled { "Turn off" } else { "Turn on" }, e.name),
                                     kind: "MAINT",
                                     plan: fix::Plan {
-                                        summary: format!("{} starts with Windows {}. The app and its startup entry stay; only the on/off switch Task Manager uses changes.", e.name, if e.enabled { "no longer" } else { "again" }),
+                                        summary: format!(
+                                            "{} starts with Windows {}. The app and its startup entry stay; only the on/off switch Task Manager uses changes.",
+                                            e.name,
+                                            if e.enabled { "no longer" } else { "again" }
+                                        ),
                                         action: fix::Action::Script { script: startup::switch_script(e, !e.enabled), admin: e.admin() },
                                     },
                                     wait_minutes: 2,
@@ -2454,70 +2672,69 @@ impl App {
             (Some(Ok(l)), ..) if l.is_empty() => ("Everything is up to date".to_string(), dim()),
             (Some(Ok(l)), ..) => (format!("{} update{} available", l.len(), if l.len() == 1 { "" } else { "s" }), fg()),
         };
-        let (open, act) = section_row(ui, &mut self.open_sections, "app-updates", "App updates", &summary, color, (!checking && !busy).then_some(if self.app_updates.is_some() { "Check again" } else { "Check" }));
+        let (open, act) =
+            section_row(ui, &mut self.open_sections, "app-updates", "App updates", &summary, color, (!checking && !busy).then_some(if self.app_updates.is_some() { "Check again" } else { "Check" }));
         if act {
             self.app_updates_job = Some(spawn_job(&ctx, winget::list));
             self.open_sections.insert("app-updates".into());
         }
         if open {
-            section_body(ui, |ui| {
-                match &self.app_updates {
-                    None => {
-                        ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(dim()).size(12.5));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(e).color(signal()));
-                    }
-                    Some(Ok(list)) if list.is_empty() => {
-                        ui.label(RichText::new("Everything winget knows about is up to date.").color(dim()));
-                    }
-                    Some(Ok(list)) => {
-                        let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
-                        let skipped = list.len() - ids.len();
-                        let note = if skipped == 0 { format!("{} can update", ids.len()) } else { format!("{} can update  ·  {skipped} skipped", ids.len()) };
-                        toolbar(ui, &note, |ui| {
-                            if !busy && ids.len() > 1 && bordered_button(ui, &format!("Update all {}", ids.len())).clicked() {
-                                want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
-                            }
-                        });
-                        let w = ui.available_width();
-                        let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
-                        let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
-                        let skip_list = self.st.settings.winget_skip.clone();
-                        let mut toggle_skip: Option<String> = None;
-                        for u in list {
-                            let skipped = skip_list.contains(&u.id);
-                            let col = if skipped { dim() } else { fg() };
-                            ui.horizontal(|ui| {
-                                fixed(ui, name_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
-                                });
-                                fixed(ui, ver_w, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(dim())).truncate());
-                                });
-                                fixed(ui, src_w, |ui| {
-                                    ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(dim()).size(12.5));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if skipped {
-                                        if text_button(ui, "Unskip").clicked() {
-                                            toggle_skip = Some(u.id.clone());
-                                        }
-                                        return;
-                                    }
-                                    if !busy && text_button(ui, "Update").clicked() {
-                                        want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
-                                    }
-                                    ui.add_space(12.0);
-                                    if text_button(ui, "Skip").on_hover_text("Leave this app out of App updates, Update all included").clicked() {
+            section_body(ui, |ui| match &self.app_updates {
+                None => {
+                    ui.label(RichText::new("Apps winget can update. Nothing updates until you press Update.").color(dim()).size(12.5));
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(signal()));
+                }
+                Some(Ok(list)) if list.is_empty() => {
+                    ui.label(RichText::new("Everything winget knows about is up to date.").color(dim()));
+                }
+                Some(Ok(list)) => {
+                    let ids: Vec<String> = list.iter().filter(|u| !self.st.settings.winget_skip.contains(&u.id)).map(|u| u.id.clone()).collect();
+                    let skipped = list.len() - ids.len();
+                    let note = if skipped == 0 { format!("{} can update", ids.len()) } else { format!("{} can update  ·  {skipped} skipped", ids.len()) };
+                    toolbar(ui, &note, |ui| {
+                        if !busy && ids.len() > 1 && bordered_button(ui, &format!("Update all {}", ids.len())).clicked() {
+                            want_update = Some(winget_pending("winget-all", &format!("Update {} apps", ids.len()), &ids));
+                        }
+                    });
+                    let w = ui.available_width();
+                    let (ver_w, src_w, act_w) = (260.0, 70.0, 140.0);
+                    let name_w = (w - ver_w - src_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
+                    let skip_list = self.st.settings.winget_skip.clone();
+                    let mut toggle_skip: Option<String> = None;
+                    for u in list {
+                        let skipped = skip_list.contains(&u.id);
+                        let col = if skipped { dim() } else { fg() };
+                        ui.horizontal(|ui| {
+                            fixed(ui, name_w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(&u.name).color(col)).truncate()).on_hover_text(&u.id);
+                            });
+                            fixed(ui, ver_w, |ui| {
+                                ui.add(egui::Label::new(RichText::new(format!("{} → {}", u.version, u.available)).color(dim())).truncate());
+                            });
+                            fixed(ui, src_w, |ui| {
+                                ui.label(RichText::new(if skipped { "skipped" } else { u.source.as_str() }).color(dim()).size(12.5));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if skipped {
+                                    if text_button(ui, "Unskip").clicked() {
                                         toggle_skip = Some(u.id.clone());
                                     }
-                                });
+                                    return;
+                                }
+                                if !busy && text_button(ui, "Update").clicked() {
+                                    want_update = Some(winget_pending(&format!("winget-{}", u.id), &format!("Update {}", u.name), std::slice::from_ref(&u.id)));
+                                }
+                                ui.add_space(12.0);
+                                if text_button(ui, "Skip").on_hover_text("Leave this app out of App updates, Update all included").clicked() {
+                                    toggle_skip = Some(u.id.clone());
+                                }
                             });
-                        }
-                        if let Some(id) = toggle_skip {
-                            self.toggle_skip(&id);
-                        }
+                        });
+                    }
+                    if let Some(id) = toggle_skip {
+                        self.toggle_skip(&id);
                     }
                 }
             });
@@ -2548,7 +2765,10 @@ impl App {
             None => "listing…".to_string(),
             Some(Err(_)) => "can't list Store apps".to_string(),
             Some(Ok(installed)) => {
-                let removed = apps::PREINSTALLED.iter().filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names))).count()
+                let removed = apps::PREINSTALLED
+                    .iter()
+                    .filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names)))
+                    .count()
                     + watched.iter().chain(unwatched.iter()).filter(|w| !apps::PREINSTALLED.iter().any(|p| matches(w, p.names))).count();
                 format!("{} installed  ·  {removed} removed", apps::present(installed).len())
             }
@@ -2583,32 +2803,67 @@ impl App {
                     }
                     Some(Ok(installed)) => {
                         let mut any = false;
-                        let removed_count = apps::PREINSTALLED.iter().filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && (watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names)))).count();
+                        let removed_count = apps::PREINSTALLED
+                            .iter()
+                            .filter(|p| !p.names.iter().any(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))) && (watched.iter().chain(unwatched.iter()).any(|w| matches(w, p.names))))
+                            .count();
                         for installed_pass in [true, false] {
-                        // `used` is complete after the installed pass, so apps outside argus's list can be counted here.
-                        let removed_count = removed_count + if installed_pass { 0 } else { watched.iter().chain(unwatched.iter()).filter(|w| !used.contains(*w)).count() };
-                        if !installed_pass && removed_count > 0 {
-                            ui.add_space(6.0);
-                            if bordered_button(ui, &if self.show_removed_apps { format!("Hide {removed_count} removed") } else { format!("Show {removed_count} removed") }).clicked() {
-                                self.show_removed_apps = !self.show_removed_apps;
+                            // `used` is complete after the installed pass, so apps outside argus's list can be counted here.
+                            let removed_count = removed_count + if installed_pass { 0 } else { watched.iter().chain(unwatched.iter()).filter(|w| !used.contains(*w)).count() };
+                            if !installed_pass && removed_count > 0 {
+                                ui.add_space(6.0);
+                                if bordered_button(ui, &if self.show_removed_apps { format!("Hide {removed_count} removed") } else { format!("Show {removed_count} removed") }).clicked() {
+                                    self.show_removed_apps = !self.show_removed_apps;
+                                }
                             }
-                        }
-                        for p in apps::PREINSTALLED {
-                            let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
-                            let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
-                            let u_parts: Vec<String> = unwatched.iter().filter(|u| matches(u, p.names)).cloned().collect();
-                            if installed_pass {
-                                used.extend(w_parts.iter().chain(u_parts.iter()).cloned());
-                            }
-                            if inst.is_empty() && w_parts.is_empty() && u_parts.is_empty() {
-                                continue;
-                            }
-                            any = true;
-                            if installed_pass != !inst.is_empty() || (!installed_pass && !self.show_removed_apps) {
-                                continue;
-                            }
-                            if !installed_pass {
-                                list_row(ui, |ui| {
+                            for p in apps::PREINSTALLED {
+                                let inst: Vec<&str> = p.names.iter().copied().filter(|n| installed.iter().any(|i| i.eq_ignore_ascii_case(n))).collect();
+                                let w_parts: Vec<String> = watched.iter().filter(|w| matches(w, p.names)).cloned().collect();
+                                let u_parts: Vec<String> = unwatched.iter().filter(|u| matches(u, p.names)).cloned().collect();
+                                if installed_pass {
+                                    used.extend(w_parts.iter().chain(u_parts.iter()).cloned());
+                                }
+                                if inst.is_empty() && w_parts.is_empty() && u_parts.is_empty() {
+                                    continue;
+                                }
+                                any = true;
+                                if installed_pass != !inst.is_empty() || (!installed_pass && !self.show_removed_apps) {
+                                    continue;
+                                }
+                                if !installed_pass {
+                                    list_row(ui, |ui| {
+                                        ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
+                                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if w_parts.is_empty() {
+                                                if text_button(ui, "Watch again").clicked() {
+                                                    rewatch.extend(u_parts.iter().cloned());
+                                                }
+                                            } else if text_button(ui, "Stop watching").on_hover_text("For an app you want to reinstall and keep").clicked() {
+                                                unwatch.extend(w_parts.iter().cloned());
+                                            }
+                                            ui.add_space(12.0);
+                                            if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
+                                                let url = format!("ms-windows-store://search/?query={}", p.label.replace(' ', "%20").replace('&', "%26"));
+                                                let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+                                            }
+                                        });
+                                    });
+                                    continue;
+                                }
+                                ui.horizontal(|ui| {
+                                    if !inst.is_empty() {
+                                        let mut on = self.remove_pick.contains(p.label);
+                                        if ui.checkbox(&mut on, RichText::new(p.label).color(fg())).changed() {
+                                            if on {
+                                                self.remove_pick.insert(p.label);
+                                            } else {
+                                                self.remove_pick.remove(p.label);
+                                            }
+                                        }
+                                        ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(dim()).size(12.5)).truncate());
+                                        return;
+                                    }
                                     ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
                                     ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2626,35 +2881,7 @@ impl App {
                                         }
                                     });
                                 });
-                                continue;
                             }
-                            ui.horizontal(|ui| {
-                                if !inst.is_empty() {
-                                    let mut on = self.remove_pick.contains(p.label);
-                                    if ui.checkbox(&mut on, RichText::new(p.label).color(fg())).changed() {
-                                        if on { self.remove_pick.insert(p.label); } else { self.remove_pick.remove(p.label); }
-                                    }
-                                    ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(dim()).size(12.5)).truncate());
-                                    return;
-                                }
-                                ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
-                                ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if w_parts.is_empty() {
-                                        if text_button(ui, "Watch again").clicked() {
-                                            rewatch.extend(u_parts.iter().cloned());
-                                        }
-                                    } else if text_button(ui, "Stop watching").on_hover_text("For an app you want to reinstall and keep").clicked() {
-                                        unwatch.extend(w_parts.iter().cloned());
-                                    }
-                                    ui.add_space(12.0);
-                                    if text_button(ui, "Open in Store").on_hover_text("Search the Microsoft Store for it, to reinstall").clicked() {
-                                        let url = format!("ms-windows-store://search/?query={}", p.label.replace(' ', "%20").replace('&', "%26"));
-                                        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
-                                    }
-                                });
-                            });
-                        }
                         }
                         if !any {
                             ui.label(RichText::new("None of the usual preinstalled apps are installed.").color(dim()));
@@ -2662,7 +2889,8 @@ impl App {
                     }
                 }
                 // Watched apps that aren't on argus's list, like ones written into checks.toml by hand.
-                let mut others: Vec<(String, bool)> = watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
+                let mut others: Vec<(String, bool)> =
+                    watched.iter().filter(|w| !used.contains(w)).map(|w| (w.clone(), true)).chain(unwatched.iter().filter(|u| !used.contains(u)).map(|u| (u.clone(), false))).collect();
                 others.sort_by_key(|(p, _)| p.to_lowercase());
                 if !others.is_empty() && self.show_removed_apps {
                     {
@@ -2713,7 +2941,10 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
-        ui.add(egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim())).wrap());
+        ui.add(
+            egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
+                .wrap(),
+        );
         ui.add_space(10.0);
         for cat in optimize::Category::ALL {
             let in_cat: Vec<(&'static optimize::Tweak, &optimize::State)> = optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat).collect();
@@ -2727,36 +2958,39 @@ impl App {
                 continue;
             }
             section_body(ui, |ui| {
-            for (t, st) in in_cat {
-                let saved = self.st.tweak_undo.get(t.id).cloned();
-                let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
-                let (label, color) = match st {
-                    optimize::State::On => ("applied", fg()),
-                    optimize::State::Partly => ("partly", signal()),
-                    optimize::State::Off => ("not applied", dim()),
-                };
-                hover_block(ui, egui::Id::unique(("tweak", t.id)), |row| {
-                    let w = row.available_width();
-                    fixed(row, (w - 300.0).max(200.0), |ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(t.name).color(fg()));
-                            ui.add(egui::Label::new(RichText::new(&desc).color(dim()).size(12.5)).wrap());
-                        });
-                    });
-                    row.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        fixed(ui, 80.0, |ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                ui.label(RichText::new(label).color(color));
+                for (t, st) in in_cat {
+                    let saved = self.st.tweak_undo.get(t.id).cloned();
+                    let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
+                    let (label, color) = match st {
+                        optimize::State::On => ("applied", fg()),
+                        optimize::State::Partly => ("partly", signal()),
+                        optimize::State::Off => ("not applied", dim()),
+                    };
+                    hover_block(ui, egui::Id::unique(("tweak", t.id)), |row| {
+                        let w = row.available_width();
+                        fixed(row, (w - 300.0).max(200.0), |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(t.name).color(fg()));
+                                ui.add(egui::Label::new(RichText::new(&desc).color(dim()).size(12.5)).wrap());
                             });
                         });
-                        ui.add_space(12.0);
+                        row.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            fixed(ui, 80.0, |ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    ui.label(RichText::new(label).color(color));
+                                });
+                            });
+                            ui.add_space(12.0);
                             if *st != optimize::State::Off && saved.is_some() {
                                 if !busy && text_button(ui, "Undo").clicked() {
                                     want = Some(Pending {
                                         id: format!("tweak-undo-{}", t.id),
                                         name: format!("Undo: {}", t.name),
                                         kind: "MAINT",
-                                        plan: fix::Plan { summary: "Puts back the values from before argus first changed them.".into(), action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() } },
+                                        plan: fix::Plan {
+                                            summary: "Puts back the values from before argus first changed them.".into(),
+                                            action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() },
+                                        },
                                         wait_minutes: 5,
                                         after: After::Optimize,
                                     });
@@ -2783,9 +3017,9 @@ impl App {
                                     watch = Some(t);
                                 }
                             }
+                        });
                     });
-                });
-            }
+                }
             });
         }
         if let Some(t) = unwatch {
@@ -2889,7 +3123,9 @@ impl App {
             ui.set_width(620.0);
             ui.label(RichText::new("Add a check").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(dim())).wrap());
+            ui.add(
+                egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(dim())).wrap(),
+            );
             ui.add_space(10.0);
             if let Some(r) = segmented(ui, &[("A service", false), ("A registry value", true)], Some(a.registry)) {
                 a.registry = r;
@@ -2986,7 +3222,8 @@ impl App {
                 });
                 ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(480.0));
             });
-            let ready = !a.name.trim().is_empty() && if a.registry { matches!(a.current, Some(None)) || matches!(a.current, Some(Some(checks::RegVal::Int(_) | checks::RegVal::Text(_)))) } else { a.service.is_some() };
+            let ready = !a.name.trim().is_empty()
+                && if a.registry { matches!(a.current, Some(None)) || matches!(a.current, Some(Some(checks::RegVal::Int(_) | checks::RegVal::Text(_)))) } else { a.service.is_some() };
             ui.add_space(16.0);
             button_row(ui, |ui| {
                 if ui.add_enabled(ready, flat_button("Add", true)).clicked() {
@@ -3048,7 +3285,15 @@ impl App {
             ui.set_width(520.0);
             ui.label(RichText::new(format!("Remove \"{name}\"?")).font(semibold(16.0)).color(fg()));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new("argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.").color(dim())).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.",
+                    )
+                    .color(dim()),
+                )
+                .wrap(),
+            );
             ui.add_space(18.0);
             button_row(ui, |ui| {
                 if ui.add(flat_button("Remove", true)).clicked() {
@@ -3373,66 +3618,66 @@ impl App {
         use egui::ViewportCommand;
         const HEIGHT: f32 = 22.0;
         const CONTROL_WIDTH: f32 = 38.0;
-        egui::Panel::top("compact-title-bar")
-            .exact_size(HEIGHT)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(panel()))
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let painter = ui.painter();
-                painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, line()));
-                let drag_rect = egui::Rect::from_min_max(
-                    egui::pos2(rect.left() + 4.0, rect.top() + 3.0),
-                    egui::pos2(rect.right() - 3.0 * CONTROL_WIDTH, rect.bottom() - 1.0),
-                );
-                let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
-                if drag.double_clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!self.maximized));
-                } else if drag.drag_started() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        egui::Panel::top("compact-title-bar").exact_size(HEIGHT).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel())).show(ui, |ui| {
+            let rect = ui.max_rect();
+            let painter = ui.painter();
+            painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, line()));
+            let drag_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 4.0, rect.top() + 3.0), egui::pos2(rect.right() - 3.0 * CONTROL_WIDTH, rect.bottom() - 1.0));
+            let drag = ui.interact(drag_rect, egui::Id::unique("title-drag"), Sense::click_and_drag());
+            if drag.double_clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!self.maximized));
+            } else if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            // The name and mark are in the sidebar right below, so the bar only holds the window buttons.
+            for index in 0..3 {
+                let left = rect.right() - (3 - index) as f32 * CONTROL_WIDTH;
+                let button = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(CONTROL_WIDTH, HEIGHT));
+                let response = ui.interact(button, egui::Id::unique(("title-control", index)), Sense::click());
+                if response.hovered() {
+                    painter.rect_filled(button, CornerRadius::ZERO, if index == 2 { signal() } else { hover() });
                 }
-                // The name and mark are in the sidebar right below, so the bar only holds the window buttons.
-                for index in 0..3 {
-                    let left = rect.right() - (3 - index) as f32 * CONTROL_WIDTH;
-                    let button = egui::Rect::from_min_size(egui::pos2(left, rect.top()), Vec2::new(CONTROL_WIDTH, HEIGHT));
-                    let response = ui.interact(button, egui::Id::unique(("title-control", index)), Sense::click());
-                    if response.hovered() {
-                        painter.rect_filled(button, CornerRadius::ZERO, if index == 2 { signal() } else { hover() });
+                let color = if index == 2 && response.hovered() { Color32::WHITE } else { dim() };
+                let c = button.center();
+                let stroke = Stroke::new(1.0, color);
+                match index {
+                    0 => {
+                        painter.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(4.0, 0.0)], stroke);
                     }
-                    let color = if index == 2 && response.hovered() { Color32::WHITE } else { dim() };
-                    let c = button.center();
-                    let stroke = Stroke::new(1.0, color);
-                    match index {
-                        0 => { painter.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(4.0, 0.0)], stroke); }
-                        1 if self.maximized => {
-                            painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
-                            painter.rect_filled(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, panel());
-                            painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
-                        }
-                        1 => { painter.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(8.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside); }
-                        _ => {
-                            painter.line_segment([c + Vec2::new(-4.0, -4.0), c + Vec2::new(4.0, 4.0)], stroke);
-                            painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], stroke);
-                        }
+                    1 if self.maximized => {
+                        painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+                        painter.rect_filled(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, panel());
+                        painter.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(7.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
                     }
-                    if response.clicked() {
-                        ui.ctx().send_viewport_cmd(match index {
-                            0 => ViewportCommand::Minimized(true),
-                            1 => ViewportCommand::Maximized(!self.maximized),
-                            _ => ViewportCommand::Close,
-                        });
+                    1 => {
+                        painter.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(8.0)), CornerRadius::ZERO, stroke, egui::StrokeKind::Inside);
+                    }
+                    _ => {
+                        painter.line_segment([c + Vec2::new(-4.0, -4.0), c + Vec2::new(4.0, 4.0)], stroke);
+                        painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], stroke);
                     }
                 }
-            });
+                if response.clicked() {
+                    ui.ctx().send_viewport_cmd(match index {
+                        0 => ViewportCommand::Minimized(true),
+                        1 => ViewportCommand::Maximized(!self.maximized),
+                        _ => ViewportCommand::Close,
+                    });
+                }
+            }
+        });
     }
 
     fn resize_border(&self, ctx: &egui::Context) {
         use egui::{CursorIcon, ResizeDirection, ViewportCommand};
-        if self.maximized { return; }
+        if self.maximized {
+            return;
+        }
         let rect = ctx.content_rect();
         let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-        if !rect.contains(pos) { return; }
+        if !rect.contains(pos) {
+            return;
+        }
         let left = pos.x < rect.left() + 4.0;
         let right = pos.x > rect.right() - 4.0;
         let top = pos.y < rect.top() + 3.0;
@@ -3559,7 +3804,13 @@ trait UnderlineIf {
 }
 
 impl UnderlineIf for RichText {
-    fn underline_if(self, on: bool) -> Self { if on { self.underline() } else { self } }
+    fn underline_if(self, on: bool) -> Self {
+        if on {
+            self.underline()
+        } else {
+            self
+        }
+    }
 }
 
 fn separator(ui: &mut egui::Ui) {
@@ -3605,7 +3856,6 @@ fn driver_kind(class: &str) -> (&'static str, bool) {
         _ => ("Other", false),
     }
 }
-
 
 /// A setting: title and explanation on the left, its control on the right.
 fn setting_row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
@@ -3728,7 +3978,6 @@ fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
         add(ui);
     });
 }
-
 
 thread_local! {
     static FAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3929,14 +4178,11 @@ fn winget_pending(id: &str, name: &str, ids: &[String]) -> Pending {
 
 /// The group a removed check was in, from its saved `[[check]]` block.
 fn removed_group(block: &str) -> String {
-    block
-        .parse::<toml::Table>()
-        .ok()
-        .and_then(|t| t.get("check")?.as_array()?.first()?.get("group")?.as_str().map(String::from))
-        .unwrap_or_else(|| "Removed".into())
+    block.parse::<toml::Table>().ok().and_then(|t| t.get("check")?.as_array()?.first()?.get("group")?.as_str().map(String::from)).unwrap_or_else(|| "Removed".into())
 }
 
-const WAKE_TIMERS_OFF: &str = "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setactive SCHEME_CURRENT\n'wake timers turned off'";
+const WAKE_TIMERS_OFF: &str =
+    "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0\npowercfg /setactive SCHEME_CURRENT\n'wake timers turned off'";
 
 const RESTORE_LIST: &str = "$points = @(Get-ComputerRestorePoint | Sort-Object SequenceNumber -Descending)\nif (-not $points) { 'No restore points (System Restore may be off for drive C:).' }\nforeach ($p in $points) { \"{0}`t{1}\" -f ([Management.ManagementDateTimeConverter]::ToDateTime($p.CreationTime).ToString('dd MMM yyyy HH:mm', [Globalization.CultureInfo]::InvariantCulture)), $p.Description }";
 
@@ -3999,7 +4245,13 @@ fn figure_inner(ui: &mut egui::Ui, f: &Fig) -> bool {
     let top = ui.cursor().min;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad { signal() } else if f.good { ok() } else { fg() }));
+        ui.label(RichText::new(&f.value).font(semibold(34.0)).color(if f.bad {
+            signal()
+        } else if f.good {
+            ok()
+        } else {
+            fg()
+        }));
         if !f.unit.is_empty() {
             ui.label(RichText::new(f.unit).size(14.0).color(dim()));
         }
@@ -4296,7 +4548,10 @@ mod tests {
     #[test]
     fn restore_points_read_from_the_output() {
         let out = "OK\n01 Jan 2027 04:10\targus: before Turn off activity history\n22 Dec 2026 01:28\tInstalled DirectX";
-        assert_eq!(restore_points(out), vec![("01 Jan 2027 04:10".to_string(), "argus: before Turn off activity history".to_string()), ("22 Dec 2026 01:28".to_string(), "Installed DirectX".to_string())]);
+        assert_eq!(
+            restore_points(out),
+            vec![("01 Jan 2027 04:10".to_string(), "argus: before Turn off activity history".to_string()), ("22 Dec 2026 01:28".to_string(), "Installed DirectX".to_string())]
+        );
         assert!(restore_points("OK\nNo restore points (System Restore may be off for drive C:).").is_empty());
     }
 

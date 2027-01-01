@@ -215,10 +215,7 @@ mod tests {
 
     #[test]
     fn folds_a_recent_request_into_the_stop() {
-        let e = parse(&lines(&[
-            "2026-12-31T22:25:22Z\trequest\trestart, asked by Start for PC\\me",
-            "2026-12-31T22:25:47Z\tstop\t",
-        ]));
+        let e = parse(&lines(&["2026-12-31T22:25:22Z\trequest\trestart, asked by Start for PC\\me", "2026-12-31T22:25:47Z\tstop\t"]));
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].kind, Kind::Stop);
         assert_eq!(e[0].detail, "restart, asked by Start for PC\\me");
@@ -236,20 +233,13 @@ mod tests {
 
     #[test]
     fn the_same_unlock_twice_counts_once() {
-        let e = parse(&lines(&[
-            "2027-01-01T03:10:11.0194892Z\tunlock\tme@example.com",
-            "2027-01-01T03:10:11.0194740Z\tunlock\tme@example.com",
-            "2027-01-01T04:10:11Z\tunlock\tme@example.com",
-        ]));
+        let e = parse(&lines(&["2027-01-01T03:10:11.0194892Z\tunlock\tme@example.com", "2027-01-01T03:10:11.0194740Z\tunlock\tme@example.com", "2027-01-01T04:10:11Z\tunlock\tme@example.com"]));
         assert_eq!(e.len(), 2);
     }
 
     #[test]
     fn an_old_request_is_not_folded() {
-        let e = parse(&lines(&[
-            "2026-12-31T20:00:00Z\trequest\trestart, asked by x for y",
-            "2026-12-31T22:00:00Z\tstop\t",
-        ]));
+        let e = parse(&lines(&["2026-12-31T20:00:00Z\trequest\trestart, asked by x for y", "2026-12-31T22:00:00Z\tstop\t"]));
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].detail, "");
     }

@@ -97,10 +97,7 @@ pub fn signers(paths: &[String]) -> std::collections::HashMap<String, Option<Str
     let script = format!(
         "[Console]::OutputEncoding = [Text.Encoding]::UTF8\nConvertTo-Json -Compress -InputObject @(@({quoted}) | ForEach-Object {{\n  $p = $_\n  if (Test-Path -LiteralPath $p) {{\n    $s = Get-AuthenticodeSignature -LiteralPath $p\n    @{{ path = $p; status = \"$($s.Status)\"; signer = $(if ($s.SignerCertificate) {{ $s.SignerCertificate.GetNameInfo('SimpleName', $false) }} else {{ $null }}) }}\n  }} else {{ @{{ path = $p; status = 'Missing'; signer = $null }} }}\n}})"
     );
-    let Ok(o) = crate::checks::powershell()
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(&script)])
-        .output()
-    else {
+    let Ok(o) = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded_command(&script)]).output() else {
         return out;
     };
     let text = String::from_utf8_lossy(&o.stdout);

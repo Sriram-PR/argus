@@ -15,11 +15,17 @@ pub struct Dur(SignedDuration);
 pub type Date = jiff::civil::Date;
 
 impl Time {
-    pub fn now() -> Self { Time(Timestamp::now()) }
+    pub fn now() -> Self {
+        Time(Timestamp::now())
+    }
 
-    pub fn parse(s: &str) -> Option<Self> { s.trim().parse::<Timestamp>().ok().map(Time) }
+    pub fn parse(s: &str) -> Option<Self> {
+        s.trim().parse::<Timestamp>().ok().map(Time)
+    }
 
-    pub fn from_system(t: std::time::SystemTime) -> Option<Self> { Timestamp::try_from(t).ok().map(Time) }
+    pub fn from_system(t: std::time::SystemTime) -> Option<Self> {
+        Timestamp::try_from(t).ok().map(Time)
+    }
 
     /// A moment on this PC's clock.
     #[cfg(test)]
@@ -28,7 +34,9 @@ impl Time {
         Time(z.timestamp())
     }
 
-    fn zoned(&self) -> jiff::ZonedDateTime { self.0.to_zoned_datetime(TimeZone::system()) }
+    fn zoned(&self) -> jiff::ZonedDateTime {
+        self.0.to_zoned_datetime(TimeZone::system())
+    }
 
     /// Local time in strftime form, such as `%d %b %H:%M`.
     pub fn format(&self, f: &str) -> String {
@@ -40,38 +48,64 @@ impl Time {
         out
     }
 
-    pub fn date(&self) -> Date { self.zoned().date() }
+    pub fn date(&self) -> Date {
+        self.zoned().date()
+    }
 }
 
 impl Dur {
     pub const ZERO: Dur = Dur(SignedDuration::ZERO);
-    pub fn milliseconds(n: i64) -> Self { Dur(SignedDuration::from_millis(n)) }
-    pub fn seconds(n: i64) -> Self { Dur(SignedDuration::from_secs(n)) }
-    pub fn minutes(n: i64) -> Self { Dur(SignedDuration::from_mins(n)) }
-    pub fn hours(n: i64) -> Self { Dur(SignedDuration::from_hours(n)) }
-    pub fn days(n: i64) -> Self { Dur(SignedDuration::from_hours(n * 24)) }
-    pub fn num_minutes(&self) -> i64 { self.0.as_mins() }
-    pub fn num_hours(&self) -> i64 { self.0.as_hours() }
-    pub fn num_days(&self) -> i64 { self.0.as_hours() / 24 }
+    pub fn milliseconds(n: i64) -> Self {
+        Dur(SignedDuration::from_millis(n))
+    }
+    pub fn seconds(n: i64) -> Self {
+        Dur(SignedDuration::from_secs(n))
+    }
+    pub fn minutes(n: i64) -> Self {
+        Dur(SignedDuration::from_mins(n))
+    }
+    pub fn hours(n: i64) -> Self {
+        Dur(SignedDuration::from_hours(n))
+    }
+    pub fn days(n: i64) -> Self {
+        Dur(SignedDuration::from_hours(n * 24))
+    }
+    pub fn num_minutes(&self) -> i64 {
+        self.0.as_mins()
+    }
+    pub fn num_hours(&self) -> i64 {
+        self.0.as_hours()
+    }
+    pub fn num_days(&self) -> i64 {
+        self.0.as_hours() / 24
+    }
 }
 
 impl std::ops::Add<Dur> for Time {
     type Output = Time;
-    fn add(self, d: Dur) -> Time { Time(self.0.checked_add(d.0).unwrap_or(if d.0.is_negative() { Timestamp::MIN } else { Timestamp::MAX })) }
+    fn add(self, d: Dur) -> Time {
+        Time(self.0.checked_add(d.0).unwrap_or(if d.0.is_negative() { Timestamp::MIN } else { Timestamp::MAX }))
+    }
 }
 
 impl std::ops::Sub<Dur> for Time {
     type Output = Time;
-    fn sub(self, d: Dur) -> Time { self + Dur(-d.0) }
+    fn sub(self, d: Dur) -> Time {
+        self + Dur(-d.0)
+    }
 }
 
 impl std::ops::Sub<Time> for Time {
     type Output = Dur;
-    fn sub(self, other: Time) -> Dur { Dur(self.0.duration_since(other.0)) }
+    fn sub(self, other: Time) -> Dur {
+        Dur(self.0.duration_since(other.0))
+    }
 }
 
 impl Serialize for Time {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&self.0.to_string()) }
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.to_string())
+    }
 }
 
 impl<'de> Deserialize<'de> for Time {

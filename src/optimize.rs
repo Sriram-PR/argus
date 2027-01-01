@@ -59,7 +59,9 @@ pub struct Tweak {
 }
 
 impl Tweak {
-    pub fn admin(&self) -> bool { self.changes.iter().any(|c| c.path.starts_with("HKLM")) }
+    pub fn admin(&self) -> bool {
+        self.changes.iter().any(|c| c.path.starts_with("HKLM"))
+    }
 }
 
 const POWER: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Power";
@@ -72,7 +74,9 @@ fn active_scheme() -> Option<String> {
 }
 
 /// Where Windows keeps the active plan's own value for the setting, once it has been changed.
-fn power_path(p: &Power) -> Option<String> { Some(format!(r"{POWER}\User\PowerSchemes\{}\{}\{}", active_scheme()?, p.subgroup, p.setting)) }
+fn power_path(p: &Power) -> Option<String> {
+    Some(format!(r"{POWER}\User\PowerSchemes\{}\{}\{}", active_scheme()?, p.subgroup, p.setting))
+}
 
 /// The active plan's battery value, or the plan's default when it was never changed.
 fn power_dc(p: &Power) -> Option<u32> {
@@ -80,7 +84,8 @@ fn power_dc(p: &Power) -> Option<u32> {
         Some(checks::RegVal::Int(n)) => Some(n as u32),
         _ => None,
     };
-    int(checks::reg_read(&power_path(p)?, "DCSettingIndex")).or_else(|| int(checks::reg_read(&format!(r"{POWER}\PowerSettings\{}\{}\DefaultPowerSchemeValues\{}", p.subgroup, p.setting, active_scheme()?), "DcSettingIndex")))
+    int(checks::reg_read(&power_path(p)?, "DCSettingIndex"))
+        .or_else(|| int(checks::reg_read(&format!(r"{POWER}\PowerSettings\{}\{}\DefaultPowerSchemeValues\{}", p.subgroup, p.setting, active_scheme()?), "DcSettingIndex")))
 }
 
 fn power_line(p: &Power, value: u32) -> String {
@@ -108,10 +113,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows appear and minimise instantly, and the taskbar stops animating.",
         caution: "Takes full effect after you sign out and back in.",
         power: None,
-        changes: &[
-            Change { path: r"HKCU\Control Panel\Desktop\WindowMetrics", name: "MinAnimate", value: Val::Text("0") },
-            Change { path: ADVANCED, name: "TaskbarAnimations", value: Val::Dword(0) },
-        ],
+        changes: &[Change { path: r"HKCU\Control Panel\Desktop\WindowMetrics", name: "MinAnimate", value: Val::Text("0") }, Change { path: ADVANCED, name: "TaskbarAnimations", value: Val::Dword(0) }],
     },
     Tweak {
         id: "end-task",
@@ -177,10 +179,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops Windows installing promoted apps on its own and showing suggestions in Start.",
         caution: "",
         power: None,
-        changes: &[
-            Change { path: CDM, name: "SilentInstalledAppsEnabled", value: Val::Dword(0) },
-            Change { path: CDM, name: "SystemPaneSuggestionsEnabled", value: Val::Dword(0) },
-        ],
+        changes: &[Change { path: CDM, name: "SilentInstalledAppsEnabled", value: Val::Dword(0) }, Change { path: CDM, name: "SystemPaneSuggestionsEnabled", value: Val::Dword(0) }],
     },
     Tweak {
         id: "telemetry",
@@ -234,12 +233,19 @@ pub const TWEAKS: &[Tweak] = &[
         name: "Turn off turbo boost on battery",
         detail: "On battery the CPU stays at its base speed instead of boosting, so it runs cooler and quieter and the battery lasts longer. Plugged in is unchanged.",
         caution: "Heavy work and games are slower on battery. Applies to the power plan in use.",
-        power: Some(Power { subgroup: "54533251-82be-4824-96c1-47b60b740d00", setting: "be337238-0d82-4146-a960-4f3749d470c7", dc: 0, names: &["Disabled", "Enabled", "Aggressive", "Efficient Enabled", "Efficient Aggressive", "Aggressive At Guaranteed", "Efficient Aggressive At Guaranteed"] }),
+        power: Some(Power {
+            subgroup: "54533251-82be-4824-96c1-47b60b740d00",
+            setting: "be337238-0d82-4146-a960-4f3749d470c7",
+            dc: 0,
+            names: &["Disabled", "Enabled", "Aggressive", "Efficient Enabled", "Efficient Aggressive", "Aggressive At Guaranteed", "Efficient Aggressive At Guaranteed"],
+        }),
         changes: &[],
     },
 ];
 
-pub fn find(id: &str) -> Option<&'static Tweak> { TWEAKS.iter().find(|t| t.id == id) }
+pub fn find(id: &str) -> Option<&'static Tweak> {
+    TWEAKS.iter().find(|t| t.id == id)
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
@@ -279,7 +285,9 @@ pub struct Saved {
     pub key_existed: bool,
 }
 
-fn yes() -> bool { true }
+fn yes() -> bool {
+    true
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedValue {
@@ -305,7 +313,9 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
         .collect()
 }
 
-fn q(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+fn q(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
 
 fn ps_path(reg: &str) -> String {
     let (hive, rest) = reg.split_once('\\').unwrap_or((reg, ""));
@@ -313,7 +323,9 @@ fn ps_path(reg: &str) -> String {
 }
 
 /// Creates the key only when it's missing: `New-Item -Force` on an existing key would replace it and drop its other values.
-fn ensure_key(path: &str) -> String { format!("if (-not (Test-Path -LiteralPath {p})) {{ New-Item -Path {p} -Force | Out-Null }}", p = q(&ps_path(path))) }
+fn ensure_key(path: &str) -> String {
+    format!("if (-not (Test-Path -LiteralPath {p})) {{ New-Item -Path {p} -Force | Out-Null }}", p = q(&ps_path(path)))
+}
 
 pub fn apply_script(t: &Tweak) -> String {
     if let Some(p) = &t.power {
@@ -377,7 +389,10 @@ pub fn undo_script(saved: &[Saved]) -> String {
     created.dedup();
     for path in created {
         let p = q(&ps_path(path));
-        lines.push(format!("$k = Get-Item -LiteralPath {p} -ErrorAction SilentlyContinue\nif ($k -and $k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {{ Remove-Item -LiteralPath {p}; Write-Output {} }}", q(&format!("Removed the empty key argus had created: {path}"))));
+        lines.push(format!(
+            "$k = Get-Item -LiteralPath {p} -ErrorAction SilentlyContinue\nif ($k -and $k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {{ Remove-Item -LiteralPath {p}; Write-Output {} }}",
+            q(&format!("Removed the empty key argus had created: {path}"))
+        ));
     }
     lines.join("\n")
 }
@@ -401,10 +416,7 @@ pub fn check_toml(t: &Tweak) -> String {
         Val::Dword(n) => n.to_string(),
         Val::Text(s) => format!("'{s}'"),
     };
-    format!(
-        "[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{}\"\nexpected = {expected}\n",
-        t.id, t.name, c.path, c.name
-    )
+    format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{}\"\nexpected = {expected}\n", t.id, t.name, c.path, c.name)
 }
 
 #[cfg(test)]
@@ -462,7 +474,15 @@ mod tests {
         assert!(key.get_value::<String, _>("New").is_err(), "a value that didn't exist is removed again");
         assert_eq!(key.get_value::<String, _>("Keep").unwrap(), "other value");
         let fresh: &'static str = Box::leak(format!(r"HKCU\{sub}\Fresh").into_boxed_str());
-        let t2: &'static Tweak = Box::leak(Box::new(Tweak { power: None, id: "t2", category: Category::Privacy, name: "t2", detail: "", caution: "", changes: Box::leak(Box::new([Change { path: fresh, name: "V", value: Val::Dword(1) }])) }));
+        let t2: &'static Tweak = Box::leak(Box::new(Tweak {
+            power: None,
+            id: "t2",
+            category: Category::Privacy,
+            name: "t2",
+            detail: "",
+            caution: "",
+            changes: Box::leak(Box::new([Change { path: fresh, name: "V", value: Val::Dword(1) }])),
+        }));
         let saved2 = snapshot(t2);
         ps(&apply_script(t2));
         assert!(key.open_subkey("Fresh").is_ok());
