@@ -64,7 +64,7 @@ pub fn parse(text: &str) -> Vec<Upgrade> {
 pub fn upgrade_script(ids: &[String]) -> String {
     let list = ids.iter().map(|i| format!("'{}'", i.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
     format!(
-        "foreach ($id in @({list})) {{\n    winget upgrade --id $id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null\n    if ($LASTEXITCODE -eq 0) {{ \"updated $id\" }} else {{ \"could not update $id (winget exit code $LASTEXITCODE)\" }}\n}}"
+        "$failed = @()\nforeach ($id in @({list})) {{\n    winget upgrade --id $id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null\n    if ($LASTEXITCODE -eq 0) {{ \"updated $id\" }} else {{ \"could not update $id (winget exit code $LASTEXITCODE)\"; $failed += $id }}\n}}\n$global:LASTEXITCODE = 0\nif ($failed) {{ throw \"could not update $($failed -join ', ')\" }}"
     )
 }
 
@@ -148,7 +148,8 @@ Git    Git.Git 2.50.0  2.56.1    winget\n";
     #[test]
     fn upgrade_script_quotes_ids() {
         let script = upgrade_script(&["Git.Git".into(), "Odd'Id".into()]);
-        assert!(script.starts_with("foreach ($id in @('Git.Git', 'Odd''Id'))"), "{script}");
+        assert!(script.contains("foreach ($id in @('Git.Git', 'Odd''Id'))"), "{script}");
+        assert!(script.contains("if ($failed) { throw"), "one failed app fails the whole run: {script}");
         assert!(crate::maint::ps_syntax_errors(&script).is_empty());
     }
 }

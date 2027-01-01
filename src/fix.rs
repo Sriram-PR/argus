@@ -167,7 +167,7 @@ fn wrapper(kind: &str, name: &str, script: &str, stream: &str, out: &str) -> Str
     // The name only goes in the script's header comment, so line breaks are all that need removing.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!(
-        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -LiteralPath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -LiteralPath $out -Encoding utf8\n}}\n",
+        "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    # A program the script ran (powercfg, winget, sc.exe...) failing isn't a PowerShell error on its own.\n    if ($global:LASTEXITCODE) {{ throw \"the last program it ran stopped with exit code $global:LASTEXITCODE\" }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -LiteralPath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -LiteralPath $out -Encoding utf8\n}}\n",
         now = Time::now().format("%Y-%m-%d %H:%M"),
         stream = q(stream),
         out = q(out),
@@ -344,6 +344,13 @@ mod tests {
         fn drop(&mut self) {
             let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_program_that_fails_fails_the_script() {
+        let out = run_wrapped("cmd /c exit 3");
+        assert!(out.starts_with("FAILED") && out.contains("exit code 3"), "{out}");
+        assert!(run_wrapped("cmd /c exit 0\nWrite-Output done").starts_with("OK"), "exit code 0 is fine");
     }
 
     #[test]

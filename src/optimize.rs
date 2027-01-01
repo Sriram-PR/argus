@@ -88,8 +88,11 @@ fn power_dc(p: &Power) -> Option<u32> {
         .or_else(|| int(checks::reg_read(&format!(r"{POWER}\PowerSettings\{}\{}\DefaultPowerSchemeValues\{}", p.subgroup, p.setting, active_scheme()?), "DcSettingIndex")))
 }
 
+/// powercfg reports failure only through its exit code, which PowerShell doesn't treat as an error.
+const CHECK: &str = "if ($LASTEXITCODE) { throw \"powercfg stopped with exit code $LASTEXITCODE\" }";
+
 fn power_line(p: &Power, value: u32) -> String {
-    format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} {value}\npowercfg /setactive SCHEME_CURRENT", p.subgroup, p.setting)
+    format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} {value}\n{CHECK}\npowercfg /setactive SCHEME_CURRENT\n{CHECK}", p.subgroup, p.setting)
 }
 
 const ADVANCED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -283,6 +286,10 @@ pub struct Saved {
     /// Whether the key was there; if argus created it, Undo deletes it again once it's empty.
     #[serde(default = "yes")]
     pub key_existed: bool,
+    /// The topmost key argus had to create along with this one (it or a parent), so Undo can remove the
+    /// empty parents too and never a key that was there before. Older saved values don't have it.
+    #[serde(default)]
+    pub created_from: Option<String>,
 }
 
 fn yes() -> bool {
@@ -300,7 +307,7 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
     if let Some(p) = &t.power {
         // Kept as a DWORD in the same shape as registry values; the path marks it as a powercfg setting.
         let value = power_dc(p).map(|v| SavedValue { kind: 4, bytes: v.to_le_bytes().to_vec() });
-        return vec![Saved { path: format!("powercfg:{}:{}", p.subgroup, p.setting), name: t.name.to_string(), value, key_existed: true }];
+        return vec![Saved { path: format!("powercfg:{}:{}", p.subgroup, p.setting), name: t.name.to_string(), value, key_existed: true, created_from: None }];
     }
     t.changes
         .iter()
@@ -309,8 +316,27 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
             name: c.name.to_string(),
             value: checks::open_key(c.path).and_then(|k| k.get_raw_value(c.name).ok()).map(|v| SavedValue { kind: v.vtype as u32, bytes: v.bytes.into_owned() }),
             key_existed: checks::open_key(c.path).is_some(),
+            created_from: topmost_missing(c.path, |p| checks::open_key(p).is_some()),
         })
         .collect()
+}
+
+/// The highest key on `path` that doesn't exist yet, which creating `path` would create; None if it exists.
+fn topmost_missing(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if exists(path) {
+        return None;
+    }
+    let mut top = path.to_string();
+    let mut cur = path;
+    // Stop at the hive itself, which always exists.
+    while let Some((parent, _)) = cur.rsplit_once('\\') {
+        if !parent.contains('\\') || exists(parent) {
+            break;
+        }
+        top = parent.to_string();
+        cur = parent;
+    }
+    Some(top)
 }
 
 fn q(s: &str) -> String {
@@ -357,7 +383,7 @@ pub fn undo_script(saved: &[Saved]) -> String {
             let (subgroup, setting) = rest.split_once(':').unwrap_or((rest, ""));
             let value = s.value.as_ref().filter(|v| v.bytes.len() >= 4).map(|v| u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]));
             if let Some(v) = value {
-                lines.push(format!("powercfg /setdcvalueindex SCHEME_CURRENT {subgroup} {setting} {v}\npowercfg /setactive SCHEME_CURRENT"));
+                lines.push(format!("powercfg /setdcvalueindex SCHEME_CURRENT {subgroup} {setting} {v}\n{CHECK}\npowercfg /setactive SCHEME_CURRENT\n{CHECK}"));
                 let shown = TWEAKS.iter().filter_map(|t| t.power.as_ref()).find(|p| p.setting == setting).and_then(|p| p.names.get(v as usize)).map(|n| n.to_string()).unwrap_or_else(|| v.to_string());
                 lines.push(format!("Write-Output {}", q(&format!("{}: back to {shown} on battery, as it was", s.name))));
             }
@@ -385,10 +411,26 @@ pub fn undo_script(saved: &[Saved]) -> String {
             }
         }
     }
-    let mut created: Vec<&str> = saved.iter().filter(|s| !s.key_existed).map(|s| s.path.as_str()).collect();
-    created.dedup();
+    let mut created: Vec<String> = vec![];
+    for s in saved.iter().filter(|s| !s.key_existed) {
+        // From the key up to the topmost one argus created, innermost first, so each is empty when its turn comes.
+        let mut path = s.path.clone();
+        loop {
+            if !created.contains(&path) {
+                created.push(path.clone());
+            }
+            if s.created_from.as_deref().is_none_or(|top| top.eq_ignore_ascii_case(&path)) {
+                break;
+            }
+            match path.rsplit_once('\\') {
+                Some((parent, _)) if parent.contains('\\') => path = parent.to_string(),
+                _ => break,
+            }
+        }
+    }
+    created.sort_by_key(|p| std::cmp::Reverse(p.matches('\\').count()));
     for path in created {
-        let p = q(&ps_path(path));
+        let p = q(&ps_path(&path));
         lines.push(format!(
             "$k = Get-Item -LiteralPath {p} -ErrorAction SilentlyContinue\nif ($k -and $k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {{ Remove-Item -LiteralPath {p}; Write-Output {} }}",
             q(&format!("Removed the empty key argus had created: {path}"))
@@ -541,6 +583,27 @@ mod tests {
     }
 
     #[test]
+    fn undo_also_removes_empty_parents_argus_created() {
+        let (t, key) = TestKey::new("optparents");
+        let deep = tweak(vec![Change { path: t.path(r"\Outer\Inner"), name: "V", value: Val::Dword(1) }]);
+        let saved = snapshot(deep);
+        assert_eq!(saved[0].created_from.as_deref(), Some(t.path(r"\Outer")));
+        ok(&apply_script(deep));
+        ok(&undo_script(&saved));
+        assert!(key.open_subkey("Outer").is_err(), "both levels argus created are gone");
+        assert!(key.open_subkey("").is_ok(), "the key that was there before stays");
+    }
+
+    #[test]
+    fn topmost_missing_stops_at_the_first_existing_key() {
+        let exists = |p: &str| [r"HKCU\Software", r"HKCU\Software\A"].contains(&p);
+        assert_eq!(topmost_missing(r"HKCU\Software\A\B\C", exists).as_deref(), Some(r"HKCU\Software\A\B"));
+        assert_eq!(topmost_missing(r"HKCU\Software\A", exists), None);
+        assert_eq!(topmost_missing(r"HKCU\Software\X", exists).as_deref(), Some(r"HKCU\Software\X"));
+        assert_eq!(topmost_missing(r"HKCU\Nope\Y", |_| false).as_deref(), Some(r"HKCU\Nope"), "the hive itself is never counted");
+    }
+
+    #[test]
     fn undo_restores_each_value_type_exactly() {
         let (t, key) = TestKey::new("opttypes");
         let originals = [
@@ -573,9 +636,9 @@ mod tests {
     #[test]
     fn undo_script_quotes_previous_values() {
         let saved = vec![
-            Saved { path: r"HKCU\A".into(), name: "Gone".into(), value: None, key_existed: true },
-            Saved { path: r"HKCU\A".into(), name: "Num".into(), value: Some(SavedValue { kind: 4, bytes: 2u32.to_le_bytes().to_vec() }), key_existed: true },
-            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: utf16z(&["it's"]) }), key_existed: true },
+            Saved { path: r"HKCU\A".into(), name: "Gone".into(), value: None, key_existed: true, created_from: None },
+            Saved { path: r"HKCU\A".into(), name: "Num".into(), value: Some(SavedValue { kind: 4, bytes: 2u32.to_le_bytes().to_vec() }), key_existed: true, created_from: None },
+            Saved { path: r"HKCU\A".into(), name: "Txt".into(), value: Some(SavedValue { kind: 1, bytes: utf16z(&["it's"]) }), key_existed: true, created_from: None },
         ];
         let s = undo_script(&saved);
         assert!(s.contains("Remove-ItemProperty -LiteralPath 'HKCU:\\A' -Name 'Gone'"), "{s}");
@@ -589,12 +652,13 @@ mod tests {
         let t = find("battery-turbo").unwrap();
         let p = t.power.as_ref().unwrap();
         let s = apply_script(t);
-        assert!(s.starts_with(&format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} 0\npowercfg /setactive SCHEME_CURRENT", p.subgroup, p.setting)), "{s}");
+        assert!(s.starts_with(&format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} 0\n{CHECK}\npowercfg /setactive SCHEME_CURRENT\n{CHECK}", p.subgroup, p.setting)), "{s}");
         let saved = |value: Option<u32>| Saved {
             path: format!("powercfg:{}:{}", p.subgroup, p.setting),
             name: t.name.into(),
             value: value.map(|v| SavedValue { kind: 4, bytes: v.to_le_bytes().to_vec() }),
             key_existed: true,
+            created_from: None,
         };
         let s = undo_script(&[saved(Some(2))]);
         assert!(s.contains(&format!("powercfg /setdcvalueindex SCHEME_CURRENT {} {} 2\n", p.subgroup, p.setting)) && s.contains("back to Aggressive on battery"), "{s}");
