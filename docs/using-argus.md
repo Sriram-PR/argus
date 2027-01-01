@@ -16,15 +16,17 @@ Checks run every hour by default (Settings → Check every). The next check is a
 
 ## Notifications
 
-Each notification is one line, shown under argus's own name. Clicking one opens the window on the matching section, even after argus was restarted. You get one when:
+Each notification is one line, shown under argus's own name. Clicking one opens the window on the matching section, even after argus was restarted. A check sends at most one: the most important item as its headline, and anything else named after it (*also: Windows Update*). You get one when:
 
 - a check newly goes wrong or something new is found,
 - something has stayed wrong for a day (a reminder),
 - the Windows Update pause ends within 3 days (or ended in the last week),
 - a newer release is available,
-- about once a month, to say argus is still running.
+- about once a month, to say argus is still running (**Monthly still-running notice** turns this one off).
 
-Turn them off in **Settings → General**.
+**Quiet hours**, 23:00 to 08:00 unless you change them, hold notifications back; when they end, one notification sums up what came in. Game warnings and the graphics switch notice still show straight away, since they're about what you're doing. All of this is in **Settings → General**.
+
+Inside the window, the result of what you just did shows on a line at the top. It fades after 8 seconds, except failures, which show in red and stay, and results with **Undo**, which stay until you use it or close them. While a script runs its output shows below that line; it closes by itself when the script succeeds with a short result, and stays when it fails or has more to read.
 
 ## Home
 

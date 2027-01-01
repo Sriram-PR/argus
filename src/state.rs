@@ -80,6 +80,11 @@ pub struct Settings {
     pub winget_skip: Vec<String>,
     /// The window's colour theme, by id (see `ui::THEMES`).
     pub theme: String,
+    /// Notifications wait between these hours (local, 0 to 23) and show as one summary afterwards.
+    pub quiet_hours: bool,
+    pub quiet_from: u8,
+    pub quiet_to: u8,
+    pub monthly_notice: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +106,10 @@ impl Default for Settings {
             gpu_always_integrated: vec![],
             winget_skip: vec![],
             theme: "ink".into(),
+            quiet_hours: true,
+            quiet_from: 23,
+            quiet_to: 8,
+            monthly_notice: true,
         }
     }
 }
@@ -129,6 +138,8 @@ pub struct AppState {
     pub update_notified: Option<String>,
     pub last_daily_log: Option<crate::time::Date>,
     pub runs_since_heartbeat: u32,
+    /// Notifications held back during quiet hours, as "title: line", shown together when they end.
+    pub held_notices: Vec<String>,
     /// False only on a new install until the welcome is finished; a state file from before it existed counts as done.
     #[serde(default = "yes")]
     pub setup_done: bool,

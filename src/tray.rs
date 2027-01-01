@@ -197,6 +197,7 @@ pub fn run() {
     let mut last_poll = std::time::Instant::now();
     let mut game = crate::game::Watch::default();
     let mut last_game_poll = std::time::Instant::now();
+    let mut last_release = std::time::Instant::now();
     let mut gpu_power: Option<bool> = None;
     let mut gpu_checked = std::time::Instant::now();
     crate::gpu::watch_power_source();
@@ -278,6 +279,13 @@ pub fn run() {
             gpu_power = None;
         }
 
+        if last_release.elapsed().as_secs() >= 60 {
+            last_release = std::time::Instant::now();
+            if st.settings.notifications {
+                notify::release_held();
+            }
+        }
+
         let now = Time::now();
         if st.update_checked.is_none_or(|t| (now - t).num_hours() >= 24) && !user_busy() {
             let _ = state::update(|s| s.update_checked = Some(now));
@@ -291,7 +299,7 @@ pub fn run() {
                     });
                     if tell {
                         state::log("UPDATES", format!("argus {} is available", r.version));
-                        notify::toast("argus update", &format!("Version {} is available. Click to see it.", r.version), "settings");
+                        notify::deliver("argus update", &format!("Version {} is available. Click to see it.", r.version), "settings");
                     }
                 }
             });
@@ -327,7 +335,7 @@ pub fn run() {
                 Err(e) => {
                     state::log("ERROR", format!("Check run failed: {e}"));
                     if st.settings.notifications {
-                        notify::toast("argus error", &format!("The checks could not run: {e}"), "log");
+                        notify::deliver("argus error", &format!("The checks could not run: {e}"), "log");
                     }
                 }
             }

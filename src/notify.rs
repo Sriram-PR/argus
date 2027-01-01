@@ -84,30 +84,86 @@ pub fn toast_replacing(tag: &str, title: &str, line: &str, tab: &str) {
     }
 }
 
+/// Whether `hour` (local, 0 to 23) falls in the quiet hours, which may run past midnight.
+pub fn is_quiet(s: &state::Settings, hour: u8) -> bool {
+    if !s.quiet_hours || s.quiet_from == s.quiet_to {
+        return false;
+    }
+    if s.quiet_from < s.quiet_to {
+        (s.quiet_from..s.quiet_to).contains(&hour)
+    } else {
+        hour >= s.quiet_from || hour < s.quiet_to
+    }
+}
+
+fn local_hour() -> u8 {
+    crate::time::Time::now().format("%H").parse().unwrap_or(12)
+}
+
+/// Shows a notification, or holds it for after quiet hours.
+pub fn deliver(title: &str, line: &str, tab: &str) {
+    if is_quiet(&state::load().settings, local_hour()) {
+        let held = format!("{title}: {line}");
+        let _ = state::update(|s| s.held_notices.push(held));
+        state::log("INFO", format!("Quiet hours: held a notification ({title})"));
+        return;
+    }
+    toast(title, line, tab);
+}
+
+/// After quiet hours, shows what was held as one notification.
+pub fn release_held() {
+    let st = state::load();
+    if st.held_notices.is_empty() || is_quiet(&st.settings, local_hour()) {
+        return;
+    }
+    let mut held = vec![];
+    let _ = state::update(|s| held = std::mem::take(&mut s.held_notices));
+    if !held.is_empty() {
+        toast(&format!("argus: {} during quiet hours", held.len()), &summary(&held), "checks");
+    }
+}
+
+/// One notification per check: the most important thing as the headline, the rest named after it.
 pub fn for_outcome(o: &Outcome) {
+    let monthly = state::load().settings.monthly_notice;
+    let mut parts: Vec<(String, String, &str)> = vec![];
     let alerts: Vec<String> = o.new_issues.iter().chain(o.new_findings.iter()).cloned().collect();
     if !alerts.is_empty() {
-        let tab = if o.new_issues.is_empty() { "findings" } else { "checks" };
-        toast(&format!("argus: {} new", alerts.len()), &summary(&alerts), tab);
+        parts.push((format!("argus: {} new", alerts.len()), summary(&alerts), if o.new_issues.is_empty() { "findings" } else { "checks" }));
     } else if !o.new_cant.is_empty() {
-        toast(&format!("argus: can't check {}", o.new_cant.len()), &summary(&o.new_cant), "checks");
+        parts.push((format!("argus: can't check {}", o.new_cant.len()), summary(&o.new_cant), "checks"));
     } else if o.remind {
-        toast(&format!("argus: {} still changed", o.open_issues.len()), &summary(&o.open_issues), "checks");
+        parts.push((format!("argus: {} still changed", o.open_issues.len()), summary(&o.open_issues), "checks"));
     }
     if !o.update_reports.is_empty() {
-        toast("Windows Update report", &summary(&o.update_reports), "findings");
+        parts.push(("Windows Update report".into(), summary(&o.update_reports), "findings"));
     }
     if let Some(text) = &o.pause_notice {
-        toast("Windows Update", text, "maintenance");
+        parts.push(("Windows Update".into(), text.clone(), "system"));
     }
-    if let Some((runs, found)) = o.heartbeat {
-        toast("argus is still running", &format!("{runs} checks and {found} findings in the last 30 days"), "checks");
+    if let (Some((runs, found)), true) = (o.heartbeat, monthly) {
+        parts.push(("argus is still running".into(), format!("{runs} checks and {found} findings in the last 30 days"), "checks"));
     }
+    let Some((title, line, tab)) = parts.first().cloned() else { return };
+    let also: Vec<&str> = parts[1..].iter().map(|p| p.0.as_str()).collect();
+    let line = if also.is_empty() { line } else { format!("{line} · also: {}", also.join(", ")) };
+    deliver(&title, &line, tab);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_hours_can_run_past_midnight() {
+        let mut s = state::Settings::default();
+        assert!(is_quiet(&s, 23) && is_quiet(&s, 3) && !is_quiet(&s, 8) && !is_quiet(&s, 22));
+        (s.quiet_from, s.quiet_to) = (13, 15);
+        assert!(is_quiet(&s, 14) && !is_quiet(&s, 15) && !is_quiet(&s, 12));
+        s.quiet_hours = false;
+        assert!(!is_quiet(&s, 14));
+    }
 
     #[test]
     fn one_line_summary() {

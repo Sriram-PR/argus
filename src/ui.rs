@@ -336,6 +336,8 @@ pub struct App {
     app_updates_job: Job<Vec<winget::Upgrade>>,
     show_removed_apps: bool,
     show_other_apps: bool,
+    /// The message now showing and when it first showed, for fading it out.
+    message_since: Option<(String, Instant)>,
     /// Shown while the message it belongs to is.
     undo: Option<(String, Undo)>,
     size: [f32; 2],
@@ -412,6 +414,7 @@ impl App {
             app_updates_job: None,
             show_removed_apps: false,
             show_other_apps: false,
+            message_since: None,
             undo: None,
             size: default_window_size(),
             maximized: false,
@@ -607,6 +610,10 @@ impl App {
         for (id, name, after, r) in finished {
             if let Some(o) = self.output.as_mut().filter(|o| o.name == name && o.done.is_none()) {
                 o.done = Some(r.is_ok());
+                // A short success is said in the message bar already; only longer output or a failure stays open.
+                if r.is_ok() && o.lines.lock().map(|l| l.len() <= 3).unwrap_or(true) {
+                    self.output = None;
+                }
             }
             match after {
                 After::Recheck => {
@@ -636,9 +643,9 @@ impl App {
                     self.startup = None;
                 }
                 After::Activity => {
-                    let lines = self.output.as_ref().filter(|o| o.name == name).and_then(|o| o.lines.lock().ok().map(|v| v.clone())).unwrap_or_default();
                     match r {
-                        Ok(_) => {
+                        Ok(text) => {
+                            let lines: Vec<String> = text.lines().map(str::to_string).collect();
                             let found = activity::parse(&lines);
                             self.message = Some(format!(
                                 "Read {} unlock{} and failed sign-in{} from the Security log.",
@@ -2372,8 +2379,9 @@ impl App {
             "set-general",
             "General",
             &format!(
-                "Notifications {}  ·  start with Windows {}  ·  in Start {}  ·  Copilot key as Right Ctrl {}",
+                "Notifications {}{}  ·  start with Windows {}  ·  in Start {}  ·  Copilot key as Right Ctrl {}",
                 onoff(s.notifications),
+                if s.notifications && s.quiet_hours { format!(", quiet {:02}:00 to {:02}:00", s.quiet_from, s.quiet_to) } else { String::new() },
                 onoff(self.startup_enabled),
                 onoff(start_menu_link().exists()),
                 onoff(s.remap_copilot)
@@ -2383,8 +2391,32 @@ impl App {
         );
         if open {
             section_body(ui, |ui| {
-                setting_row(ui, "Notifications", "New problems and findings, a daily reminder while something stays wrong, and a monthly still-running notice.", |ui| {
-                    changed |= toggle(ui, &mut s.notifications);
+                setting_row(
+                    ui,
+                    "Notifications",
+                    "New problems and findings, a daily reminder while something stays wrong, and warnings such as the update pause ending. One notification per check.",
+                    |ui| {
+                        changed |= toggle(ui, &mut s.notifications);
+                    },
+                );
+                setting_row(ui, "Quiet hours", "Notifications wait until these hours end, then show as one. Game warnings still show.", |ui| {
+                    if s.quiet_hours {
+                        for (id, value) in [("quiet-to", &mut s.quiet_to), ("quiet-from", &mut s.quiet_from)] {
+                            egui::ComboBox::from_id_salt(id).selected_text(format!("{value:02}:00")).width(80.0).show_ui(ui, |ui| {
+                                for h in 0..24u8 {
+                                    changed |= ui.selectable_value(value, h, format!("{h:02}:00")).changed();
+                                }
+                            });
+                            if id == "quiet-to" {
+                                ui.label(RichText::new("to").color(dim()));
+                            }
+                        }
+                        ui.add_space(12.0);
+                    }
+                    changed |= toggle(ui, &mut s.quiet_hours);
+                });
+                setting_row(ui, "Monthly still-running notice", "Once a month, how many checks and findings there were, so you know argus is still watching.", |ui| {
+                    changed |= toggle(ui, &mut s.monthly_notice);
                 });
 
                 setting_row(ui, "Copilot key as Right Ctrl", "Holds Right Ctrl while the Copilot key is down.", |ui| {
@@ -3771,8 +3803,21 @@ impl eframe::App for App {
             if let Some(msg) = self.message.clone() {
                 let mut do_undo = false;
                 let can_undo = self.undo.as_ref().is_some_and(|(m, _)| *m == msg);
+                let failed = is_failure(&msg);
+                if self.message_since.as_ref().is_none_or(|(m, _)| *m != msg) {
+                    self.message_since = Some((msg.clone(), Instant::now()));
+                }
+                // Results fade after a while; failures and anything with Undo stay until dealt with.
+                if !can_undo && !failed {
+                    let shown = self.message_since.as_ref().map(|(_, t)| t.elapsed()).unwrap_or_default();
+                    if shown >= MESSAGE_FADE {
+                        self.message = None;
+                    } else {
+                        ui.ctx().request_repaint_after(MESSAGE_FADE - shown);
+                    }
+                }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).color(fg()));
+                    ui.label(RichText::new(msg).color(if failed { signal() } else { fg() }));
                     if can_undo {
                         ui.add_space(12.0);
                         if text_button(ui, "Undo").clicked() {
@@ -4631,4 +4676,13 @@ const ROW_PAD: f32 = 6.0;
 /// The highlight under a hovered row: a little wider than the row, with the sidebar's rounding.
 fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
     ui.painter().rect_filled(rect.expand2(Vec2::new(ROW_PAD, 0.0)), CornerRadius::same(6), hover());
+}
+
+/// How long a result stays in the message bar.
+const MESSAGE_FADE: Duration = Duration::from_secs(8);
+
+/// Whether a message reports something going wrong, so it stays and shows in red.
+fn is_failure(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    ["failed", "couldn't", "can't", "could not", "error", "declined"].iter().any(|w| m.contains(w))
 }
