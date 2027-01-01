@@ -1,0 +1,26 @@
+// Filled in by build.rs: the exe's icon, and the name and version Windows shows in Properties.
+1 ICON "__ICON__"
+
+1 VERSIONINFO
+FILEVERSION __V1__,__V2__,__V3__,0
+PRODUCTVERSION __V1__,__V2__,__V3__,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "argus"
+      VALUE "ProductName", "argus"
+      VALUE "FileVersion", "__VERSION__"
+      VALUE "ProductVersion", "__VERSION__"
+      VALUE "OriginalFilename", "argus.exe"
+      VALUE "LegalCopyright", "Copyright 2026 Sriram-PR, Apache License 2.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

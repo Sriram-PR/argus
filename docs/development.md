@@ -17,6 +17,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | file | what it does |
 |---|---|
 | `src/main.rs` | command-line entry: tray, `--window`, `--check`, `--keytest` |
+| `src/cpu.rs` | which physical core and Windows CPU numbers an APIC ID belongs to |
 | `src/config.rs` | `checks.toml` format and the data folder |
 | `src/checks.rs` | evaluating checks, the PowerShell snapshot, findings, the check run |
 | `src/temp.rs` | temporary file sizes and the scripts that clean them |
@@ -42,7 +43,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/update.rs` | checking GitHub releases and installing an update |
 | `checks.default.toml` | the Common checks, copied to the data folder on first start |
 | `presets/` | other ready-made sets of checks, offered in Settings |
-| `build.rs` | the version, from the newest `vX.Y.Z` tag |
+| `build.rs` | the version, from the newest `vX.Y.Z` tag, and the exe's icon and version details from `assets/argus.ico` and `assets/argus.rc.in` |
 
 Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value inherited from PowerShell 7 makes 5.1 load the wrong modules.
 

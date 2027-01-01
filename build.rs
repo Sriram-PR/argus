@@ -14,6 +14,8 @@ fn main() {
     println!("cargo:rustc-env=ARGUS_VERSION={version}");
     println!("cargo:rustc-env=ARGUS_BUILD={build}");
 
+    resources(&version);
+
     if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
         for path in ["HEAD", "packed-refs", "refs/tags", "refs/heads"] {
             println!("cargo:rerun-if-changed={dir}/{path}");
@@ -28,4 +30,21 @@ fn parse(describe: &str) -> Option<(String, u32, String)> {
     let ahead = parts.next()?.parse().ok()?;
     let version = parts.next()?.strip_prefix('v')?.to_string();
     Some((version, ahead, hash))
+}
+
+/// Builds the icon and version details into the exe, so Start, search and Properties show them.
+fn resources(version: &str) {
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let nums: Vec<String> = version.split('.').map(|n| n.parse::<u16>().unwrap_or(0).to_string()).chain(std::iter::repeat("0".into())).take(3).collect();
+    let rc = std::fs::read_to_string(format!("{dir}/assets/argus.rc.in")).expect("assets/argus.rc.in")
+        .replace("__ICON__", &format!("{dir}/assets/argus.ico").replace('\\', "/"))
+        .replace("__VERSION__", version)
+        .replace("__V1__", &nums[0])
+        .replace("__V2__", &nums[1])
+        .replace("__V3__", &nums[2]);
+    let out = format!("{}/argus.rc", std::env::var("OUT_DIR").unwrap_or_default());
+    std::fs::write(&out, rc).expect("write argus.rc");
+    embed_resource::compile(&out, embed_resource::NONE).manifest_required().expect("compile resources");
+    println!("cargo:rerun-if-changed=assets/argus.rc.in");
+    println!("cargo:rerun-if-changed=assets/argus.ico");
 }
