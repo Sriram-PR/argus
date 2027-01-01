@@ -430,6 +430,11 @@ pub fn crash_findings(events: &[Crash]) -> Vec<String> {
 }
 
 pub fn whea_line(msg: &str) -> String {
+    whea_line_with(msg, crate::cpu::map())
+}
+
+/// `whea_line` with the processor layout given, so it can be tested.
+fn whea_line_with(msg: &str, cpus: &[crate::cpu::Logical]) -> String {
     let field = |key: &str| msg.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
     let first = msg.lines().next().unwrap_or("").to_lowercase();
     let kind = if first.contains("corrected") { "corrected" } else if first.contains("fatal") { "fatal" } else { "logged" };
@@ -441,8 +446,13 @@ pub fn whea_line(msg: &str) -> String {
         parts.push(t.to_lowercase());
     }
     let mut line = format!("Hardware error, {kind}: {}", if parts.is_empty() { first.clone() } else { parts.join(", ") });
-    if let Some(cpu) = field("Processor APIC ID:") {
-        line.push_str(&format!(" (CPU {cpu})"));
+    if let Some(apic) = field("Processor APIC ID:") {
+        // Windows logs the processor's own APIC ID; name the core and the CPU numbers Windows shows instead.
+        let named = apic.parse().ok().and_then(|a| crate::cpu::describe(a, cpus));
+        line.push_str(&match named {
+            Some(core) => format!(" on {core}"),
+            None => format!(" (APIC ID {apic})"),
+        });
     }
     line
 }
@@ -976,7 +986,7 @@ pub fn run(cfg: &Config) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, wake_findings, whea_line, worth_reporting, Crash, Wake};
+    use super::{close_reports, crash_findings, disk_findings, driver_findings, file_updates, wake_findings, whea_line_with, worth_reporting, Crash, Wake};
 
     #[test]
     fn only_wakes_you_didnt_cause() {
@@ -1065,6 +1075,9 @@ mod tests {
     #[test]
     fn whea_message_to_one_line() {
         let msg = "A corrected hardware error has occurred.\nReported by component: Processor Core\nError Source: Corrected Machine Check\nError Type: Internal parity error\nProcessor APIC ID: 41\nThe details view of this entry contains further information.";
-        assert_eq!(whea_line(msg), "Hardware error, corrected: Processor Core, internal parity error (CPU 41)");
+        assert_eq!(whea_line_with(msg, &[]), "Hardware error, corrected: Processor Core, internal parity error (APIC ID 41)");
+        let p = |cpu, apic| crate::cpu::Logical { cpu, apic, core: apic >> 1, kind: crate::cpu::CoreType::Performance };
+        let layout = [p(0, 0), p(1, 1), p(2, 40), p(3, 41)];
+        assert_eq!(whea_line_with(msg, &layout), "Hardware error, corrected: Processor Core, internal parity error on P-core 1 (CPUs 2 and 3)");
     }
 }

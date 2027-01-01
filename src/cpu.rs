@@ -1,0 +1,118 @@
+//! Which physical core and Windows CPU numbers an APIC ID belongs to. Windows logs hardware errors
+//! by APIC ID, the processor's own numbering, which doesn't match the CPU numbers Windows shows.
+
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreType {
+    Performance,
+    Efficiency,
+    /// Not a hybrid processor, or it didn't say.
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Logical {
+    /// Windows' number for it: the bit in an affinity mask.
+    pub cpu: usize,
+    pub apic: u32,
+    /// Shared by the threads of one physical core.
+    pub core: u32,
+    pub kind: CoreType,
+}
+
+/// Every logical processor, read once. Empty if it couldn't be read.
+pub fn map() -> &'static [Logical] {
+    static MAP: OnceLock<Vec<Logical>> = OnceLock::new();
+    MAP.get_or_init(|| std::thread::spawn(read).join().unwrap_or_default())
+}
+
+/// Pins this thread to each logical processor in turn and asks it for its IDs. Run on a thread of its
+/// own, since it changes that thread's affinity.
+fn read() -> Vec<Logical> {
+    use core::arch::x86_64::__cpuid_count;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(usize::BITS as usize);
+    let hybrid = (__cpuid_count(7, 0).edx >> 15) & 1 == 1;
+    let mut out = vec![];
+    for cpu in 0..n {
+        // SAFETY: changes only this thread's affinity, to a processor that exists.
+        if unsafe { SetThreadAffinityMask(GetCurrentThread(), 1usize << cpu) } == 0 {
+            return vec![];
+        }
+        std::thread::yield_now();
+        // Leaf 0xB: x2APIC ID in EDX, and how many low bits of it number the threads within a core.
+        let topo = __cpuid_count(0xB, 0);
+        let kind = if !hybrid {
+            CoreType::Plain
+        } else {
+            match __cpuid_count(0x1A, 0).eax >> 24 {
+                0x40 => CoreType::Performance,
+                0x20 => CoreType::Efficiency,
+                _ => CoreType::Plain,
+            }
+        };
+        out.push(Logical { cpu, apic: topo.edx, core: topo.edx >> (topo.eax & 0x1F), kind });
+    }
+    out
+}
+
+/// "P-core 5 (CPUs 10 and 11)" for an APIC ID; cores are counted from 0 within their type, in
+/// Windows' CPU order.
+pub fn describe(apic: u32, map: &[Logical]) -> Option<String> {
+    let me = map.iter().find(|l| l.apic == apic)?;
+    let mut cores: Vec<u32> = vec![];
+    for l in map.iter().filter(|l| l.kind == me.kind) {
+        if !cores.contains(&l.core) {
+            cores.push(l.core);
+        }
+    }
+    let index = cores.iter().position(|c| *c == me.core)?;
+    let cpus: Vec<String> = map.iter().filter(|l| l.core == me.core && l.kind == me.kind).map(|l| l.cpu.to_string()).collect();
+    let name = match me.kind {
+        CoreType::Performance => "P-core",
+        CoreType::Efficiency => "E-core",
+        CoreType::Plain => "core",
+    };
+    let cpus = match cpus.as_slice() {
+        [one] => format!("CPU {one}"),
+        [rest @ .., last] => format!("CPUs {} and {last}", rest.join(", ")),
+        [] => return None,
+    };
+    Some(format!("{name} {index} ({cpus})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layout of an i9-14900HX: 8 P-cores with two threads, then 16 E-cores with one.
+    fn hx() -> Vec<Logical> {
+        let mut v = vec![];
+        for i in 0..16 {
+            let apic = (i / 2) * 8 + (i % 2);
+            v.push(Logical { cpu: i as usize, apic, core: apic >> 1, kind: CoreType::Performance });
+        }
+        for i in 0..16u32 {
+            let apic = 64 + i * 2;
+            v.push(Logical { cpu: 16 + i as usize, apic, core: apic >> 1, kind: CoreType::Efficiency });
+        }
+        v
+    }
+
+    #[test]
+    fn names_the_core_and_windows_cpus() {
+        let m = hx();
+        assert_eq!(describe(41, &m).as_deref(), Some("P-core 5 (CPUs 10 and 11)"));
+        assert_eq!(describe(33, &m).as_deref(), Some("P-core 4 (CPUs 8 and 9)"));
+        assert_eq!(describe(70, &m).as_deref(), Some("E-core 3 (CPU 19)"));
+        assert_eq!(describe(200, &m), None);
+    }
+
+    #[test]
+    fn reads_this_machine() {
+        let m = map();
+        assert!(!m.is_empty());
+        assert!(m.iter().all(|l| describe(l.apic, m).is_some()));
+    }
+}

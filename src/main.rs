@@ -11,6 +11,7 @@ mod autoruns;
 mod awake;
 mod checks;
 mod config;
+mod cpu;
 mod fix;
 mod game;
 mod gpu;
