@@ -42,8 +42,7 @@ fn show(title: &str, line: &str, tab: &str, tag: Option<&str>) -> windows::core:
     doc.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
     if let Some(tag) = tag {
-        // Windows queues a second notice from the same app behind one still on screen, so the old one is
-        // taken down first and the new state shows at once.
+        // Windows queues a second notice behind one still on screen, so the old one is taken down first.
         let (tag, group, app) = (HSTRING::from(tag), HSTRING::from(APP_ID), HSTRING::from(APP_ID));
         let _ = ToastNotificationManager::History()?.RemoveGroupedTagWithId(&tag, &group, &app);
         toast.SetTag(&tag)?;

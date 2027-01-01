@@ -20,7 +20,7 @@ fn readable_size(dir: &std::path::Path) -> Option<u64> {
     Some(crate::leftovers::size_of(dir))
 }
 
-/// What `clean` would remove from `dir`: its top-level items whose last change is over a day old.
+/// What `clean` would remove from `dir`.
 fn cleanable_size(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let cut = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);

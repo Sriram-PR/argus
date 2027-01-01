@@ -260,7 +260,7 @@ pub fn run() {
             if !changed.is_empty() {
                 let which = if plugged { "discrete" } else { "integrated" };
                 state::log("INFO", format!("Graphics: {}", changed.iter().map(|(n, g)| format!("{n} set to the {g} GPU")).collect::<Vec<_>>().join(", ")));
-                // One notice per switch, and only when an app that follows the power source is open, since it keeps its GPU until restarted.
+                // Only when an app that follows the power source is open, since it keeps its GPU until restarted.
                 if power_changed && s.notifications {
                     let running = crate::leftovers::running_programs();
                     let any_open = s

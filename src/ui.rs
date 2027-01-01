@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 pub const WINDOW_MUTEX: &str = "Local\\argus-window";
 pub const TITLE: &str = "argus";
 
-// Three greys for everything, plus one signal colour reserved for problems.
-/// A colour scheme for the window. Sections are separated by space, not lines; `line` is only for
-/// button and input outlines.
+/// A colour scheme for the window. Sections are separated by space, not lines.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub bg: Color32,
@@ -137,7 +135,6 @@ fn ok() -> Color32 {
 }
 
 const ROW_H: f32 = 28.0;
-/// Shared width for the label column on Maintenance, so values line up across sections.
 /// Key column inside an opened section, so values line up under the status in the section's row.
 const LABEL_W: f32 = 180.0;
 
@@ -1320,7 +1317,6 @@ impl App {
             after: After::RefreshMaint,
         };
 
-        // Defender
         let defender = self.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i.defender.clone());
         let (summary, color) = match (&self.info, &defender) {
             (None, _) => ("reading…".to_string(), dim()),
@@ -1378,7 +1374,6 @@ impl App {
             });
         }
 
-        // Windows Update
         let p = maint::pause();
         let (summary, bad) = match (p.active(), p.end) {
             (true, Some(end)) => {
@@ -1400,7 +1395,6 @@ impl App {
             });
         }
 
-        // System Restore
         let (running_list, running_create) = (self.is_running("restore-list"), self.is_running("restore-create"));
         let summary = match &self.restore_points {
             None => "Restore points let Windows go back to an earlier state".to_string(),
@@ -1443,7 +1437,6 @@ impl App {
             });
         }
 
-        // Hardware
         let summary = match &self.hardware {
             Some(Ok(t)) => maint::hardware_summary(t, self.st.last_run, false),
             Some(Err(_)) => "can't read the event log".to_string(),
@@ -1456,7 +1449,6 @@ impl App {
             });
         }
 
-        // Gaming
         let gaming = maint::gaming();
         let short = |name: &'static str| {
             if name.starts_with("Hardware-accelerated") {
@@ -1506,7 +1498,6 @@ impl App {
             });
         }
 
-        // Drivers
         let driver_count = self.drivers.as_ref().map(|d| d.len()).unwrap_or(0);
         let summary = if self.drivers.is_some() { format!("{driver_count} not from Microsoft") } else { "reading…".into() };
         let (open, _) = section_row(ui, &mut self.open_sections, "drivers", "Drivers", &summary, dim(), None);

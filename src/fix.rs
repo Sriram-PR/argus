@@ -29,7 +29,6 @@ fn is_hklm(path: &str) -> bool {
     path.to_ascii_uppercase().starts_with("HKLM")
 }
 
-/// Check ids can hold a full path (leftover-C:\\Users\\...), which isn't a valid file name.
 /// Removes Store apps for every account and from the default apps new accounts get. Needs admin.
 pub fn remove_store_apps_script(names: &[String]) -> String {
     let names = names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
@@ -38,6 +37,7 @@ pub fn remove_store_apps_script(names: &[String]) -> String {
     )
 }
 
+/// Check ids can hold a full path (leftover-C:\\Users\\...), which isn't a valid file name.
 fn file_id(id: &str) -> String {
     id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect()
 }
@@ -148,7 +148,7 @@ pub fn combine(fixes: &[(String, Plan)]) -> Option<Plan> {
 /// The script argus actually runs: the confirmed script, with each output line appended to `stream` as it
 /// appears and the whole result written to `out` at the end.
 fn wrapper(kind: &str, name: &str, script: &str, stream: &str, out: &str) -> String {
-    // Names can hold folder paths from disk; they only ever appear in this comment, so line breaks are all that matter.
+    // The name only goes in the script's header comment, so line breaks are all that need removing.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!(
         "# {kind}: {name}\n# Confirmed in argus on {now}\n$ErrorActionPreference = 'Stop'\n$stream = {stream}\n$out = {out}\n$lines = New-Object System.Collections.Generic.List[string]\n# Live output for argus to show. argus reads this file while it grows, so open it shared and retry; a line that still can't be written only misses the live view, never fails the script.\nfunction Write-Live($t) {{\n    for ($i = 0; $i -lt 5; $i++) {{\n        try {{ $f = [IO.File]::Open($stream, 'Append', 'Write', 'ReadWrite'); $b = [Text.Encoding]::UTF8.GetBytes($t + \"`n\"); $f.Write($b, 0, $b.Length); $f.Close(); return }} catch {{ Start-Sleep -Milliseconds 40 }}\n    }}\n}}\ntry {{\n    & {{\n{script}\n    }} 2>&1 | Out-String -Stream | ForEach-Object {{\n        $t = $_.TrimEnd()\n        if ($t) {{ $lines.Add($t); Write-Live $t }}\n    }}\n    \"OK`n\" + ($lines -join \"`n\") | Out-File -FilePath $out -Encoding utf8\n}} catch {{\n    \"FAILED: $($_.Exception.Message)\" | Out-File -FilePath $out -Encoding utf8\n}}\n",

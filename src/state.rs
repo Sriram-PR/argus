@@ -287,7 +287,6 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Line types are padded so the messages line up.
 pub fn log_lines(kind: &str, lines: &[String]) {
     if lines.is_empty() {
         return;

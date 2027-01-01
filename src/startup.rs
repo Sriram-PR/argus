@@ -36,7 +36,6 @@ impl Entry {
         }
     }
 
-    /// The name without a shortcut's `.lnk`, for showing.
     pub fn label(&self) -> &str {
         self.name.strip_suffix(".lnk").unwrap_or(&self.name)
     }

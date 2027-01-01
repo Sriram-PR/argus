@@ -275,7 +275,6 @@ fn local_time(t: &str) -> String {
     Time::parse(t).map(|t| t.format("%d %b %H:%M")).unwrap_or_default()
 }
 
-/// A disk whose health Windows now reports differently from the last check. New disks aren't reported.
 /// Defender's signature updates arrive several times a day and Store app updates are listed by product id;
 /// neither is the kind of update this report is for.
 fn worth_reporting(title: &str) -> bool {
@@ -379,6 +378,7 @@ pub fn driver_findings(before: &std::collections::BTreeMap<String, String>, now:
     out
 }
 
+/// Disks whose health Windows now reports differently from the last check. New disks aren't reported.
 pub fn disk_findings(before: &std::collections::BTreeMap<String, String>, now: &[crate::maint::Disk]) -> Vec<String> {
     now.iter().filter_map(|d| before.get(&d.name).filter(|was| **was != d.health).map(|was| format!("Disk health changed: {} is now {} (was {was})", d.name, d.health))).collect()
 }
