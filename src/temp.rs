@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 pub struct Sizes {
     pub user: u64,
+    /// The part of `user` that cleaning would remove: items in the folder untouched for a day.
+    pub user_cleanable: u64,
     /// None when the folder can't be read without admin.
     pub windows: Option<u64>,
     pub updates: Option<u64>,
@@ -16,9 +18,22 @@ fn readable_size(dir: &std::path::Path) -> Option<u64> {
     Some(crate::leftovers::size_of(dir))
 }
 
+/// What `clean` would remove from `dir`: its top-level items whose last change is over a day old.
+fn cleanable_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let cut = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    entries
+        .flatten()
+        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut))
+        .map(|e| if e.path().is_dir() { crate::leftovers::size_of(&e.path()) } else { e.metadata().map(|m| m.len()).unwrap_or(0) })
+        .sum()
+}
+
 pub fn sizes() -> Sizes {
+    let temp = std::env::temp_dir();
     Sizes {
-        user: crate::leftovers::size_of(&std::env::temp_dir()),
+        user: crate::leftovers::size_of(&temp),
+        user_cleanable: cleanable_size(&temp),
         windows: readable_size(&windows_dir().join("Temp")),
         updates: readable_size(&windows_dir().join(r"SoftwareDistribution\Download")),
     }

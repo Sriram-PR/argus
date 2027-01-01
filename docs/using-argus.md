@@ -95,7 +95,7 @@ The line shows how many folders and their total size, with **Scan again**. The d
 
 **Recently deleted** lists folders argus moved to the Recycle Bin, each with **Restore**, which puts it back where it was. Once you empty the Recycle Bin they can't be restored.
 
-**Temporary files** shows the size of your temp folder on the line, with **Clean** for it. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
+**Temporary files** shows the size of your temp folder on the line and how much of it **Clean** can remove: what hasn't changed for a day. **Clean** appears when there's something to remove. The details show Windows' temp folder (its size needs admin to read) and Windows Update's downloads, with their own **Clean**. Cleaning deletes what hasn't changed for a day, so files an open app or a running installer uses stay, and files in use are skipped; the message says how much was freed. Your temp folder needs no admin. Windows' temp folder and the update downloads do, and Windows Update is stopped for a moment while its folder is emptied; Windows downloads an update again if it still needs it.
 
 ## Activity
 

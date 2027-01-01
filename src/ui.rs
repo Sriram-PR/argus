@@ -566,7 +566,7 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.message = Some(match &r {
-                            Ok(out) => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
+                            Ok(out) => format!("{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
                             Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
                         });
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
@@ -1529,10 +1529,12 @@ impl App {
         }
         let summary = match &self.temp_sizes {
             None => "measuring…".to_string(),
-            Some(t) => format!("{} in your temp folder", leftovers::human_size(t.user)),
+            Some(t) if t.user_cleanable == 0 => format!("{} in your temp folder  ·  none of it is a day old yet", leftovers::human_size(t.user)),
+            Some(t) => format!("{} in your temp folder  ·  {} can be cleaned", leftovers::human_size(t.user), leftovers::human_size(t.user_cleanable)),
         };
         let temp_busy = self.actions.iter().any(|a| a.id.starts_with("temp-"));
-        let (open, act) = section_row(ui, &mut self.open_sections, "temp", "Temporary files", &summary, dim(), (!temp_busy && self.temp_sizes.is_some()).then_some("Clean"));
+        let cleanable = self.temp_sizes.as_ref().is_some_and(|t| t.user_cleanable > 0);
+        let (open, act) = section_row(ui, &mut self.open_sections, "temp", "Temporary files", &summary, dim(), (!temp_busy && cleanable).then_some("Clean"));
         if act {
             let mut p = script("temp-user", "Clean your temp folder", temp::user_script(), false, 10);
             p.plan.summary = "Deletes files apps left in your temp folder that haven't changed for a day.".into();
