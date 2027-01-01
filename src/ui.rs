@@ -929,17 +929,21 @@ impl App {
                     1..=3 => starting.join(", "),
                     n => format!("{} and {} more", starting[..2].join(", "), n - 2),
                 }, bad: false, good: false, tab: Tab::Apps },
-            Fig {
-                value: if plugged { "dGPU" } else { "iGPU" }.into(),
-                unit: "",
-                label: if plugged { "graphics, plugged in" } else { "graphics, on battery" }.into(),
-                note: match s.gpu_by_power.len() {
-                    0 => "no apps set by power source".into(),
-                    n => format!("{n} app{} set by power source", if n == 1 { "" } else { "s" }),
+            match crate::gpu::chips() {
+                // One chip does everything, so plugged in or not there's nothing to switch to.
+                crate::gpu::Chips::One(name) => Fig { value: "1".into(), unit: "", label: "graphics chip".into(), note: name.clone(), bad: false, good: false, tab: Tab::Settings },
+                _ => Fig {
+                    value: if plugged { "dGPU" } else { "iGPU" }.into(),
+                    unit: "",
+                    label: if plugged { "graphics, plugged in" } else { "graphics, on battery" }.into(),
+                    note: match s.gpu_by_power.len() {
+                        0 => "no apps set by power source".into(),
+                        n => format!("{n} app{} set by power source", if n == 1 { "" } else { "s" }),
+                    },
+                    bad: false,
+                    good: false,
+                    tab: Tab::Settings,
                 },
-                bad: false,
-                good: false,
-                tab: Tab::Settings,
             },
             Fig { value: if turbo { "Off" } else { "On" }.into(), unit: "", label: "turbo on battery".into(), note: if awake::wanted(s, now) == awake::Want::Off { "Keep awake off".into() } else { "Keep awake on".into() }, bad: false, good: false, tab: Tab::Tweaks },
             Fig { value: healthy.to_string(), unit: if disks > 0 && healthy == disks { "healthy" } else { "" }, label: if disks == 1 { "disk" } else { "disks" }.into(), note: hw, bad: disks > 0 && healthy < disks, good: disks > 0 && healthy == disks, tab: Tab::System },
@@ -2041,11 +2045,22 @@ impl App {
             }
         }
         let n_gpu = s.gpu_by_power.len();
-        let (open, _) = section_row(ui, &mut self.open_sections, "set-graphics", "Graphics per app", &if n_gpu == 0 { "No apps chosen: Windows decides".to_string() } else { format!("{n_gpu} app{} chosen", if n_gpu == 1 { "" } else { "s" }) }, dim(), None);
+        let single = match crate::gpu::chips() {
+            crate::gpu::Chips::One(name) => Some(name.clone()),
+            _ => None,
+        };
+        let summary = match (&single, n_gpu) {
+            (Some(name), _) => format!("Only one graphics chip ({name}), so there's nothing to switch"),
+            (None, 0) => "No apps chosen: Windows decides".to_string(),
+            (None, n) => format!("{n} app{} chosen", if n == 1 { "" } else { "s" }),
+        };
+        let (open, _) = section_row(ui, &mut self.open_sections, "set-graphics", "Graphics per app", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
                 setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
-                    if self.gpu_pick_job.is_some() {
+                    if let Some(name) = &single {
+                        ui.add_enabled(false, flat_button("Choose app", false)).on_disabled_hover_text(format!("This PC has one graphics chip, {name}. Choosing a chip per app needs two, such as an integrated one and a discrete one."));
+                    } else if self.gpu_pick_job.is_some() {
                         ui.label(RichText::new("choosing…").color(dim()));
                     } else if ui.add(flat_button("Choose app", false)).clicked() {
                         self.app_picker = true;

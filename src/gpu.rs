@@ -144,8 +144,54 @@ pub fn pick_exe() -> Result<Option<String>, String> {
     Ok((!path.is_empty()).then_some(path))
 }
 
+/// The graphics chips Windows would pick, which decides whether choosing per app means anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chips {
+    /// A power-saving chip and a separate high-performance one, as in most gaming laptops.
+    Two { integrated: String, discrete: String },
+    /// One chip does both, so there's nothing to switch between.
+    One(String),
+    /// Windows couldn't say; everything stays available rather than hidden by mistake.
+    Unknown,
+}
+
+/// Asks DXGI which chip it uses for minimum power and which for high performance, once per run.
+pub fn chips() -> &'static Chips {
+    static CHIPS: std::sync::OnceLock<Chips> = std::sync::OnceLock::new();
+    CHIPS.get_or_init(read_chips)
+}
+
+fn read_chips() -> Chips {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory6, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER};
+    // SAFETY: plain DXGI calls with no pointers of ours; every result is checked.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory6>() else { return Chips::Unknown };
+        let first = |pref: DXGI_GPU_PREFERENCE| -> Option<(String, i64)> {
+            let adapter: IDXGIAdapter1 = factory.EnumAdapterByGpuPreference(0, pref).ok()?;
+            let desc = adapter.GetDesc1().ok()?;
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                return None;
+            }
+            let len = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+            let luid = ((desc.AdapterLuid.HighPart as i64) << 32) | desc.AdapterLuid.LowPart as i64;
+            Some((String::from_utf16_lossy(&desc.Description[..len]).trim().to_string(), luid))
+        };
+        match (first(DXGI_GPU_PREFERENCE_MINIMUM_POWER), first(DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)) {
+            (Some(low), Some(high)) if low.1 != high.1 => Chips::Two { integrated: low.0, discrete: high.0 },
+            (Some(one), Some(_)) => Chips::One(one.0),
+            _ => Chips::Unknown,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn asks_windows_for_the_graphics_chips() {
+        // Whatever the machine has, including none on a CI runner, reading it mustn't fail.
+        eprintln!("{:?}", super::chips());
+    }
+
     use super::*;
 
     #[test]

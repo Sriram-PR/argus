@@ -19,6 +19,8 @@ Windows holds notifications back while a game is full screen, so each warning al
 
 **Settings → Graphics per app** lists the apps you select, under **Selected apps**. Each is set to **By power source**, using the discrete GPU when the PC is plugged in and the integrated GPU on battery, **Always discrete**, for a game you want on the discrete GPU even on battery, or **Always integrated**, for an app that never needs the discrete GPU. **Choose app** lists the apps in your Start menu, with a filter; **Browse for another app** picks any other exe. **Remove** hands an app back to Windows' own choice.
 
+This needs two graphics chips, a power-saving one and a high-performance one, as most gaming laptops have. argus asks Windows which chip it uses for each. On a PC where the same chip does both, the section says so, **Choose app** is greyed out (hover it for why), and Home shows the chip's name instead of which chip is in use.
+
 argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you restart it; if an app set by power source is open when you plug in or unplug, one notification says so.
 
 Some apps, Discord among them, install each version in its own `app-x.y.z` folder, and Windows keeps the choice per exe path. For those, argus covers every version folder and checks again every minute, so an update doesn't undo it.
