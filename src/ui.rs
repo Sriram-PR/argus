@@ -4058,6 +4058,8 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.item_spacing = Vec2::new(8.0, 4.0);
         s.interaction.tooltip_delay = 0.25;
         s.interaction.show_tooltips_only_when_still = false;
+        // Text isn't for copying here, and selectable labels turn the pointer into a text cursor and get in the way of tooltips.
+        s.interaction.selectable_labels = false;
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
     });
 }
