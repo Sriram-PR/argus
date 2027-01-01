@@ -591,7 +591,7 @@ impl App {
                         }
                         self.scan_leftovers(ctx);
                     }
-                    if let Some(p) = id.strip_prefix("restore-") {
+                    if let Some(p) = id.strip_prefix("unrecycle-") {
                         if ok || gone {
                             let p = p.to_string();
                             let _ = state::update(|s| s.deleted_leftovers.retain(|d| *d != p));
@@ -602,6 +602,11 @@ impl App {
                         }
                     }
                     self.message = Some(match r {
+                        // The list itself is in the output panel; the last line would just be the oldest point.
+                        Ok(t) if id == "restore-list" => {
+                            let n = t.lines().skip(1).filter(|l| l.get(..2).is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))).count();
+                            if n == 0 { format!("{name}: none found.") } else { format!("{name}: {n} found, newest first, in the panel below.") }
+                        }
                         Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
                         Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
                     });
@@ -1258,7 +1263,8 @@ impl App {
                         want = Some(restore_pending("restore-create", "Create a restore point", optimize::restore_point_script("argus: created on request"), "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead."));
                     }
                     if ui.add(flat_button("Open System Restore", false)).on_hover_text("Windows' own tool for going back to a restore point").clicked() {
-                        let _ = std::process::Command::new("rstrui.exe").spawn();
+                        // rstrui needs admin, which a plain process start can't ask for; Explorer's launch shows the prompt.
+                        let _ = std::process::Command::new("explorer.exe").arg(format!(r"{}\System32\rstrui.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))).spawn();
                     }
                 });
                 ui.label(RichText::new("Listing and creating restore points needs admin. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
@@ -1464,7 +1470,7 @@ impl App {
                     ui.label(RichText::new("In the Recycle Bin, unless you've emptied it.").color(dim()).size(12.5));
                     ui.add_space(4.0);
                     for p in self.st.deleted_leftovers.clone() {
-                        let id = format!("restore-{p}");
+                        let id = format!("unrecycle-{p}");
                         ui.horizontal(|ui| {
                             ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
