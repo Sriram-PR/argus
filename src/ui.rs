@@ -225,8 +225,8 @@ pub struct App {
     info_job: Job<maint::Info>,
     drivers: Option<Vec<maint::Driver>>,
     drivers_job: Job<Vec<maint::Driver>>,
-    hardware: Option<Result<usize, String>>,
-    hardware_job: Job<usize>,
+    hardware: Option<Result<Vec<Time>, String>>,
+    hardware_job: Job<Vec<Time>>,
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
     activity: Option<Result<Vec<activity::Event>, String>>,
@@ -879,7 +879,7 @@ impl App {
         let healthy = self.st.disk_health.values().filter(|h| h.eq_ignore_ascii_case("healthy")).count();
         let disks = self.st.disk_health.len();
         let hw = match &self.hardware {
-            Some(Ok(n)) => format!("{n} corrected error{} in 30 days", if *n == 1 { "" } else { "s" }),
+            Some(Ok(t)) => maint::hardware_summary(t, self.st.last_run, true),
             _ => String::new(),
         };
         let figs = [
@@ -1267,21 +1267,20 @@ impl App {
 
         // Hardware
         let summary = match &self.hardware {
-            Some(Ok(0)) => "No hardware errors in 30 days".to_string(),
-            Some(Ok(n)) => format!("{n} corrected error{} in 30 days", if *n == 1 { "" } else { "s" }),
+            Some(Ok(t)) => maint::hardware_summary(t, self.st.last_run, false),
             Some(Err(_)) => "can't read the event log".to_string(),
             None => "reading…".to_string(),
         };
         let (open, _) = section_row(ui, &mut self.open_sections, "hardware", "Hardware", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
-                ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). Corrected errors were fixed by the hardware itself. New ones also show up in Findings.").color(dim()).size(12.5));
+                ui.label(RichText::new("Logged by Windows (Event Viewer > System, source WHEA-Logger). Corrected errors were fixed by the hardware itself. Each check adds new ones to Findings, with the part that reported it.").color(dim()).size(12.5));
             });
         }
 
         // Gaming
         let gaming = maint::gaming();
-        let short = |name: &'static str| if name.starts_with("Hardware-accelerated") { "GPU scheduling" } else { name };
+        let short = |name: &'static str| if name.starts_with("Hardware-accelerated") { "GPU scheduling" } else if name.starts_with("Xbox Game Bar") { "Game Bar button" } else { name };
         let summary = gaming.iter().map(|g| format!("{} {}", short(g.name), match g.on { Some(true) => "on", Some(false) => "off", None => "not set" })).collect::<Vec<_>>().join("  ·  ");
         let (open, _) = section_row(ui, &mut self.open_sections, "gaming", "Gaming", &summary, dim(), None);
         if open {

@@ -81,8 +81,8 @@ Each section is one line: its name, a short status and its main button. Click th
 - **Defender:** real-time protection, definitions version and age, last quick and full scan, and how many detections are in its history. **Quick scan** is on the line; **Full scan** and **Update definitions** are in the details. All three run as you, with no admin prompt.
 - **Windows Update:** when the pause ends and how updates install (for example *notify before downloading* when set by policy), with **Open** for Windows Update settings.
 - **System Restore:** **Show** lists restore points, newest first, with date and description, and **Create one now** saves one (Windows makes at most one a day, and says so). Both need admin, as Windows only shows restore points to administrators. **Open System Restore** opens Windows' own tool; argus doesn't restore or delete restore points.
-- **Hardware:** how many hardware errors Windows logged in the last 30 days.
-- **Gaming:** Game Mode, Game Bar recording and hardware-accelerated GPU scheduling, each with a link to its Settings page.
+- **Hardware:** how many hardware errors Windows logged in the last 30 days, and how many came after the last check. Each check adds new ones to Findings, so the ones since the last check appear there at the next check (or **Check now**).
+- **Gaming:** Game Mode, the Xbox Game Bar controller button and hardware-accelerated GPU scheduling, each with a link to its Settings page. Windows 11 has no single switch for Game Bar itself; Game Bar's background recording is under Tweaks → Gaming.
 - **Drivers:** non-Microsoft drivers with maker, version and date. The main hardware shows by default; **show all** lists software components, system devices and USB too.
 
 **Leftover folders:** Opening System scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.

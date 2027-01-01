@@ -79,11 +79,28 @@ pub fn powershell_json<T: serde::de::DeserializeOwned>(script: &str, limit: std:
 
 pub fn info() -> Result<Info, String> { powershell_json(INFO_PS, std::time::Duration::from_secs(120)) }
 
-pub fn hardware_errors() -> Result<usize, String> {
-    powershell_json(
-        "ConvertTo-Json @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count",
+/// When each hardware error Windows logged in the last 30 days happened.
+pub fn hardware_errors() -> Result<Vec<Time>, String> {
+    let times: Vec<String> = powershell_json(
+        "ConvertTo-Json -InputObject @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToUniversalTime().ToString('o') })",
         std::time::Duration::from_secs(60),
-    )
+    )?;
+    Ok(times.iter().filter_map(|t| Time::parse(t)).collect())
+}
+
+/// How many hardware errors there were, and how many came after `last_check` (not in Findings yet).
+/// `short` leaves out where the new ones will appear, for narrow places.
+pub fn hardware_summary(times: &[Time], last_check: Option<Time>, short: bool) -> String {
+    let n = times.len();
+    if n == 0 {
+        return "No hardware errors in 30 days".into();
+    }
+    let total = format!("{n} corrected error{} in 30 days", if n == 1 { "" } else { "s" });
+    match last_check.map(|c| times.iter().filter(|t| **t > c).count()) {
+        Some(new) if new > 0 && short => format!("{total}, {new} since the last check"),
+        Some(new) if new > 0 => format!("{total}  ·  {new} since the last check, in Findings after the next one"),
+        _ => total,
+    }
 }
 
 /// A physical disk and the health Windows reports for it, readable without admin.
@@ -137,15 +154,14 @@ fn dword(path: &str, name: &str) -> Option<i64> {
 }
 
 pub fn gaming() -> Vec<GamingSetting> {
-    let dvr = dword(r"HKCU\System\GameConfigStore", "GameDVR_Enabled");
-    let capture = dword(r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled");
     vec![
         // Windows treats a missing value as on.
         GamingSetting { name: "Game Mode", on: Some(dword(r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled") != Some(0)), page: "ms-settings:gaming-gamemode" },
+        // Windows 11 has no single Game Bar switch; this is the controller button that opens it. Recording is a tweak.
         GamingSetting {
-            name: "Game Bar recording",
-            on: (dvr.is_some() || capture.is_some()).then(|| dvr == Some(1) || capture == Some(1)),
-            page: "ms-settings:gaming-gamedvr",
+            name: "Xbox Game Bar controller button",
+            on: dword(r"HKCU\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled").map(|v| v != 0),
+            page: "ms-settings:gaming-gamebar",
         },
         GamingSetting {
             name: "Hardware-accelerated GPU scheduling",
@@ -205,6 +221,15 @@ pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<St
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hardware_summary_counts_errors_after_the_last_check() {
+        let t = |s: &str| Time::parse(s).unwrap();
+        let times = [t("2027-01-01T03:27:20Z"), t("2027-01-01T03:37:36Z"), t("2026-12-28T11:06:45Z")];
+        assert_eq!(hardware_summary(&[], None, false), "No hardware errors in 30 days");
+        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T03:30:00Z")), true), "3 corrected errors in 30 days, 1 since the last check");
+        assert_eq!(hardware_summary(&times, Some(t("2027-01-01T04:00:00Z")), false), "3 corrected errors in 30 days");
+    }
+
     use super::*;
     use crate::time::{Dur, Time};
 
