@@ -212,7 +212,7 @@ mod tests {
         let lines: Vec<&str> = script.lines().filter(|l| ["$want =", "Remove-Item \"$new.sha256\"", "$got =", "if ($got"].iter().any(|p| l.starts_with(p))).collect();
         assert_eq!(lines.len(), 4, "the checksum lines changed");
         let body = format!("$ErrorActionPreference = 'Stop'\n$new = '{}'\nSet-Content \"$new.sha256\" ({sha})\n{}\n'matched'", new.display(), lines.join("\n"));
-        let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &body]).output().unwrap();
+        let out = crate::checks::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &body]).output().unwrap();
         let matched = String::from_utf8_lossy(&out.stdout).contains("matched");
         let kept = new.exists();
         assert!(!dir.join("argus.exe.new.sha256").exists());
