@@ -875,6 +875,10 @@ impl App {
         ] {
             let badge = (t == Tab::Findings && nf > 0).then(|| nf.to_string());
             if nav_item(ui, self.tab == t, glyph, t.title(), badge.as_deref()) {
+                // Opening System reads Defender, drivers and hardware errors again, so they're current.
+                if t == Tab::System && self.tab != Tab::System {
+                    self.refresh_info(ui.ctx());
+                }
                 self.tab = t;
             }
         }
@@ -1339,7 +1343,12 @@ impl App {
                         let age = |t: &Option<Time>| t.map(|t| ago(now, t)).unwrap_or_else(|| "never".into());
                         let sig_old = d.sig_updated.is_none_or(|t| (now - t).num_days() >= 3);
                         kv(ui, "Real-time protection", if d.rtp { "on" } else { "off" }, !d.rtp);
-                        kv(ui, "Virus definitions", &format!("{}  ·  updated {}", d.sig_version, age(&d.sig_updated)), sig_old);
+                        let when = |t: &Option<Time>| t.map(|t| t.format("%d %b %H:%M")).unwrap_or_else(|| "unknown".into());
+                        let defs = match d.sig_installed {
+                            Some(_) => format!("{}  ·  published {}  ·  installed {}", d.sig_version, when(&d.sig_updated), when(&d.sig_installed)),
+                            None => format!("{}  ·  published {}", d.sig_version, age(&d.sig_updated)),
+                        };
+                        kv(ui, "Virus definitions", &defs, sig_old);
                         kv(ui, "Last quick scan", &age(&d.quick), false);
                         kv(ui, "Last full scan", &age(&d.full), false);
                         kv(ui, "Detections in history", &d.detections.to_string(), false);
@@ -1365,16 +1374,7 @@ impl App {
                         ui.add_space(4.0);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.info_job.is_some() {
-                            ui.label(RichText::new("reading…").color(dim()));
-                        } else if bordered_button(ui, "Refresh").clicked() {
-                            self.refresh_info(&ctx);
-                        }
-                    });
-                });
+                ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
             });
         }
 

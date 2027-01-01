@@ -6,7 +6,11 @@ use serde::Deserialize;
 pub struct Defender {
     pub rtp: bool,
     pub sig_version: String,
+    /// When Microsoft published this definitions version (Defender's "last updated").
     pub sig_updated: Option<Time>,
+    /// When this PC installed the current version, from Defender's own log.
+    #[serde(default)]
+    pub sig_installed: Option<Time>,
     pub quick: Option<Time>,
     pub full: Option<Time>,
     pub detections: usize,
@@ -33,7 +37,10 @@ function d($t) { if ($t) { ([datetime]$t).ToString('o') } else { $null } }
 $r = @{}
 try {
   $s = Get-MpComputerStatus
-  $r.defender = @{ rtp = [bool]$s.RealTimeProtectionEnabled; sig_version = "$($s.AntivirusSignatureVersion)"; sig_updated = (d $s.AntivirusSignatureLastUpdated); quick = (d $s.QuickScanEndTime); full = (d $s.FullScanEndTime); detections = @(Get-MpThreatDetection).Count }
+  # Event 2000 is "security intelligence updated"; the newest one is when the current version arrived.
+  $installed = $null
+  try { $installed = (Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 2000 } -MaxEvents 1 -ErrorAction Stop).TimeCreated } catch {}
+  $r.defender = @{ rtp = [bool]$s.RealTimeProtectionEnabled; sig_version = "$($s.AntivirusSignatureVersion)"; sig_updated = (d $s.AntivirusSignatureLastUpdated); sig_installed = (d $installed); quick = (d $s.QuickScanEndTime); full = (d $s.FullScanEndTime); detections = @(Get-MpThreatDetection).Count }
 } catch { $r.defender_error = $_.Exception.Message }
 $r | ConvertTo-Json -Depth 4 -Compress
 "#;
@@ -212,7 +219,7 @@ pub fn full_scan_script() -> String {
     "Start-MpScan -ScanType FullScan\n'full scan finished'".into()
 }
 pub fn definitions_script() -> String {
-    "Update-MpSignature\n\"definitions now $((Get-MpComputerStatus).AntivirusSignatureVersion)\"".into()
+    "$before = (Get-MpComputerStatus).AntivirusSignatureVersion\nUpdate-MpSignature\n$after = (Get-MpComputerStatus).AntivirusSignatureVersion\nif ($after -eq $before) { \"already the newest ($after)\" } else { \"updated from $before to $after\" }".into()
 }
 
 /// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.
