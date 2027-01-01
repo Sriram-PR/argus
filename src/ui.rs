@@ -2096,7 +2096,7 @@ impl App {
         filter_box(ui, &mut self.log_search, "Filter log…");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Lines up with the (?) above, which leaves room for the other pages' scroll bar.
-            ui.add_space(14.0);
+            ui.add_space(scroll_strip(ui));
             if bordered_button(ui, "Open file").clicked() {
                 let _ = std::process::Command::new("notepad.exe").arg(config::log_file()).spawn();
             }
@@ -3833,11 +3833,11 @@ impl eframe::App for App {
         egui::Panel::left("nav").exact_size(196.0).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(panel()).inner_margin(Margin::symmetric(8, 18))).show(ui, |ui| {
             self.sidebar(ui);
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(Margin { left: 36, right: 30, top: 22, bottom: 18 })).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(Margin { left: 36, right: 14, top: 22, bottom: 18 })).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.tab.title()).font(semibold(30.0)).color(fg()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(14.0);
+                    ui.add_space(scroll_strip(ui));
                     if circle_button(ui, "?", 13.0).on_hover_text(format!("Help for {}: opens the guide on GitHub", self.tab.title())).clicked() {
                         let _ = std::process::Command::new("explorer.exe").arg(self.tab.help_url()).spawn();
                     }
@@ -3891,10 +3891,7 @@ impl eframe::App for App {
                 tab => {
                     // When the page fits and there's no scroll bar, the bar's strip is left empty anyway, so the
                     // right edge stays level with the (?) above and doesn't jump when a section opens.
-                    let strip = {
-                        let sc = &ui.style().spacing.scroll;
-                        sc.bar_width + sc.bar_inner_margin + sc.bar_outer_margin
-                    };
+                    let strip = scroll_strip(ui);
                     let bar_id = egui::Id::unique(("page-scrolls", tab.title()));
                     let scrolls = ui.ctx().data(|d| d.get_temp::<bool>(bar_id)).unwrap_or(false);
                     let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -4134,6 +4131,12 @@ fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     r
 }
 
+/// How much room the page scroll bar takes at the right, gaps included.
+fn scroll_strip(ui: &egui::Ui) -> f32 {
+    let sc = &ui.style().spacing.scroll;
+    sc.bar_width + sc.bar_inner_margin + sc.bar_outer_margin
+}
+
 /// A choice among a few filters: underlined when chosen, and brighter and underlined under the pointer.
 fn filter_link(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let id = egui::Id::unique(("filter-link", label));
@@ -4210,7 +4213,8 @@ fn setup_style(ctx: &egui::Context) {
         // Text isn't for copying here, and selectable labels turn the pointer into a text cursor and get in the way of tooltips.
         s.interaction.selectable_labels = false;
         // A solid bar takes its own space; the default floats over the content and covers its right edge.
-        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 6.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() };
+        // The gap before the bar is wider than a row highlight reaches past its text, so the two never touch.
+        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 6.0, bar_inner_margin: 16.0, bar_outer_margin: 2.0, ..egui::style::ScrollStyle::solid() };
         s.spacing.button_padding = Vec2::new(12.0, 4.0);
     });
 }
