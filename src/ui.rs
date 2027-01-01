@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, setup, startup, temp, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, programs, setup, startup, temp, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -339,6 +339,9 @@ pub struct App {
     hardware_job: Job<Vec<Time>>,
     leftovers: Option<Vec<leftovers::Leftover>>,
     leftovers_job: Job<Vec<leftovers::Leftover>>,
+    programs: Option<Vec<programs::Program>>,
+    programs_job: Job<Vec<programs::Program>>,
+    program_filter: String,
     activity: Option<Result<Vec<activity::Event>, String>>,
     activity_job: Job<Vec<activity::Event>>,
     /// Unlocks and failed sign-ins, read once as admin and kept until the window closes.
@@ -424,6 +427,9 @@ impl App {
             hardware_job: None,
             leftovers: None,
             leftovers_job: None,
+            programs: None,
+            programs_job: None,
+            program_filter: String::new(),
             activity: None,
             activity_job: None,
             activity_admin: None,
@@ -485,6 +491,12 @@ impl App {
         if self.leftovers_job.is_none() {
             let ignored = self.st.ignored_leftovers.clone();
             self.leftovers_job = Some(spawn_job(ctx, move || Ok(leftovers::scan(&ignored))));
+        }
+    }
+
+    fn scan_programs(&mut self, ctx: &egui::Context) {
+        if self.programs_job.is_none() {
+            self.programs_job = Some(spawn_job(ctx, || Ok(programs::list())));
         }
     }
 
@@ -750,6 +762,14 @@ impl App {
                         });
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
                     }
+                    if id.starts_with("uninstall-") {
+                        let text = match &r {
+                            Ok(out) => format!("{}.", out.lines().rev().find(|l| l.starts_with("removed")).map(|l| l.replacen("removed", "Removed", 1)).unwrap_or_else(|| format!("{name}: done"))),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
+                        };
+                        self.toast(Some("uninstall"), text, failed, None);
+                        self.scan_programs(ctx);
+                    }
                     if id == "remove-apps" {
                         let n = self.removing.len();
                         let text = match &r {
@@ -919,6 +939,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.leftovers = r.ok();
                 self.leftovers_job = None;
+            }
+        }
+        if let Some(rx) = &self.programs_job {
+            if let Ok(r) = rx.try_recv() {
+                self.programs = r.ok();
+                self.programs_job = None;
             }
         }
         if let Some(rx) = &self.hardware_job {
@@ -2857,7 +2883,95 @@ impl App {
             self.pending = want;
         }
         self.preinstalled_section(ui);
+        self.programs_section(ui);
         self.app_updates_section(ui);
+    }
+
+    fn programs_section(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.programs.is_none() {
+            self.scan_programs(&ctx);
+        }
+        let busy = self.actions.iter().any(|a| a.id.starts_with("uninstall-"));
+        let summary = match &self.programs {
+            None => "listing…".to_string(),
+            Some(l) => format!("{} installed", l.len()),
+        };
+        let (open, act) = section_row(ui, &mut self.open_sections, "programs", "Installed programs", &summary, dim(), (!busy && self.programs_job.is_none()).then_some("Refresh"));
+        if act {
+            self.scan_programs(&ctx);
+        }
+        let mut want: Option<Pending> = None;
+        if open {
+            section_body(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Desktop programs, as Settings > Apps lists them. Uninstall runs the program's own uninstaller; follow its window, and argus checks afterwards that the program is gone.",
+                    )
+                    .color(dim())
+                    .size(12.5),
+                );
+                ui.add_space(6.0);
+                let Some(list) = &self.programs else {
+                    ui.label(RichText::new("Listing programs…").color(dim()));
+                    return;
+                };
+                ui.add(egui::TextEdit::singleline(&mut self.program_filter).hint_text("Search by name or publisher").desired_width(320.0));
+                ui.add_space(6.0);
+                let f = self.program_filter.trim().to_lowercase();
+                let shown: Vec<&programs::Program> = list.iter().filter(|p| f.is_empty() || p.name.to_lowercase().contains(&f) || p.publisher.to_lowercase().contains(&f)).collect();
+                if shown.is_empty() {
+                    ui.label(RichText::new("No program matches.").color(dim()));
+                }
+                let w = ui.available_width();
+                let (pub_w, size_w, act_w) = (300.0, 80.0, 150.0);
+                let name_w = (w - pub_w - size_w - act_w - 3.0 * ui.spacing().item_spacing.x).max(160.0);
+                for p in shown {
+                    let id = p.id();
+                    ui.horizontal(|ui| {
+                        fixed(ui, name_w, |ui| {
+                            let hover = if p.location.is_empty() { p.reg_key() } else { format!("{}\n{}", p.location, p.reg_key()) };
+                            ui.add(egui::Label::new(RichText::new(&p.name).color(fg())).truncate()).on_hover_text(hover);
+                        });
+                        fixed(ui, pub_w, |ui| {
+                            let who = [p.publisher.as_str(), p.version.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                            ui.add(egui::Label::new(RichText::new(who).color(dim()).size(12.5)).truncate());
+                        });
+                        fixed(ui, size_w, |ui| {
+                            if p.size_kb > 0 {
+                                ui.label(RichText::new(leftovers::human_size(p.size_kb * 1024)).color(dim()).size(12.5));
+                            }
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.is_running(&id) {
+                                busy_note(ui, "uninstalling…");
+                            } else if let Some(script) = programs::uninstall_script(p) {
+                                if !busy && text_button(ui, "Uninstall").clicked() {
+                                    let who = if p.admin() { "It needs admin, because it's installed for every account." } else { "It runs as you, because it's installed for your account only." };
+                                    want = Some(Pending {
+                                        id: id.clone(),
+                                        name: format!("Uninstall {}", p.name),
+                                        kind: "MAINT",
+                                        plan: fix::Plan {
+                                            summary: format!("Runs {}'s own uninstaller. Follow its window; argus waits until it has finished and then checks that {} is gone. {who}", p.name, p.name),
+                                            action: fix::Action::Script { script, admin: p.admin() },
+                                        },
+                                        wait_minutes: 60,
+                                        after: After::RefreshMaint,
+                                    });
+                                }
+                            } else {
+                                ui.label(RichText::new("uninstaller missing").color(dim()).size(12.5))
+                                    .on_hover_text("The uninstaller this entry names isn't on the PC, so argus won't run anything for it.");
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if want.is_some() {
+            self.pending = want;
+        }
     }
 
     fn app_updates_section(&mut self, ui: &mut egui::Ui) {
