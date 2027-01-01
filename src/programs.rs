@@ -180,16 +180,18 @@ fn q(s: &str) -> String {
 /// minutes to go. It fails if the entry is still there after that.
 pub fn uninstall_script(p: &Program) -> Option<String> {
     let c = p.uninstall.as_ref()?;
-    Some(uninstall_script_for(&p.name, &p.reg_key(), c, 120))
+    Some(uninstall_script_for(&p.name, &p.reg_key(), c, 120, false))
 }
 
-fn uninstall_script_for(name: &str, key: &str, c: &Command, grace_secs: u32) -> String {
+/// `hidden` starts the uninstaller without a window; only the tests' stand-in uninstallers use it.
+fn uninstall_script_for(name: &str, key: &str, c: &Command, grace_secs: u32, hidden: bool) -> String {
     format!(
-        "$name = {name}\n$key = {key}\n$run = [PowerShell]::Create().AddScript({{\n    param($f, $a)\n    $p = if ($a) {{ Start-Process -FilePath $f -ArgumentList $a -Wait -PassThru }} else {{ Start-Process -FilePath $f -Wait -PassThru }}\n    $p.ExitCode\n}}).AddArgument({file}).AddArgument({args})\n$h = $run.BeginInvoke()\n$goneSince = $null\nwhile (-not $h.IsCompleted) {{\n    Start-Sleep -Milliseconds 500\n    if (Test-Path -LiteralPath $key) {{ $goneSince = $null }} elseif (-not $goneSince) {{ $goneSince = Get-Date }} elseif (((Get-Date) - $goneSince).TotalSeconds -ge 5) {{ break }}\n}}\n$code = if ($h.IsCompleted) {{ $run.EndInvoke($h) | Select-Object -Last 1 }} else {{ $null }}\nif ((Test-Path -LiteralPath $key) -and -not $run.HadErrors -and $code -ne 1602) {{\n    \"Waiting up to {grace_label} for $name to go, in case its uninstaller handed over to another program\"\n    $until = (Get-Date).AddSeconds({grace_secs})\n    while ((Test-Path -LiteralPath $key) -and (Get-Date) -lt $until) {{ Start-Sleep -Milliseconds 500 }}\n}}\nif ($run.HadErrors) {{ throw \"the uninstaller didn't start: $($run.Streams.Error[0])\" }}\nif (Test-Path -LiteralPath $key) {{\n    if ($code -eq 1602) {{ throw \"$name is still installed: the uninstall was cancelled\" }}\n    throw \"$name is still installed: its uninstaller was cancelled or didn't finish (exit code $code)\"\n}}\nif ($code -eq 1641 -or $code -eq 3010) {{ \"removed $name; Windows needs a restart to finish\" }} else {{ \"removed $name\" }}",
+        "$name = {name}\n$key = {key}\n$run = [PowerShell]::Create().AddScript({{\n    param($f, $a)\n    $p = if ($a) {{ Start-Process -FilePath $f -ArgumentList $a -Wait -PassThru{style} }} else {{ Start-Process -FilePath $f -Wait -PassThru{style} }}\n    $p.ExitCode\n}}).AddArgument({file}).AddArgument({args})\n$h = $run.BeginInvoke()\n$goneSince = $null\nwhile (-not $h.IsCompleted) {{\n    Start-Sleep -Milliseconds 500\n    if (Test-Path -LiteralPath $key) {{ $goneSince = $null }} elseif (-not $goneSince) {{ $goneSince = Get-Date }} elseif (((Get-Date) - $goneSince).TotalSeconds -ge 5) {{ break }}\n}}\n$code = if ($h.IsCompleted) {{ $run.EndInvoke($h) | Select-Object -Last 1 }} else {{ $null }}\nif ((Test-Path -LiteralPath $key) -and -not $run.HadErrors -and $code -ne 1602) {{\n    \"Waiting up to {grace_label} for $name to go, in case its uninstaller handed over to another program\"\n    $until = (Get-Date).AddSeconds({grace_secs})\n    while ((Test-Path -LiteralPath $key) -and (Get-Date) -lt $until) {{ Start-Sleep -Milliseconds 500 }}\n}}\nif ($run.HadErrors) {{ throw \"the uninstaller didn't start: $($run.Streams.Error[0])\" }}\nif (Test-Path -LiteralPath $key) {{\n    if ($code -eq 1602) {{ throw \"$name is still installed: the uninstall was cancelled\" }}\n    throw \"$name is still installed: its uninstaller was cancelled or didn't finish (exit code $code)\"\n}}\nif ($code -eq 1641 -or $code -eq 3010) {{ \"removed $name; Windows needs a restart to finish\" }} else {{ \"removed $name\" }}",
         name = q(name),
         key = q(key),
         file = q(&c.file),
         args = q(&c.args),
+        style = if hidden { " -WindowStyle Hidden" } else { "" },
         grace_label = if grace_secs % 60 == 0 { format!("{} minute{}", grace_secs / 60, if grace_secs == 60 { "" } else { "s" }) } else { format!("{grace_secs} seconds") },
     )
 }
@@ -266,11 +268,17 @@ mod tests {
         std::fs::write(&fake, format!("{remove}{body}")).unwrap();
         let ps = std::env::var("SystemRoot").unwrap() + r"\System32\WindowsPowerShell\v1.0\powershell.exe";
         let c = Command { file: ps, args: format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", fake.display()) };
-        let script = format!("New-Item -Path {} -Force | Out-Null\n{pre}{}", q(&key), uninstall_script_for("App", &key, &c, grace));
+        let script = format!("New-Item -Path {} -Force | Out-Null\n{pre}{}", q(&key), uninstall_script_for("App", &key, &c, grace, true));
         let out = crate::fix::run_wrapped(&script);
-        let _ = std::process::Command::new("reg").args(["delete", &key.replace("HKCU:", "HKCU"), "/f"]).output();
+        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(key.trim_start_matches(r"HKCU:\"));
         let _ = std::fs::remove_dir_all(&dir);
         out
+    }
+
+    #[test]
+    fn the_real_uninstaller_keeps_its_window() {
+        let c = Command { file: r"C:\x\uninst.exe".into(), args: String::new() };
+        assert!(!uninstall_script_for("App", r"HKCU:\x", &c, 120, false).contains("WindowStyle"), "you follow the uninstaller's own window");
     }
 
     #[test]
@@ -290,7 +298,7 @@ mod tests {
         // Like NSIS: the first process starts the real uninstaller and exits at once; the entry goes later.
         let key = fake_key("child");
         let child = format!("Start-Sleep 2; Remove-Item -LiteralPath {} -Recurse", q(&key).replace('\'', "''"));
-        let body = format!("Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', '{child}'\nexit 0");
+        let body = format!("Start-Process powershell.exe -NoNewWindow -ArgumentList '-NoProfile', '-Command', '{child}'\nexit 0");
         assert_eq!(run_fake("child", &body, false), "OK\nremoved App");
     }
 
@@ -300,7 +308,7 @@ mod tests {
         let key = fake_key("handover");
         let later = format!("Start-Sleep 3; Remove-Item -LiteralPath {} -Recurse", q(&key));
         let pre = format!(
-            "Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{{ CommandLine = 'powershell.exe -NoProfile -WindowStyle Hidden -Command \"{}\"' }} | Out-Null\n",
+            "$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{{ ShowWindow = [uint16]0 }}\nInvoke-CimMethod Win32_Process -MethodName Create -Arguments @{{ CommandLine = 'powershell.exe -NoProfile -Command \"{}\"'; ProcessStartupInformation = $si }} | Out-Null\n",
             later.replace('\'', "''")
         );
         let out = run_fake_with("handover", &pre, "exit 0", false, 30);
@@ -310,7 +318,7 @@ mod tests {
     #[test]
     fn stops_waiting_once_the_entry_is_gone_even_if_something_stays_open() {
         let t = std::time::Instant::now();
-        let body = "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25'\nexit 0";
+        let body = "Start-Process powershell.exe -NoNewWindow -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25'\nexit 0";
         assert_eq!(run_fake("open", body, true), "OK\nremoved App");
         assert!(t.elapsed().as_secs() < 20, "took {:?}", t.elapsed());
     }

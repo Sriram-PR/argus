@@ -343,7 +343,9 @@ mod tests {
         std::fs::write(own.join("a.bin"), vec![0u8; 100]).unwrap();
         std::fs::write(own.join("sub").join("b.bin"), vec![0u8; 20]).unwrap();
         std::fs::write(other.join("big.bin"), vec![0u8; 1000]).unwrap();
-        let st = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(own.join("link")).arg(&other).output().unwrap();
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW, so a test run without a console doesn't flash one.
+        let st = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(own.join("link")).arg(&other).creation_flags(0x0800_0000).output().unwrap();
         assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stdout));
         assert_eq!(size_of(&own), 120);
         let _ = std::fs::remove_dir_all(&root);
