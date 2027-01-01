@@ -79,6 +79,8 @@ pub fn parse(lines: &[String]) -> Vec<Event> {
         })
         .collect();
     events.sort_by_key(|e| e.time);
+    // An admin account's unlock is logged twice, once per sign-in session; keep one.
+    events.dedup_by(|b, a| a.kind == b.kind && a.detail == b.detail && b.time - a.time <= Dur::seconds(2));
     let mut out: Vec<Event> = Vec::with_capacity(events.len());
     let mut request: Option<Event> = None;
     for e in events {
@@ -172,8 +174,18 @@ foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 462
   if ($types -notcontains $d['LogonType']) { continue }
   # Windows' own window manager and font host sign in too; they aren't people.
   if ($d['TargetDomainName'] -in 'Window Manager', 'Font Driver Host') { continue }
-  $user = if ($d['TargetDomainName'] -and $d['TargetDomainName'] -ne $env:COMPUTERNAME) { "$($d['TargetDomainName'])\$($d['TargetUserName'])" } else { $d['TargetUserName'] }
-  if ($e.Id -eq 4625) { Out $e.TimeCreated 'failed' $user; $n++ }
+  $dom = $d['TargetDomainName']; $name = $d['TargetUserName']
+  $user = if (-not $name -or $name -eq '-') { 'no account name given' } elseif ($dom -and $dom -ne '-' -and $dom -ne $env:COMPUTERNAME -and $dom -ne 'MicrosoftAccount') { "$dom\$name" } else { $name }
+  if ($e.Id -eq 4625) {
+    # The sub-status is the specific reason when there is one.
+    $code = if ($d['SubStatus'] -and $d['SubStatus'] -ne '0x0') { $d['SubStatus'] } else { $d['Status'] }
+    $why = switch ("$code".ToLower()) {
+      '0xc000006a' { 'wrong password or PIN' } '0xc0000064' { 'no such account' } '0xc0000234' { 'account locked out' }
+      '0xc0000072' { 'account turned off' } '0xc000006f' { 'outside allowed sign-in hours' } '0xc0000071' { 'password expired' }
+      '0xc0000193' { 'account expired' } '0xc0000133' { 'clock out of sync' } '0xc000015b' { 'not allowed to sign in this way' }
+      default { "Windows code $code" } }
+    Out $e.TimeCreated 'failed' "$($user): $why"; $n++
+  }
   elseif ($d['LogonType'] -eq '7') { Out $e.TimeCreated 'unlock' $user; $n++ }
 }
 "Read $n sign-in events from the Security log."
@@ -220,6 +232,16 @@ mod tests {
             "2026-12-30T11:03:53Z\tstop\t",
         ]));
         assert_eq!(e[0].detail, "shut down, asked by Explorer for me");
+    }
+
+    #[test]
+    fn the_same_unlock_twice_counts_once() {
+        let e = parse(&lines(&[
+            "2027-01-01T03:10:11.0194892Z\tunlock\tme@example.com",
+            "2027-01-01T03:10:11.0194740Z\tunlock\tme@example.com",
+            "2027-01-01T04:10:11Z\tunlock\tme@example.com",
+        ]));
+        assert_eq!(e.len(), 2);
     }
 
     #[test]

@@ -547,6 +547,8 @@ impl App {
                             let found = activity::parse(&lines);
                             self.message = Some(format!("Read {} unlock{} and failed sign-in{} from the Security log.", found.len(), if found.len() == 1 { "" } else { "s" }, if found.len() == 1 { "" } else { "s" }));
                             self.activity_admin = Some(found);
+                            // What it found is in the Activity list now, so the raw lines aren't needed.
+                            self.output = None;
                         }
                         Err(e) => self.message = Some(format!("{name}: {}", e.trim_start_matches("FAILED: "))),
                     }
@@ -1171,7 +1173,9 @@ impl App {
         let quick_running = self.is_running("scan-quick");
         let (open, act) = section_row(ui, &mut self.open_sections, "defender", "Defender", &summary, color, (!quick_running).then_some("Quick scan"));
         if act {
-            want = Some(script("scan-quick", "Quick scan", maint::quick_scan_script(), false, 60));
+            let mut p = script("scan-quick", "Quick scan", maint::quick_scan_script(), false, 60);
+            p.plan.summary = "Defender checks the places threats usually hide, such as running programs and startup entries.".into();
+            want = Some(p);
         }
         if open {
             section_body(ui, |ui| {
@@ -1192,14 +1196,16 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    for (id, label, s, wait) in [
-                        ("scan-full", "Full scan", maint::full_scan_script(), 600),
-                        ("defs", "Update definitions", maint::definitions_script(), 30),
+                    for (id, label, s, wait, what) in [
+                        ("scan-full", "Full scan", maint::full_scan_script(), 600, "Defender checks every file on every drive. It takes a while and slows the PC a little meanwhile."),
+                        ("defs", "Update definitions", maint::definitions_script(), 30, "Downloads Defender's latest list of known threats now, instead of waiting for Windows to do it on its own."),
                     ] {
                         if self.is_running(id) {
                             ui.label(RichText::new(format!("{}…", label.to_lowercase())).color(dim()));
                         } else if ui.add(flat_button(label, false)).clicked() {
-                            want = Some(script(id, label, s, false, wait));
+                            let mut p = script(id, label, s, false, wait);
+                            p.plan.summary = what.into();
+                            want = Some(p);
                         }
                         ui.add_space(4.0);
                     }
@@ -1429,10 +1435,7 @@ impl App {
                                     ui.label(RichText::new("deleting…").color(dim()));
                                     return;
                                 }
-                                // Shown on the row under the pointer only, so the list stays readable.
-                                if !hovered {
-                                    return;
-                                }
+                                faint_buttons(!hovered);
                                 if text_button(ui, "Delete").clicked() {
                                     let admin = leftovers::needs_admin(&l.path);
                                     let mut p = script(&id, &format!("Delete {shown}"), leftovers::delete_script(&l.path), admin, 30);
@@ -1448,6 +1451,7 @@ impl App {
                                     let _ = std::process::Command::new("explorer.exe").arg(&l.path).spawn();
                                 }
                             });
+                            faint_buttons(false);
                         }
                         if list.len() > 5 && text_button(ui, &if self.show_all_leftovers { "show the largest 5".to_string() } else { format!("show all {}", list.len()) }).clicked() {
                             self.show_all_leftovers = !self.show_all_leftovers;
@@ -1593,18 +1597,16 @@ impl App {
             None => "Only administrators can read these, so Show asks Windows for admin".to_string(),
             Some(v) => {
                 let failed = v.iter().filter(|e| e.kind == activity::Kind::FailedSignIn).count();
-                format!("{} unlock{}  ·  {failed} failed sign-in{}, in the list below", v.len() - failed, if v.len() - failed == 1 { "" } else { "s" }, if failed == 1 { "" } else { "s" })
+                format!("{} unlock{}  ·  {failed} failed sign-in{}", v.len() - failed, if v.len() - failed == 1 { "" } else { "s" }, if failed == 1 { "" } else { "s" })
             }
         };
         let failed_any = self.activity_admin.as_ref().is_some_and(|v| v.iter().any(|e| e.kind == activity::Kind::FailedSignIn));
         let label = if self.activity_admin.is_some() { "Read again" } else { "Show" };
         let mut act = false;
-        ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
             ui.label(RichText::new("Unlocks and failed sign-ins").font(semibold(14.5)).color(fg()));
-            ui.add_space(10.0);
-            fixed(ui, (ui.available_width() - 130.0).max(100.0), |ui| {
-                ui.add(egui::Label::new(RichText::new(&summary).color(if failed_any { signal() } else { dim() })).truncate());
-            });
+            ui.add_space(12.0);
+            ui.label(RichText::new(&summary).color(if failed_any { signal() } else { dim() }));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if running {
                     ui.label(RichText::new("reading…").color(dim()));
@@ -1613,6 +1615,14 @@ impl App {
                 }
             });
         });
+        if failed_any {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.").color(dim()));
+                if text_button(ui, "Open sign-in options").clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:signinoptions").spawn();
+                }
+            });
+        }
         if act {
             self.pending = Some(Pending {
                 id: "activity-admin".into(),
@@ -1656,7 +1666,7 @@ impl App {
             let (title, note) = describe(e, &events[i + 1..]);
             let bad = matches!(e.kind, activity::Kind::FailedSignIn | activity::Kind::Unclean);
             let w = ui.available_width();
-            list_row(ui, |row, _| {
+            list_row(ui, |row| {
                 fixed(row, 64.0, |ui| {
                     ui.label(RichText::new(e.time.format("%H:%M")).color(dim()));
                 });
@@ -1823,12 +1833,11 @@ impl App {
         separator(ui);
         let search = self.log_search.to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // Log lines are "yyyy-MM-dd HH:mm  KIND       text", so the kind sits at a fixed column.
             let prefix_w = 230.0;
             let text_w = (ui.available_width() - prefix_w - ui.spacing().item_spacing.x).max(200.0);
             let mut shown: Vec<(&String, usize)> = vec![];
             for l in self.log_lines.iter().rev() {
-                let kind = l.get(18..29).unwrap_or("").trim();
+                let kind = log_parts(l).1;
                 let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
                 let keep = match self.log_filter {
                     LogFilter::Important => kind != "INFO",
@@ -1846,10 +1855,10 @@ impl App {
                 }
             }
             for (l, n) in shown {
-                let kind = l.get(18..29).unwrap_or("").trim();
+                let (when, kind, text) = log_parts(l);
                 let problem = matches!(kind, "CHANGED" | "CANTCHECK" | "ERROR");
                 let color = if problem { signal() } else if matches!(kind, "OK" | "INFO") { dim() } else { fg() };
-                let (prefix, text) = if l.len() > 29 && l.is_char_boundary(29) { l.split_at(29) } else { (l.as_str(), "") };
+                let prefix = format!("{when}  {}", log_label(kind));
                 let text = if n > 1 { format!("{text}  ×{n}") } else { text.to_string() };
                 ui.horizontal_top(|ui| {
                     fixed_top(ui, prefix_w, |ui| {
@@ -2289,7 +2298,7 @@ impl App {
                     let watcher = self.cfg.as_ref().ok().and_then(|c| e.watched_by(c));
                     let w = ui.available_width();
                     let name_w = (w * 0.34).clamp(160.0, 340.0);
-                    list_row(ui, |row, hovered| {
+                    list_row(ui, |row| {
                         fixed(row, name_w, |ui| {
                             ui.add(egui::Label::new(RichText::new(e.label()).color(fg())).truncate()).on_hover_text(&e.name);
                         });
@@ -2300,12 +2309,6 @@ impl App {
                             fixed(ui, 30.0, |ui| {
                                 ui.label(RichText::new(if e.enabled { "on" } else { "off" }).color(if e.enabled { fg() } else { dim() }));
                             });
-                            if !hovered {
-                                if watcher.is_some() {
-                                    ui.label(RichText::new("watched").color(dim()).size(12.5));
-                                }
-                                return;
-                            }
                             let label = if e.enabled { "Turn off" } else { "Turn on" };
                             if !busy && text_button(ui, label).clicked() {
                                 *want = Some(Pending {
@@ -2530,12 +2533,9 @@ impl App {
                                 continue;
                             }
                             if !installed_pass {
-                                list_row(ui, |ui, hovered| {
+                                list_row(ui, |ui| {
                                     ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
                                     ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
-                                    if !hovered {
-                                        return;
-                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if w_parts.is_empty() {
                                             if text_button(ui, "Watch again").clicked() {
@@ -2593,12 +2593,9 @@ impl App {
                     {
                         for (part, on) in &others {
                             let plain = part.replace('\\', "");
-                            list_row(ui, |ui, hovered| {
+                            list_row(ui, |ui| {
                                 ui.add(egui::Label::new(RichText::new(&plain).color(dim())).truncate()).on_hover_text(part);
                                 ui.label(RichText::new(if *on { "removed, watched" } else { "removed, not watched" }).color(dim()).size(12.5));
-                                if !hovered {
-                                    return;
-                                }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if *on {
                                         if text_button(ui, "Stop watching").clicked() {
@@ -2663,7 +2660,7 @@ impl App {
                     optimize::State::Partly => ("partly", signal()),
                     optimize::State::Off => ("not applied", dim()),
                 };
-                hover_block(ui, egui::Id::unique(("tweak", t.id)), |row, hovered| {
+                hover_block(ui, egui::Id::unique(("tweak", t.id)), |row| {
                     let w = row.available_width();
                     fixed(row, (w - 300.0).max(200.0), |ui| {
                         ui.vertical(|ui| {
@@ -2677,12 +2674,6 @@ impl App {
                                 ui.label(RichText::new(label).color(color));
                             });
                         });
-                        if !hovered {
-                            if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
-                                ui.label(RichText::new("watched").color(dim()).size(12.5));
-                            }
-                            return;
-                        }
                         ui.add_space(12.0);
                             if *st != optimize::State::Off && saved.is_some() {
                                 if !busy && text_button(ui, "Undo").clicked() {
@@ -2785,7 +2776,7 @@ impl App {
                 }
             });
             ui.add_space(14.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add(flat_button("Close", false)).clicked() {
                     close = true;
                 }
@@ -2922,7 +2913,7 @@ impl App {
             });
             let ready = !a.name.trim().is_empty() && if a.registry { matches!(a.current, Some(None)) || matches!(a.current, Some(Some(checks::RegVal::Int(_) | checks::RegVal::Text(_)))) } else { a.service.is_some() };
             ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add_enabled(ready, flat_button("Add", true)).clicked() {
                     add = true;
                 }
@@ -2984,7 +2975,7 @@ impl App {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new("argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.").color(dim())).wrap());
             ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add(flat_button("Remove", true)).clicked() {
                     remove = true;
                 }
@@ -3060,7 +3051,7 @@ impl App {
                 ui.label(RichText::new("Notifications when something changes").color(fg()));
             });
             ui.add_space(20.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add(flat_button("Start", true)).clicked() {
                     start = true;
                 }
@@ -3108,7 +3099,7 @@ impl App {
             ui.add_space(10.0);
             ui.add(egui::Label::new(RichText::new("This replaces your checks.toml, muted checks and settings. The current checks.toml is copied to the backups folder first.").color(fg())).wrap());
             ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add(flat_button("Import", true)).clicked() {
                     apply = true;
                 }
@@ -3150,7 +3141,7 @@ impl App {
             ui.add_space(10.0);
             ui.add(egui::Label::new(RichText::new("This replaces your checks.toml. The current file is copied to the backups folder first, so you can go back to it.").color(fg())).wrap());
             ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 if ui.add(flat_button("Replace", true)).clicked() {
                     apply = true;
                 }
@@ -3246,13 +3237,13 @@ impl App {
                     egui::Frame::new().stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(10)).show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                             let mut text = script.clone();
-                            ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                            ui.add(egui::TextEdit::multiline(&mut text).code_editor().interactive(false).frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(1));
                         });
                     });
                 }
             }
             ui.add_space(18.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            button_row(ui, |ui| {
                 let label = if matches!(p.plan.action, fix::Action::Open { .. }) { "Open" } else { "Run" };
                 if ui.add(flat_button(label, true)).clicked() {
                     run = true;
@@ -3664,8 +3655,18 @@ fn fixed_top(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 
+thread_local! {
+    static FAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While on, text buttons draw faint: rows keep their buttons visible but quiet until hovered.
+fn faint_buttons(on: bool) {
+    FAINT.with(|f| f.set(on));
+}
+
 fn text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let r = ui.add(egui::Label::new(RichText::new(label).color(fg())).sense(Sense::click()));
+    let color = if FAINT.with(|f| f.get()) { faint() } else { fg() };
+    let r = ui.add(egui::Label::new(RichText::new(label).color(color)).sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         let y = r.rect.bottom() + 1.0;
@@ -4072,20 +4073,22 @@ fn default_window_size() -> [f32; 2] {
     [(w * 0.85).max(1200.0).min(w), (h * 0.9).max(820.0).min(h)]
 }
 
-/// A full-width row that highlights under the pointer; `add` gets whether it's hovered, for buttons shown only then.
-fn list_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, bool)) {
+/// A full-width row that highlights under the pointer; its text buttons stay faint until then.
+fn list_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
     let hovered = ui.rect_contains_pointer(rect);
     if hovered {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, hover());
     }
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-    add(&mut row, hovered);
+    faint_buttons(!hovered);
+    add(&mut row);
+    faint_buttons(false);
 }
 
 /// Like `list_row`, but as tall as its content. Hover is judged from last frame's size, since the
 /// content (and so the size) isn't known until it's drawn.
-fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui, bool)) {
+fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui)) {
     let last: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(id));
     let hovered = last.is_some_and(|r| ui.rect_contains_pointer(r));
     let bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -4093,7 +4096,9 @@ fn hover_block(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui, 
         .horizontal_top(|ui| {
             ui.set_min_width(ui.available_width());
             ui.add_space(0.0);
-            add(ui, hovered);
+            faint_buttons(!hovered);
+            add(ui);
+            faint_buttons(false);
         })
         .response;
     let rect = resp.rect.expand2(Vec2::new(0.0, 5.0));
@@ -4127,5 +4132,53 @@ fn describe(e: &activity::Event, older: &[activity::Event]) -> (String, String) 
         }
         Kind::Unclean => (e.kind.label().to_string(), "a crash, a power cut or holding the power button".to_string()),
         _ => (e.kind.label().to_string(), e.detail.clone()),
+    }
+}
+
+/// Splits a log line into its time, kind and text. Lines are "yyyy-MM-dd HH:mm  KIND  text"; the
+/// kind is the first word after the time, since early versions didn't pad it to a fixed width.
+fn log_parts(l: &str) -> (&str, &str, &str) {
+    let (when, rest) = if l.len() >= 16 && l.is_char_boundary(16) { l.split_at(16) } else { return ("", "", l) };
+    let rest = rest.trim_start();
+    let (kind, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (when, kind, text.trim_start().trim_start_matches("- "))
+}
+
+/// What the log shows for each kind: plain words instead of the short codes in the file.
+fn log_label(kind: &str) -> &str {
+    match kind {
+        "OK" => "checked",
+        "CHANGED" => "changed",
+        "CANTCHECK" => "can't check",
+        "ERROR" => "error",
+        "NEW" => "new",
+        "FIX" => "fix",
+        "RESOLVED" => "resolved",
+        "MAINT" => "action",
+        "INFO" => "info",
+        "UPDATES" => "updates",
+        "GAME" => "game",
+        "DAILY" => "reminder",
+        "HEARTBEAT" => "still running",
+        other => other,
+    }
+}
+
+/// A dialog's buttons, right-aligned. A plain right-to-left layout would stretch to all the height
+/// the dialog allows and make it as tall as the window.
+fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), add);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_lines_split_by_word_in_both_formats() {
+        assert_eq!(log_parts("2026-12-10 22:00  OK         nothing changed"), ("2026-12-10 22:00", "OK", "nothing changed"));
+        assert_eq!(log_parts("2026-12-10 21:56  OK - nothing changed"), ("2026-12-10 21:56", "OK", "nothing changed"));
+        assert_eq!(log_parts("2026-12-10 22:00  MAINT      Quick scan: OK"), ("2026-12-10 22:00", "MAINT", "Quick scan: OK"));
+        assert_eq!(log_label("MAINT"), "action");
     }
 }

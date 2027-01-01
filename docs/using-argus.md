@@ -64,7 +64,7 @@ Dismiss them one by one or all at once; **show dismissed** brings them back into
 
 ## Apps
 
-Like System, each section is one line with its status and main button; click it to open the list. In the lists, a row's buttons show when you hover over it.
+Like System, each section is one line with its status and main button; click it to open the list. In the lists, a row's buttons are faint until you hover over it.
 
 **Startup apps** shows how many start with Windows and how many are off. It lists everything set to start with Windows (from the Run keys and Startup folders, the same list as Task Manager's Startup apps), for you or for all users. **Turn off** and **Turn on** flip the same switch Task Manager uses; the app and its entry stay. Entries for all users need admin. An app argus watches is marked *watched*. For an app you've turned off, **Watch** adds a check so argus tells you if it turns back on.
 
@@ -87,7 +87,7 @@ Each section is one line: its name, a short status and its main button. Click th
 
 **Leftover folders:** Opening System scans for folders left behind by apps you've removed: top-level folders in AppData (Roaming, Local and `Local\Programs`), ProgramData, both Program Files folders, and the dot-folders in your user folder. A folder is left out if an installed program, a driver, a service, a running app or a folder on your PATH uses it, or if it's one of Windows' own.
 
-The line shows how many folders and their total size, with **Scan again**. The details list the five largest, each with its name and where it is; **show all** lists the rest. Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. Hover a folder for its buttons:
+The line shows how many folders and their total size, with **Scan again**. The details list the five largest, each with its name and where it is; **show all** lists the rest. Check each folder before deleting it: some belong to apps that are still installed but don't register themselves. Each folder has:
 
 - **Open** shows it in Explorer.
 - **Ignore** hides it from future scans. **Ignored → Show** lists them, each with **Unignore**.
@@ -105,11 +105,11 @@ When the PC started, shut down or restarted, went to sleep or hibernated, woke u
 - **Woke up** says how long the PC was asleep and what woke it, such as a USB controller.
 - **Started after an unclean stop** (in red) means Windows didn't shut down properly before: a crash, a power cut or holding the power button.
 
-**Unlocks and failed sign-ins** are in Windows' Security log, which only administrators can read. **Show** runs a script that only reads, after the usual confirm and Windows admin prompt, and adds unlocks and failed sign-ins (in red) to the list. They stay until you close the window.
+**Unlocks and failed sign-ins** are in Windows' Security log, which only administrators can read. **Show** runs a script that only reads, after the usual confirm and Windows admin prompt, and adds unlocks and failed sign-ins (in red) to the list; each failed one says why, such as a wrong password or PIN. They stay until you close the window. When there are failed sign-ins, a line explains what they usually are, with **Open sign-in options** to change your PIN or password if one wasn't you.
 
 ## Tweaks
 
-Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each group is one line saying how many of its tweaks are applied; click it to open the group. Each tweak shows what it does and whether it's **applied**, **not applied** or **partly** applied (some of its values set), and *watched* when a check watches it. Its buttons show when you hover over it.
+Windows settings that make the PC lighter or more private, in five groups: Responsiveness, Background, Privacy, Gaming and Power. Each group is one line saying how many of its tweaks are applied; click it to open the group. Each tweak shows what it does and whether it's **applied**, **not applied** or **partly** applied (some of its values set). Its buttons (**Apply**, **Undo**, **Watch** or **Unwatch**) are faint until you hover over it.
 
 - **Apply** shows the exact script, then runs it. Settings under `HKLM` need admin; for those the confirm dialog offers to create a System Restore point first (Windows makes at most one a day, and says so in the output when it skips one).
 - Before a setting is first applied, argus saves the values it's about to change, including ones that didn't exist. **Undo** puts back exactly those, deletes any key argus had to create once it's empty again, and appears only when argus has them.
@@ -121,7 +121,7 @@ Keys are only created when missing; existing keys and their other values are lef
 
 ## Log
 
-**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. The same message repeated in a row shows once with a count (`×12`). **Open file** opens `argus.log`.
+**important** (the default) hides routine lines such as *argus started*. **all**, **problems**, **new** and **fixes & maintenance** filter further, and the box filters by text. The same message repeated in a row shows once with a count (`×12`). Each line shows its time, what kind of line it is (such as *checked*, *changed*, *new*, *fix* or *action*, which covers scans, tweaks, cleanups and other things you started) and the message. **Open file** opens `argus.log`, where the same kinds appear as short codes (*OK*, *CHANGED*, *NEW*, *FIX*, *MAINT* and so on).
 
 ## Settings
 
