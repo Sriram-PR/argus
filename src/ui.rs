@@ -269,7 +269,9 @@ struct Running {
 /// A card in the window's bottom-right corner saying how something went. Failures stay until
 /// closed; the rest fade once they've been on screen for a while, and hovering pauses that.
 struct Toast {
-    /// A later toast with the same key replaces this one, such as a check's result its "Re-checking".
+    /// In the order they were made, so an action can find the toast it wrote.
+    id: u64,
+    /// A later toast with the same key replaces this one, such as a check's result its "Checking again…".
     key: Option<&'static str>,
     text: String,
     failed: bool,
@@ -323,6 +325,9 @@ pub struct App {
     pending: Option<Pending>,
     actions: Vec<Running>,
     toasts: Vec<Toast>,
+    toast_seq: u64,
+    /// How long the toasts asked to sleep, so a longer gap (minimised, say) isn't counted as seen.
+    toast_wait: Duration,
     /// When the toasts last counted time, so they fade by time actually on screen.
     toast_tick: Instant,
     startup_enabled: bool,
@@ -387,6 +392,10 @@ pub struct App {
 impl App {
     fn new(ctx: &egui::Context, tab: Tab) -> Self {
         set_theme(&state::load().settings.theme);
+        // Passed on for a window that closed before it showed them; by now they're old news.
+        if !state::load().window_notices.is_empty() {
+            let _ = state::update(|s| s.window_notices.clear());
+        }
         setup_style(ctx);
         App {
             cfg: config::load(),
@@ -403,6 +412,8 @@ impl App {
             pending: None,
             actions: vec![],
             toasts: vec![],
+            toast_seq: 0,
+            toast_wait: Duration::ZERO,
             toast_tick: Instant::now(),
             startup_enabled: startup_entry_enabled(),
             info: None,
@@ -524,7 +535,7 @@ impl App {
                     s.removed_checks.insert(0, r);
                 });
                 self.reload_state();
-                self.say(format!("{name} is back, with Add back."));
+                self.say(format!("{name} is back in its group, dimmed."));
             }
             Undo::ShowFinding(t, text) => {
                 let _ = state::update(|s| {
@@ -545,9 +556,9 @@ impl App {
                 self.reload_state();
                 self.cfg = config::load();
                 state::log("INFO", format!("Added back check: {}", r.name));
-                format!("Added back: {}. It's checked on the next run.", r.name)
+                format!("Added back {}. It's checked on the next run.", r.name)
             }
-            Err(e) => format!("Couldn't add it back: {e}"),
+            Err(e) => format!("Couldn't add back {}: {e}", r.name),
         };
         self.say(msg);
     }
@@ -582,10 +593,13 @@ impl App {
         if key.is_some() {
             self.toasts.retain(|t| t.key != key);
         }
-        self.toasts.push(Toast { key, text, failed, undo, lines: vec![], expanded: false, seen: Duration::ZERO });
-        // Four at most; the oldest goes first, keeping failures until they're read.
+        self.toast_seq += 1;
+        self.toasts.push(Toast { id: self.toast_seq, key, text, failed, undo, lines: vec![], expanded: false, seen: Duration::ZERO });
+        // Four at most. The oldest goes first, keeping failures until they're read, but never the one
+        // just added, or it would vanish unseen along with its Undo.
         while self.toasts.len() > 4 {
-            let i = self.toasts.iter().position(|t| !t.failed).unwrap_or(0);
+            let newest = self.toasts.len() - 1;
+            let i = self.toasts[..newest].iter().position(|t| !t.failed).unwrap_or(0);
             self.toasts.remove(i);
         }
     }
@@ -601,7 +615,8 @@ impl App {
             let _ = state::update(|s| notices = std::mem::take(&mut s.window_notices));
             self.st.window_notices.clear();
             for n in notices {
-                self.say(notice_text(&n));
+                let failed = notice_is_failure(&n);
+                self.toast(None, notice_text(&n), failed, None);
             }
         }
         self.st_mtime = state::modified_time();
@@ -641,15 +656,17 @@ impl App {
         if let Some(rx) = &self.running {
             if let Ok(r) = rx.try_recv() {
                 self.running = None;
-                let failed = r.is_err();
                 // The same news a scheduled check's notification would carry, pause notices and update
                 // reports included, since this run has used them up.
-                let text = match r {
+                let (text, failed) = match r {
                     Ok(o) => match crate::notify::compose(&o, self.st.settings.monthly_notice) {
-                        Some((title, line, _)) => format!("Checked. {}", notice_text(&format!("{title}: {line}"))),
-                        None => "Checked. Nothing new.".into(),
+                        Some((title, line, _)) => {
+                            let n = format!("{title}: {line}");
+                            (format!("Checked. {}", notice_text(&n)), notice_is_failure(&n))
+                        }
+                        None => ("Checked. Nothing new.".into(), false),
                     },
-                    Err(e) => format!("Check failed: {e}"),
+                    Err(e) => (format!("Check failed: {e}"), true),
                 };
                 self.toast(Some("check"), text, failed, None);
                 self.reload_state();
@@ -667,21 +684,21 @@ impl App {
         });
         for (id, name, after, opens, lines, r) in finished {
             let failed = r.is_err();
-            let toasts_before = self.toasts.len();
-            let last_before = self.toasts.last().map(|t| t.text.clone());
+            let seq_before = self.toast_seq;
             match after {
                 After::Recheck if opens => match r {
                     Ok(_) => self.say(format!("{name}: opened in Windows. Change it there; the next check sees it.")),
-                    Err(e) => self.say(format!("Couldn't open it for {name}: {e}")),
+                    Err(e) => self.say(format!("Couldn't open the Windows setting for {name}: {e}")),
                 },
-                After::Recheck => {
-                    let text = match r {
-                        Ok(_) => format!("Fixed: {name}. Re-checking."),
-                        Err(e) => format!("Fix failed for {name}: {}", e.trim_start_matches("FAILED: ")),
-                    };
-                    self.toast(Some("check"), text, failed, None);
-                    self.start_check(ctx);
-                }
+                // A failed fix keeps its own toast rather than one the check would replace, and there's
+                // nothing new to check.
+                After::Recheck => match r {
+                    Ok(_) => {
+                        self.toast(Some("check"), format!("{name}: done. Checking again…"), false, None);
+                        self.start_check(ctx);
+                    }
+                    Err(e) => self.say(format!("{name}: fix failed. {}", e.trim_start_matches("FAILED: "))),
+                },
                 After::Optimize => {
                     if let Some(tid) = id.strip_prefix("tweak-undo-").filter(|_| r.is_ok()) {
                         let tid = tid.to_string();
@@ -696,7 +713,7 @@ impl App {
                     }
                     self.say(match r {
                         Ok(_) => format!("{name}: done."),
-                        Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                        Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.tweak_states = None;
                     self.startup = None;
@@ -713,14 +730,14 @@ impl App {
                         ));
                         self.activity_admin = Some(found);
                     }
-                    Err(e) => self.say(format!("{name} failed: {}", e.trim_start_matches("FAILED: "))),
+                    Err(e) => self.say(format!("Couldn't read the Security log: {}", e.trim_start_matches("FAILED: "))),
                 },
                 After::RefreshMaint => {
                     let ok = r.is_ok();
                     if id.starts_with("winget-") {
                         self.say(match &r {
                             Ok(_) => format!("{name}: done."),
-                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
                         if self.app_updates_job.is_none() {
                             self.app_updates_job = Some(spawn_job(ctx, winget::list));
@@ -728,19 +745,18 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.say(match &r {
-                            Ok(out) => format!(
-                                "{name}: {}. What's left changed in the last day or is in use, so an open app may still need it.",
-                                out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")
-                            ),
-                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                            Ok(out) => format!("{name}: {}. Files in use or changed in the last day were kept.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
                         self.temp_job = Some(spawn_job(ctx, || Ok(temp::sizes())));
                     }
                     if id == "remove-apps" {
-                        self.say(match &r {
-                            Ok(_) => format!("{name}: done."),
-                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
-                        });
+                        let n = self.removing.len();
+                        let text = match &r {
+                            Ok(_) => format!("Removed {n} app{}.", if n == 1 { "" } else { "s" }),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
+                        };
+                        self.toast(Some("remove-apps"), text, failed, None);
                         self.remove_pick.clear();
                         self.scan_store_apps(ctx);
                     }
@@ -779,11 +795,11 @@ impl App {
                         // A new point makes the list out of date until it's read again.
                         self.restore_points = None;
                     }
-                    // The actions above wrote their own message; the rest say their script's last line.
+                    // The actions above wrote their own toast; the rest say their script's last line.
                     if !(id.starts_with("winget-") || id.starts_with("temp-") || id == "remove-apps") {
                         self.say(match r {
                             Ok(t) => format!("{name}: {}", t.lines().skip(1).filter(|l| !l.trim().is_empty()).last().unwrap_or("done").trim()),
-                            Err(e) => format!("{name} failed: {}", e.trim_start_matches("FAILED: ")),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
                     }
                     self.refresh_info(ctx);
@@ -791,8 +807,7 @@ impl App {
             }
             // The toast it just wrote knows whether it worked, rather than guessing from its words, and
             // carries the script's output when there's more of it than the one-line result.
-            let wrote = self.toasts.len() != toasts_before || self.toasts.last().map(|t| t.text.clone()) != last_before;
-            if let Some(t) = self.toasts.last_mut().filter(|_| wrote) {
+            if let Some(t) = self.toasts.iter_mut().rev().find(|t| t.id > seq_before) {
                 t.failed = failed;
                 if lines.len() > 1 && !matches!(after, After::Activity) {
                     t.lines = lines;
@@ -822,7 +837,7 @@ impl App {
                                 state::log("INFO", format!("Watching removed apps: {}", gone.join(", ")));
                                 self.cfg = config::load();
                             }
-                            Err(e) => self.say(format!("Removed, but couldn't add them to the watch list: {e}")),
+                            Err(e) => self.toast(Some("remove-apps"), format!("Apps removed, but argus couldn't watch for them coming back: {e}"), true, None),
                         }
                     }
                 }
@@ -844,7 +859,7 @@ impl App {
                         self.say(format!("Setup saved to {path}."));
                     }
                     Ok(None) => {}
-                    Err(e) => self.say(format!("Couldn't export: {e}")),
+                    Err(e) => self.say(format!("Couldn't export the setup: {e}")),
                 }
             }
         }
@@ -854,7 +869,7 @@ impl App {
                 match r {
                     Ok(Some(found)) => self.import_confirm = Some(found),
                     Ok(None) => {}
-                    Err(e) => self.say(format!("Couldn't import: {e}")),
+                    Err(e) => self.say(format!("Couldn't import the setup: {e}")),
                 }
             }
         }
@@ -2335,7 +2350,7 @@ impl App {
                     self.cfg = config::load();
                     let msg = match &self.cfg {
                         Ok(c) => format!("Loaded {} checks.", c.checks.len()),
-                        Err(e) => e.clone(),
+                        Err(e) => format!("Couldn't load checks.toml: {}", e.lines().next().unwrap_or_default()),
                     };
                     self.say(msg);
                 }
@@ -2539,7 +2554,7 @@ impl App {
                 setting_row(ui, "Start with Windows", "Runs the tray app when you sign in, so checks happen on their own.", |ui| {
                     if toggle(ui, &mut startup) {
                         if let Err(e) = set_startup_entry(startup) {
-                            self.say(e);
+                            self.say(format!("Couldn't change Start with Windows: {e}"));
                         }
                         self.startup_enabled = startup_entry_enabled();
                     }
@@ -2806,7 +2821,7 @@ impl App {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Startup: watching {}", e.name));
-                    format!("Watching: {}. argus tells you if it turns back on.", e.name)
+                    format!("Watching {}. argus tells you if it turns back on.", e.name)
                 }
                 Err(err) => format!("Couldn't add the check: {err}"),
             };
@@ -2817,7 +2832,7 @@ impl App {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Startup: stopped watching {}", e.name));
-                    format!("Stopped watching: {}.", e.name)
+                    format!("Stopped watching {}.", e.name)
                 }
                 Err(err) => format!("Couldn't remove the check: {err}"),
             };
@@ -3186,7 +3201,7 @@ impl App {
                                 if !busy && text_button(ui, "Undo").clicked() {
                                     want = Some(Pending {
                                         id: format!("tweak-undo-{}", t.id),
-                                        name: format!("Undo: {}", t.name),
+                                        name: format!("Undo {}", t.name),
                                         kind: "MAINT",
                                         plan: fix::Plan {
                                             summary: "Puts back the values from before argus first changed them.".into(),
@@ -3228,7 +3243,7 @@ impl App {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Optimize: stopped watching {}", t.name));
-                    format!("Stopped watching: {}. The setting itself is unchanged.", t.name)
+                    format!("Stopped watching {}. The setting itself is unchanged.", t.name)
                 }
                 Err(e) => format!("Couldn't remove the check: {e}"),
             };
@@ -3239,7 +3254,7 @@ impl App {
                 Ok(()) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Optimize: watching {}", t.name));
-                    format!("Watching: {}. argus tells you if Windows turns it back.", t.name)
+                    format!("Watching {}. argus tells you if Windows turns it back.", t.name)
                 }
                 Err(e) => format!("Couldn't add the check: {e}"),
             };
@@ -3301,7 +3316,7 @@ impl App {
                     state::log("INFO", format!("Checks restored from backups\\{name}"));
                     self.cfg = config::load();
                     match backup {
-                        Some(b) => format!("Restored {name}. The file it replaced is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Restored {name}. Your old checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => format!("Restored {name}."),
                     }
                 }
@@ -3327,9 +3342,7 @@ impl App {
             ui.set_width(620.0);
             ui.label(RichText::new("Add a check").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Optimize and use Watch there.").color(dim())).wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Apps and use Watch there.").color(dim())).wrap());
             ui.add_space(10.0);
             if let Some(r) = segmented(ui, &[("A service", false), ("A registry value", true)], Some(a.registry)) {
                 a.registry = r;
@@ -3469,7 +3482,7 @@ impl App {
                 Ok(_) => {
                     self.cfg = config::load();
                     state::log("INFO", format!("Added check: {}", a.name.trim()));
-                    format!("Added check: {}. It runs with the next check.", a.name.trim())
+                    format!("Added {}. It runs with the next check.", a.name.trim())
                 }
                 Err(e) => format!("Couldn't add the check: {e}"),
             };
@@ -3525,14 +3538,14 @@ impl App {
                     self.reload_state();
                     self.cfg = config::load();
                     state::log("INFO", format!("Removed check: {name}"));
-                    format!("Removed: {name}. It stays in its group, dimmed, with Add back.")
+                    format!("Removed {name}.")
                 }
-                Ok(false) => format!("{name} wasn't found in checks.toml."),
+                Ok(false) => format!("Couldn't remove {name}: it's no longer in checks.toml."),
                 Err(e) => format!("Couldn't remove the check: {e}"),
             };
             self.say(msg);
             if let (Some(t), Some(r)) = (self.toasts.last_mut(), self.st.removed_checks.first().filter(|r| r.name == name).cloned()) {
-                if t.text.starts_with("Removed: ") {
+                if t.text == format!("Removed {name}.") {
                     t.undo = Some(Undo::AddBack(r));
                 }
             }
@@ -3594,7 +3607,7 @@ impl App {
                 }
             }
             if let Err(e) = set_startup_entry(startup) {
-                self.say(e);
+                self.say(format!("Couldn't change Start with Windows: {e}"));
             }
             self.startup_enabled = startup_entry_enabled();
             let _ = state::update(|s| {
@@ -3643,11 +3656,11 @@ impl App {
                     self.cfg = config::load();
                     self.reload_state();
                     match backup {
-                        Some(b) => format!("Setup imported. The previous checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Setup imported. Your old checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => "Setup imported.".into(),
                     }
                 }
-                Err(e) => format!("Couldn't import: {e}"),
+                Err(e) => format!("Couldn't import the setup: {e}"),
             };
             self.say(msg);
         }
@@ -3684,11 +3697,11 @@ impl App {
                     state::log("INFO", format!("Checks replaced with the {} preset", p.name));
                     self.cfg = config::load();
                     match backup {
-                        Some(b) => format!("Now using the {} checks. The previous file is in backups\\{}.", p.name, b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Now using the {} checks. Your old checks.toml is in backups\\{}.", p.name, b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => format!("Now using the {} checks.", p.name),
                     }
                 }
-                Err(e) => format!("Couldn't switch checks: {e}"),
+                Err(e) => format!("Couldn't switch to the {} checks: {e}", p.name),
             };
             self.say(msg);
         }
@@ -3701,9 +3714,12 @@ impl App {
     /// bottom-right corner.
     fn toasts_overlay(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        // Only time the window is drawn counts, so a result isn't missed while argus is minimised.
-        let dt = now.duration_since(self.toast_tick).min(Duration::from_millis(250));
+        // Time minimised or otherwise not drawn doesn't count, so a result is still there when the
+        // window comes back.
+        let minimised = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let dt = if minimised { Duration::ZERO } else { now.duration_since(self.toast_tick).min(self.toast_wait + Duration::from_millis(500)) };
         self.toast_tick = now;
+        self.toast_wait = Duration::ZERO;
         let running: Vec<usize> = (0..self.actions.len()).filter(|&i| !self.actions[i].hidden && self.actions[i].started.elapsed() >= SHOW_RUNNING_AFTER).collect();
         // A quick action only gets its result; one that's still going after a moment shows it's running.
         if let Some(wait) = self.actions.iter().filter(|a| !a.hidden).filter_map(|a| SHOW_RUNNING_AFTER.checked_sub(a.started.elapsed())).min() {
@@ -3721,25 +3737,28 @@ impl App {
                 let a = &self.actions[i];
                 let last = a.lines.lock().ok().and_then(|l| l.last().cloned());
                 toast_card(ui, false, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&a.name).color(fg()));
-                        ui.label(RichText::new(format!("running  ·  {}", elapsed_text(a.started.elapsed()))).color(dim()).size(12.5));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.horizontal_top(|ui| {
+                        fixed_top(ui, (ui.available_width() - 24.0).max(100.0), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&a.name).color(fg())).truncate());
+                            let status = match &last {
+                                Some(l) => format!("running  ·  {}  ·  {l}", elapsed_text(a.started.elapsed())),
+                                None => format!("running  ·  {}", elapsed_text(a.started.elapsed())),
+                            };
+                            ui.add(egui::Label::new(RichText::new(status).color(dim()).size(12.5)).truncate());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                             if text_button(ui, "×").on_hover_text("Hide this; it keeps running").clicked() {
                                 hide = Some(i);
                             }
                         });
                     });
-                    if let Some(l) = last {
-                        ui.add(egui::Label::new(RichText::new(l).color(dim()).size(12.5)).truncate());
-                    }
                 });
             }
             for (i, t) in self.toasts.iter().enumerate() {
                 let left = toast_fade(t).saturating_sub(t.seen);
                 ui.scope(|ui| {
                     if !t.failed {
-                        ui.set_opacity((left.as_secs_f32() / 0.4).min(1.0));
+                        ui.set_opacity((left.as_secs_f32() / FADE_OUT.as_secs_f32()).min(1.0));
                     }
                     hovered[i] = toast_card(ui, t.failed, |ui| {
                         ui.horizontal_top(|ui| {
@@ -3755,14 +3774,14 @@ impl App {
                         if t.undo.is_some() || !t.lines.is_empty() {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                if t.undo.is_some() && text_button(ui, "Undo").clicked() {
+                                if t.undo.is_some() && link_button(ui, "Undo").clicked() {
                                     undo = Some(i);
                                 }
                                 if !t.lines.is_empty() {
                                     if t.undo.is_some() {
                                         ui.add_space(12.0);
                                     }
-                                    if text_button(ui, if t.expanded { "Hide details" } else { "Show details" }).clicked() {
+                                    if link_button(ui, if t.expanded { "Hide details" } else { "Show details" }).clicked() {
                                         toggle = Some(i);
                                     }
                                 }
@@ -3786,9 +3805,10 @@ impl App {
         if let Some(i) = toggle {
             self.toasts[i].expanded = !self.toasts[i].expanded;
         }
-        for (t, h) in self.toasts.iter_mut().zip(&hovered) {
-            // Reading it, or its details, holds it in place.
-            if !h && !t.expanded {
+        // Reading it, or its details, holds it in place.
+        let counting: Vec<bool> = self.toasts.iter().zip(&hovered).map(|(t, h)| !t.failed && !h && !t.expanded).collect();
+        for (t, c) in self.toasts.iter_mut().zip(&counting) {
+            if *c {
                 t.seen += dt;
             }
         }
@@ -3800,10 +3820,15 @@ impl App {
         } else if let Some(i) = close {
             self.toasts.remove(i);
         }
+        // Woken only when something is due: the next toast to start fading, smoothly while it fades,
+        // and once a second for a running toast's clock. A toast held open asks for nothing.
+        let next_fade = self.toasts.iter().zip(&counting).filter(|(_, c)| **c).map(|(t, _)| toast_fade(t).saturating_sub(t.seen)).min();
         self.toasts.retain(|t| t.failed || t.seen < toast_fade(t));
-        if self.toasts.iter().any(|t| !t.failed) {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else if !running.is_empty() {
+        if let Some(left) = next_fade {
+            self.toast_wait = left.saturating_sub(FADE_OUT).max(Duration::from_millis(50));
+            ctx.request_repaint_after(self.toast_wait);
+        }
+        if !running.is_empty() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
@@ -4897,7 +4922,7 @@ fn row_highlight(ui: &egui::Ui, rect: egui::Rect) {
     ui.painter().rect_filled(rect.expand2(Vec2::new(ROW_PAD, 0.0)), CornerRadius::same(6), hover());
 }
 
-/// How long a result stays in the message bar.
+/// How long a result's toast stays on screen.
 const MESSAGE_FADE: Duration = Duration::from_secs(8);
 /// A notification's "title: line" as a toast: without the "argus: " a Windows notification needs to
 /// say where it's from, and starting with a capital unless it starts with argus's own name.
@@ -4912,6 +4937,11 @@ fn notice_text(n: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// Whether a passed-on notification is bad news: checks that couldn't run.
+fn notice_is_failure(n: &str) -> bool {
+    n.starts_with("argus: can't check") || n.starts_with("argus error")
+}
+
 /// What a button shows while its action runs, in place of the button, the same everywhere.
 fn busy_note(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).color(dim()));
@@ -4919,6 +4949,8 @@ fn busy_note(ui: &mut egui::Ui, text: &str) {
 
 /// A toast with Undo stays a little longer, so there's time to change your mind.
 const UNDO_FADE: Duration = Duration::from_secs(12);
+/// The last stretch of a toast's time, over which it fades out.
+const FADE_OUT: Duration = Duration::from_millis(400);
 /// How long an action runs before it gets its own "running" toast.
 const SHOW_RUNNING_AFTER: Duration = Duration::from_secs(2);
 
@@ -4928,6 +4960,11 @@ fn toast_fade(t: &Toast) -> Duration {
     } else {
         MESSAGE_FADE
     }
+}
+
+/// A toast's Undo or Show details: underlined, so it reads as something to click.
+fn link_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).color(fg()).underline()).frame(false))
 }
 
 /// One toast's card; true while the pointer is over it.
@@ -4961,7 +4998,8 @@ fn elapsed_text(d: Duration) -> String {
 fn is_failure(msg: &str) -> bool {
     // "failed sign-ins" is what the Activity page reads from the Security log, not a failure.
     let m = msg.to_lowercase().replace("failed sign-in", "");
-    ["failed", "couldn't", "can't", "could not", "error", "declined"].iter().any(|w| m.contains(w))
+    // Not "error": that's in names too, such as Windows Error Reporting.
+    ["failed", "couldn't", "can't", "could not", "declined"].iter().any(|w| m.contains(w))
 }
 
 /// A log line worth red and the problems filter: a check that changed or couldn't run, an error, or
@@ -5073,12 +5111,13 @@ mod tests {
     fn failures_are_told_from_results() {
         for m in [
             "Check failed: timed out",
-            "Fix failed for Game Mode: Access is denied",
-            "Update definitions failed: FAILED: no network",
+            "Game Mode: fix failed. Access is denied",
+            "Update definitions: failed. no network",
             "Couldn't export: disk full",
             "The admin prompt was declined or could not be shown. Nothing was changed.",
             "Can't reach winget",
-            "Read unlocks and failed sign-ins failed: Access is denied",
+            "Couldn't read the Security log: Access is denied",
+            "Couldn't remove Game Mode: it's no longer in checks.toml.",
         ] {
             assert!(is_failure(m), "{m}");
         }
@@ -5087,7 +5126,8 @@ mod tests {
             "Checked. 2 new problem(s), 1 new finding(s).",
             "Clear temp files: freed 0 MB. What's left changed in the last day or is in use, so an open app may still need it.",
             "Update definitions: updated from 1.421.1 to 1.421.2",
-            "Fixed: Game Mode. Re-checking.",
+            "Game Mode: done. Checking again…",
+            "Watching Windows Error Reporting. argus tells you if it turns back on.",
             "Game Mode: done.",
             "Read 3 unlocks and failed sign-ins from the Security log.",
             "Read 1 unlock and failed sign-in from the Security log.",

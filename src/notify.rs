@@ -154,7 +154,10 @@ pub fn release_held() {
     }
     let mut held = vec![];
     let _ = state::update(|s| held = std::mem::take(&mut s.held_notices));
-    if !held.is_empty() {
+    if !held.is_empty() && window_in_front() {
+        let line = format!("argus: {} during quiet hours: {}", held.len(), summary(&held));
+        let _ = state::update(|s| s.window_notices.push(line));
+    } else if !held.is_empty() {
         toast(&format!("argus: {} during quiet hours", held.len()), &summary(&held), "checks");
     }
 }
