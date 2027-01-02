@@ -741,6 +741,19 @@ mod tests {
         assert_eq!(recycle_with(&[root.join("not-there")], false), Ok(()), "something already gone is nothing to do");
         assert!(recycle_with(&[PathBuf::from("relative.toml")], false).is_err(), "a relative path would be deleted for good");
         assert_eq!(name_time(std::path::Path::new("checks-20270102-101112-2.toml")).map(|t| t.format("%H:%M:%S")).as_deref(), Some("10:11:12"), "a second backup in the same second");
+        // Taken back out of the Recycle Bin, so test runs don't fill it up; then the folder goes for good.
+        let back = format!(
+            "$bin = (New-Object -ComObject Shell.Application).Namespace(10); $fso = New-Object -ComObject Scripting.FileSystemObject\n$root = $fso.GetFolder({}).ShortPath\n@($bin.Items() | Where-Object {{ $f = $_.ExtendedProperty('System.Recycle.DeletedFrom'); $fso.FolderExists($f) -and $fso.GetFolder($f).ShortPath.StartsWith($root) }}) | ForEach-Object {{ $_.InvokeVerb('undelete') }}",
+            crate::fix::q(&root.display().to_string())
+        );
+        assert!(crate::fix::run_wrapped(&back).starts_with("OK"));
+        for _ in 0..20 {
+            if gone.iter().all(|p| p.exists()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(gone.iter().all(|p| p.exists()), "put back from the Recycle Bin");
         let _ = std::fs::remove_dir_all(&root);
     }
 

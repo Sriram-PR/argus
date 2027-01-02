@@ -15,7 +15,7 @@ pub struct Plan {
     pub action: Action,
 }
 
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
