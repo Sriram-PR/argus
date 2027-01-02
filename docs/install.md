@@ -14,7 +14,7 @@ In PowerShell (no admin needed):
 irm https://raw.githubusercontent.com/Sriram-PR/argus/main/install.ps1 | iex
 ```
 
-The script ([install.ps1](../install.ps1)) looks up the latest release on GitHub, downloads `argus.exe` and `argus.exe.sha256`, and refuses the exe unless its SHA-256 matches. It then puts it in `%LOCALAPPDATA%\Programs\argus` and starts it, which opens the welcome. If argus is already running, the script stops without changing anything: argus updates itself (see [Updating](#updating)), and to reinstall, quit it from its tray icon first. Files downloaded this way don't get the "Windows protected your PC" prompt.
+The script ([install.ps1](../install.ps1)) looks up the latest release on GitHub, downloads `argus.exe` and `argus.exe.sha256`, and refuses the exe unless its SHA-256 matches. It then puts it in `%LOCALAPPDATA%\Programs\argus` (or the folder in the `ARGUS_INSTALL_DIR` environment variable, if set) and starts it, which opens the welcome. If argus is already running, the script stops without changing anything: argus updates itself (see [Updating](#updating)), and to reinstall, quit it from its tray icon first. Files downloaded this way don't get the "Windows protected your PC" prompt.
 
 ### By hand
 
@@ -52,7 +52,7 @@ Settings → Backups → Clean up moves old backups from `backups\`, `tweak-back
 
 ## Updating
 
-Once a day the tray app looks for a newer release, and **Check** on the **Settings → Updates** line looks on demand. Only releases tagged `vX.Y.Z` that carry both `argus.exe` and `argus.exe.sha256` count. When one is found you get a notification; nothing installs until you press **Update** and confirm.
+Once a day the tray app looks for a newer release, and **Check** on the **Settings → Updates** line looks on demand. Only releases tagged `vX.Y.Z` that carry both `argus.exe` and `argus.exe.sha256` count. When one is found you get one notification for that version (the daily look waits while a full-screen app or game is running), and the window shows *argus X is available* at the top with **See update** and **Not now**, which hides it until the next version. Nothing installs until you press **Update** and confirm.
 
 The update downloads the new exe, refuses it if its SHA-256 doesn't match the published one, renames the running exe to `argus.old.exe`, puts the new one in its place, restarts argus and reopens the window on Settings. The old exe is deleted the next time argus starts. Your data folder isn't touched.
 
@@ -67,6 +67,8 @@ argus.exe --keytest           log every key event for 20 seconds to keytest.log
 ```
 
 ## Removing argus
+
+**Settings → Updates → Uninstall…** does all of this for you after a confirm: it removes the startup entry, the Start menu shortcut and the notification and link registration, closes argus, and moves its data folder and the exe to the Recycle Bin. What argus changed in Windows (tweaks, removed apps, startup apps and tasks turned off) stays. To do it by hand instead:
 
 1. In **Settings → General**, turn off **Start with Windows** and **Show in Start menu**.
 2. Right-click the tray icon and choose **Quit (stop watching)**.

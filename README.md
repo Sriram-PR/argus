@@ -8,17 +8,19 @@ Windows switches things back without telling you: a startup entry here, a reinst
 
 ## What it does
 
-- **Watches your settings:** registry values, startup apps, services, scheduled tasks, removed apps, disk space and more, each added and edited in the app.
+- **Watches your settings:** registry values, startup apps, services, scheduled tasks, removed apps, disk space, where your folders are, update sharing, app settings files and more, each added and edited in the app. What you turn off or apply in argus is watched from then on. Ready-made sets: Basic, Privacy, No ads, No AI, Security and Gaming.
 - **Reports what's new:** new startup apps, Store apps, drivers, services and scheduled tasks (with who signed them), and hardware errors Windows logs.
 - **Reports what changed after each Windows update:** everything above that turned up between the install and the next restart, in one list.
 - **Keeps an eye on the system:** Defender status and scans, the Windows Update pause, System Restore, gaming settings, drivers and hardware errors.
 - **Activity:** when the PC started, slept, woke, shut down and was signed into over the last week, and, with admin, unlocks and failed sign-ins.
-- **Startup apps and scheduled tasks:** turn them on or off like Task Manager, Store apps included, and get told if one turns back on.
+- **Startup apps, scheduled tasks and Windows features:** turn them on or off like Task Manager or Turn Windows features on or off, and get told if a startup app or task turns back on.
 - **Tweaks:** Windows settings that make the PC lighter, safer or more private, each with the exact script first and Undo, plus settings other tuning tools often leave behind that are worth undoing.
 - **Updates apps through winget** when you press Update.
 - **Exports and imports your setup** as one file, for another PC or a reinstall.
-- **Finds leftovers:** folders left behind by apps you removed, with delete to the Recycle Bin and restore.
+- **Uninstalls programs cleanly:** runs the program's own uninstaller, then finds what it left behind (folders, firewall rules, tasks, services, startup entries, shortcuts), also for portable programs, with the Recycle Bin and restore.
 - **Removes preinstalled apps:** Copilot, News, Clipchamp, Teams and the like in one go, then watches that they stay removed.
+- **Repairs:** Windows' own files (DISM and SFC), a Windows Update reset when updates keep failing, a DNS switcher, and temporary files, crash dumps and error reports to the Recycle Bin.
+- **Tells you about new versions** once per version, and **uninstalls itself** from Settings.
 - **Extras:** Keep awake, game warnings for battery or VPN, the Copilot key as Right Ctrl, and four colour themes.
 
 ## Safe by design
@@ -44,7 +46,7 @@ The first time, a welcome asks which checks to start with and whether argus star
 
 > argus isn't code-signed yet, so when you download it by hand Windows may show **"Windows protected your PC"** the first time you run it. Choose **More info → Run anyway**. To be sure the file is the real one first, compare its SHA-256 with the release's `argus.exe.sha256` ([how](docs/install.md#install)).
 
-> The **Basic** checks are a small safe set for any PC. Settings → Start from a preset switches to another set (Privacy, No ads, No AI, Security or Gaming), backing up your current file first; see [Presets](docs/checks.md#presets).
+> The **Basic** checks are a small safe set for any PC. Settings → Checks → Start from a preset switches to another set (Privacy, No ads, No AI, Security or Gaming), backing up your current file first; see [Presets](docs/checks.md#presets).
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 

@@ -42,6 +42,14 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/startup.rs` | the Startup apps list and switching entries on or off |
 | `src/gpu.rs` | Graphics per app: GPU choice by power source, or always discrete or integrated |
 | `src/update.rs` | checking GitHub releases and installing an update |
+| `src/uninstall.rs` | Uninstall argus: its registrations, then its data folder and exe to the Recycle Bin |
+| `src/dns.rs` | the DNS switcher: adapters, providers, encrypted DNS |
+| `src/features.rs` | Windows features: listing and switching them, risky and needed-by notes |
+| `src/tasks.rs` | the Scheduled tasks list and switching tasks on or off |
+| `src/harmful.rs` | Worth undoing: harmful leftovers from tuning tools and their fixes |
+| `src/programs.rs` | Installed programs and running their uninstallers |
+| `src/traces.rs` | what an uninstalled or portable program left behind, removal and Put back |
+| `src/portable.rs` | finding portable programs from what Windows records about programs you ran |
 | `checks.default.toml` | the Basic checks, which every preset starts from, copied to the data folder on first start |
 | `build.rs` | the version, from the newest `vX.Y.Z` tag, and the exe's icon and version details from `assets/argus.ico` and `assets/argus.rc.in` |
 

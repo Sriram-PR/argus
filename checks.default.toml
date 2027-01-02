@@ -2,17 +2,18 @@
 # The app only READS these settings. Nothing is changed unless you press a Fix button
 # and confirm it (admin fixes also show the Windows admin prompt).
 #
-# Edit this file to add or change checks, then press Settings > Your checks > Reload in the app.
+# Edit this file to add or change checks, then press Settings > Checks > Edit the file (advanced) > Reload in the app.
 # Settings > Checks > Start from a preset replaces this file with another set (backing it up first).
 # Full reference: docs/checks.md
 # Mute a check from the app instead of deleting it here.
 #
-# Each [[check]] needs: id (unique), name, group, kind, plus the fields for its kind:
+# Each [[check]] needs: id (unique), name, kind, plus the fields for its kind; group is optional (Other):
 #   registry          path, value, expected (number, text or true/false)
 #   registry_absent   path, value                  value must not exist
+#   registry_bits_off path, value, mask            those bits of the number must be off
 #   startup_run       hive (HKCU/HKLM/HKLM32), value   Run entry must exist and be disabled
 #   startup_folder    scope (user/all), file       Startup-folder shortcut must exist and be disabled
-#   task_disabled     task (* allowed)             scheduled task must exist and be disabled
+#   task_disabled     task (* allowed), optional path (folder, e.g. '\Acme\')   task must exist and be disabled
 #   tasks_absent      task (* allowed)             no scheduled task with this name
 #   service           service, start (Automatic/Manual/Disabled)
 #   delivery_optimization  expected (e.g. CdnOnly)

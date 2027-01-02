@@ -12,7 +12,7 @@ The checks file has a mistake, usually from editing it by hand. **Restore the la
 
 The check still expects the old value. Press **Accept** on it under **Needs attention** in Checks, and it expects the new value from then on. Checks that have no value to compare, such as a startup entry or a removed app, have no Accept: mute or remove them instead.
 
-## "Automatic checks off (tray app closed)"
+## "Tray app closed: no automatic checks"
 
 The window works on its own, but checks on a timer, notifications, game warnings, Keep awake and the Copilot key all need the tray app. Start it from **Settings** (Start it, at the top), or turn on **Start with Windows** in **Settings → General**, or by running `argus.exe` with no arguments.
 
@@ -40,4 +40,4 @@ If `app-state.json` can't be read, argus moves it aside as `app-state.bad-<date>
 
 - **Log**, or `argus.log` in the data folder: everything argus noticed or did, with times.
 - **`fixes\`**: each confirmed script, with its output in a `.log` next to it.
-- `argus.exe --check` runs one check from a terminal and exits.
+- `argus.exe --check` runs all checks once from a terminal and exits.

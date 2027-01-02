@@ -1,6 +1,6 @@
 # Checks
 
-A check watches one setting and tells you when it stops being the way you set it. Everything below can be done in the app; `checks.toml`, where checks are stored, only needs opening for the few things the app doesn't build (see [The checks.toml file](#the-checkstoml-file)).
+A check watches one setting and tells you when it stops being the way you set it. Almost everything below is done in the app; `checks.toml`, where checks are stored, only needs opening for the few things the app doesn't build (see [The checks.toml file](#the-checkstoml-file)).
 
 ## Where checks come from
 
@@ -23,7 +23,7 @@ What a new install starts with. It only reads:
 - **Advertising ID off**: `HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo\Enabled` is 0.
 - **Tailored experiences off**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Privacy\TailoredExperiencesWithDiagnosticDataEnabled` is 0.
 - **Peer sharing of updates off**: Delivery Optimization downloads updates only from Microsoft.
-- **Game Bar recording off**: `HKCU\System\GameConfigStore\GameDVR_Enabled` and `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled` are 0.
+- **Game Bar background recording off** and **Game Bar app capture off**: `HKCU\System\GameConfigStore\GameDVR_Enabled` and `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled` are 0.
 
 ### Privacy
 
@@ -83,8 +83,8 @@ Basic, which already keeps Game Bar recording off, plus mouse acceleration off a
 On the Checks page, a check shows **ok**, **changed** when its setting differs from what it expects, or **can't check** when argus couldn't read it (for example, the startup entry or service no longer exists). Changed and can't check count as problems and show under **Needs attention**. Hover a check to see what it reads.
 
 - **Accept** (under Needs attention) is for a setting you changed on purpose: the check then expects it as it is now. It's there for registry values, services, known folders and settings-file values; other checks have nothing to compare, so mute or remove those.
-- **Edit** (on hover) changes a check's name, group, note and what it expects, and its **Fix script**: PowerShell that runs when you press Fix, shown before it runs like every fix, with **Runs as admin**. Empty uses argus's own fix for that kind of check; `none` hides Fix. The check keeps its mutes and history.
-- **Mute** keeps a check running but stops its notifications.
+- **Edit** (on hover) changes a check's name, group, note and, for registry values, services, update sharing, folders, app settings and free space, what it expects; and its **Fix script**: PowerShell that runs when you press Fix, shown before it runs like every fix, with **Runs as admin**. Empty uses argus's own fix for that kind of check; `none` hides Fix. The check keeps its mutes and history.
+- **Mute** keeps a check running but stops its notifications, and a muted check doesn't count as a problem on Home; **Unmute** undoes it.
 - **Remove** (on hover) takes a check out after a confirm. Removed checks stay listed in their group, crossed out, with **Add back** and **Forget**.
 - **Fix** changes the setting back, after showing the exact script. Checks are only read, never changed, unless you press Fix and confirm.
 
@@ -94,7 +94,7 @@ Before a preset, a restore, an import, Accept, Edit or Remove changes your check
 
 ## The checks.toml file
 
-For what the app doesn't build, such as a Store-app pattern that matches several apps, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
+For what the app doesn't build, such as a Store-app pattern that matches several apps, a scheduled task check limited to one folder (`path`), a flag-bit check (`registry_bits_off`, which Watch and presets make for you), or `fix_admin` for argus's own fix, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
 
 ### Layout of a check
 
@@ -124,9 +124,9 @@ Use single quotes for paths (`'HKLM\SOFTWARE\...'`) so backslashes aren't treate
 
 | kind | fields | passes when | default Fix |
 |---|---|---|---|
-| `registry` | `path`, `value`, `expected` | the value equals `expected` (a number, text, or `true`/`false`) | sets the value, creating the key if needed (admin for `HKLM`) |
-| `registry_absent` | `path`, `value` | the value doesn't exist | deletes the value (admin for `HKLM`) |
-| `registry_bits_off` | `path`, `value`, `mask` | the number (DWORD or text) has every `mask` bit off; its other bits aren't looked at | clears those bits, keeping the rest (admin for `HKLM` and `HKU`) |
+| `registry` | `path`, `value`, `expected` | the value equals `expected` (a number, text, or `true`/`false`) | sets the value, creating the key if needed (admin for `HKLM`, `HKU` and policies under `HKCU\Software\Policies`) |
+| `registry_absent` | `path`, `value` | the value doesn't exist | deletes the value (admin for `HKLM`, `HKU` and policies under `HKCU\Software\Policies`) |
+| `registry_bits_off` | `path`, `value`, `mask` | the number (DWORD or text) has every `mask` bit off; its other bits aren't looked at | clears those bits, keeping the rest (admin for `HKLM`, `HKU` and policies under `HKCU\Software\Policies`) |
 | `startup_run` | `hive` (`HKCU`, `HKLM` or `HKLM32`), `value` | the Run-key entry exists and is turned off in Startup apps | turns it off the way Task Manager does; it stays installed |
 | `startup_folder` | `scope` (`user` or `all`), `file` | the Startup-folder shortcut exists and is turned off | turns it off |
 | `task_disabled` | `task` (`*` allowed), optionally `path`, the task's folder like `'\Acme\'` | a matching scheduled task exists and is disabled | disables the task without deleting it (admin) |
