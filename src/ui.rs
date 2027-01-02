@@ -4712,6 +4712,8 @@ impl App {
                         desc = format!("{desc} {why}");
                     }
                     let (label, color) = match st {
+                        // Open Settings already says where to change it; "not applied" beside it is noise.
+                        _ if blocked.is_some() => ("", dim()),
                         optimize::State::Off if optimize::not_applicable(t.id).is_some() => ("not applicable", dim()),
                         optimize::State::On => ("applied", fg()),
                         optimize::State::Partly => ("partly", signal()),
