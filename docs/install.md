@@ -6,6 +6,18 @@ Windows 11 on x64. argus has only been tested on Windows 11 Home 25H2.
 
 ## Install
 
+### With one command
+
+In PowerShell (no admin needed):
+
+```powershell
+irm https://raw.githubusercontent.com/Sriram-PR/argus/main/install.ps1 | iex
+```
+
+The script ([install.ps1](../install.ps1)) looks up the latest release on GitHub, downloads `argus.exe` and `argus.exe.sha256`, and refuses the exe unless its SHA-256 matches. It then puts it in `%LOCALAPPDATA%\Programs\argus` and starts it, which opens the welcome. If argus is already running, the script stops without changing anything: argus updates itself (see [Updating](#updating)), and to reinstall, quit it from its tray icon first. Files downloaded this way don't get the "Windows protected your PC" prompt.
+
+### By hand
+
 1. Download `argus.exe` from the [Releases](https://github.com/Sriram-PR/argus/releases) page.
 2. Put it in a folder of your own.
 3. Run it. A small dot appears in the tray, and the first time the window opens with a welcome: pick the checks to start with (**Common** or **Author's setup**), and whether argus starts with Windows, appears in Start and Windows search, and shows notifications (all three on at first). **Start** runs the first check.

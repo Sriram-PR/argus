@@ -124,6 +124,19 @@ pub fn clean_old() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_install_script_parses_and_checks_the_download() {
+        let script = include_str!("../install.ps1");
+        assert!(script.contains("Get-FileHash") && script.contains("argus.exe.sha256") && script.contains("Sriram-PR/argus"));
+        let check = format!(
+            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e.Count) {{ throw ($e | Out-String) }}",
+            crate::fix::q(script)
+        );
+        let text = crate::fix::run_wrapped(&check);
+        assert!(text.starts_with("OK"), "{text}");
+    }
+
     use super::*;
 
     fn rel(tag: &str, draft: bool, pre: bool, files: bool) -> GhRelease {

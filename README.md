@@ -27,11 +27,22 @@ Checking is read-only. argus changes nothing unless you press a button and confi
 
 ## Install
 
-1. Download `argus.exe` from [Releases](https://github.com/Sriram-PR/argus/releases) and put it in a folder of your own.
-2. Run it. The first time, a welcome asks which checks to start with and whether argus starts with Windows.
-3. Adjust the checks to your PC ([how](docs/checks.md)).
+In PowerShell:
 
-> argus isn't code-signed yet, so Windows may show **"Windows protected your PC"** the first time you run it. Choose **More info → Run anyway**. To be sure the file is the real one first, compare its SHA-256 with the release's `argus.exe.sha256` ([how](docs/install.md#install)).
+```powershell
+irm https://raw.githubusercontent.com/Sriram-PR/argus/main/install.ps1 | iex
+```
+
+This downloads the latest release's `argus.exe`, installs it only if its SHA-256 matches the release's `argus.exe.sha256`, puts it in `%LOCALAPPDATA%\Programs\argus` for your account (no admin) and starts it. The script is [install.ps1](install.ps1) in this repository; read it first if you like.
+
+Or by hand:
+
+1. Download `argus.exe` from [Releases](https://github.com/Sriram-PR/argus/releases) and put it in a folder of your own.
+2. Run it.
+
+The first time, a welcome asks which checks to start with and whether argus starts with Windows. Then adjust the checks to your PC ([how](docs/checks.md)).
+
+> argus isn't code-signed yet, so when you download it by hand Windows may show **"Windows protected your PC"** the first time you run it. Choose **More info → Run anyway**. To be sure the file is the real one first, compare its SHA-256 with the release's `argus.exe.sha256` ([how](docs/install.md#install)).
 
 > The **Common** checks are a small safe set for any PC. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
 
