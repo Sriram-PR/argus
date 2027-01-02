@@ -543,6 +543,16 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked", name: "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}", value: Val::Text("") }],
     },
     Tweak {
+        id: "edge-ai-model",
+        category: Category::Ai,
+        name: "Stop Edge downloading its AI model",
+        detail: "Microsoft Edge stops downloading the AI model it runs on the PC itself, and deletes it if it's already there, freeing disk space. Edge's other features stay.",
+        caution: "Uses an Edge policy, which applies to every account; Edge then says it's managed by your organization. Edge picks this up within about 15 minutes or when it restarts.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "GenAILocalFoundationalModelSettings", value: Val::Dword(1) }],
+    },
+    Tweak {
         id: "notepad-ai",
         category: Category::Ai,
         name: "Turn off AI in Notepad",
@@ -985,7 +995,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "InitialKeyboardIndicators" => Is(Val::Text("2147483648")),
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
-        "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
+        "GenAILocalFoundationalModelSettings" | "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
         // Holds other DirectX settings too; only the tweak's own pair is taken out, see `defaults`.
         "DirectXUserGlobalSettings" => Absent,
         _ => return None,
