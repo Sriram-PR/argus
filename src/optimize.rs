@@ -44,6 +44,19 @@ pub enum Val {
         mask: u32,
         default: u32,
     },
+    /// One `key=value;` pair in a text value holding several, keeping the others.
+    Pair {
+        key: &'static str,
+        value: &'static str,
+    },
+}
+
+/// A change that isn't a registry value argus writes itself.
+pub enum Extra {
+    /// A Microsoft Defender attack surface reduction rule, by its GUID, set to block.
+    Asr(&'static str),
+    /// Scheduled tasks turned off, each by its folder and name like `\Microsoft\Windows\Autochk\Proxy`.
+    Tasks(&'static [&'static str]),
 }
 
 /// One registry value a tweak sets. `path` is like `HKCU\Software\...`.
@@ -72,12 +85,54 @@ pub struct Tweak {
     pub changes: &'static [Change],
     /// Instead of registry values, a power plan setting; set through powercfg, which needs no admin.
     pub power: Option<Power>,
+    pub extra: Option<Extra>,
 }
 
 impl Tweak {
     pub fn admin(&self) -> bool {
-        self.changes.iter().any(|c| crate::fix::reg_needs_admin(c.path))
+        self.extra.is_some() || self.changes.iter().any(|c| crate::fix::reg_needs_admin(c.path))
     }
+}
+
+/// Where Defender keeps attack surface reduction rules: set by policy, then set locally as argus does.
+const ASR_KEYS: [&str; 2] =
+    [r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules", r"HKLM\SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules"];
+
+/// A rule's action (1 block, 2 audit, 6 warn, 0 off), or None when it isn't configured.
+fn asr_action(id: &str) -> Option<u32> {
+    ASR_KEYS.iter().find_map(|k| match checks::reg_read(k, id)? {
+        checks::RegVal::Int(n) => Some(n as u32),
+        checks::RegVal::Text(t) => t.trim().parse().ok(),
+        _ => None,
+    })
+}
+
+/// Whether a scheduled task is turned on, read from its definition file, which signed-in users can read;
+/// None when the task isn't on this PC.
+fn task_enabled(task: &str) -> Option<bool> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let bytes = std::fs::read(format!(r"{root}\System32\Tasks{task}")).ok()?;
+    Some(task_xml_enabled(&bytes))
+}
+
+fn task_xml_enabled(bytes: &[u8]) -> bool {
+    let text = match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    // Triggers carry their own Enabled; the task's own is the one under Settings.
+    let settings = text.split_once("<Settings>").and_then(|(_, s)| s.split_once("</Settings>")).map(|(s, _)| s).unwrap_or("");
+    !settings.split_whitespace().collect::<String>().contains("<Enabled>false</Enabled>")
+}
+
+/// The pairs of a `key=value;` text value, in order.
+fn pairs(text: &str) -> Vec<(&str, &str)> {
+    text.split(';').filter(|p| !p.trim().is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect()
+}
+
+/// `text` without `key`'s pair, as Windows writes such values.
+fn without_pair(text: &str, key: &str) -> String {
+    pairs(text).into_iter().filter(|(k, _)| !k.trim().eq_ignore_ascii_case(key)).map(|(k, v)| format!("{k}={v};")).collect()
 }
 
 const POWER: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Power";
@@ -131,6 +186,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Turns off the see-through effect in Start, the taskbar and Settings.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", name: "EnableTransparency", value: Val::Dword(0) }],
     },
     Tweak {
@@ -140,6 +196,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows appear and minimise instantly, and the taskbar stops animating.",
         caution: "Takes full effect after you sign out and back in.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Control Panel\Desktop\WindowMetrics", name: "MinAnimate", value: Val::Text("0") }, Change { path: ADVANCED, name: "TaskbarAnimations", value: Val::Dword(0) }],
     },
     Tweak {
@@ -149,6 +206,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Adds End task to a taskbar button's right-click menu, to close a stuck app without Task Manager.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", name: "TaskbarEndTask", value: Val::Dword(1) }],
     },
     Tweak {
@@ -158,6 +216,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Apps that start with Windows start right after you sign in, instead of after the delay Windows adds.",
         caution: "On a slower PC the desktop can be sluggish for a moment while they all start. Takes effect at the next sign-in.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize", name: "StartupDelayInMSec", value: Val::Dword(0) }],
     },
     Tweak {
@@ -167,6 +226,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Turns off the Widgets board and its taskbar button, so its web host doesn't keep running.",
         caution: "Uses the Windows policy, which applies to every account on this PC.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Dsh", name: "AllowNewsAndInterests", value: Val::Dword(0) }],
     },
     Tweak {
@@ -176,6 +236,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Start search shows only apps, files and settings, without Bing results.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Policies\Microsoft\Windows\Explorer", name: "DisableSearchBoxSuggestions", value: Val::Dword(1) }],
     },
     Tweak {
@@ -185,6 +246,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops Microsoft Store apps from running in the background.",
         caution: "Store apps such as Phone Link or Mail stop updating until you open them.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", name: "GlobalUserDisabled", value: Val::Dword(1) }],
     },
     Tweak {
@@ -194,6 +256,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows downloads updates only from Microsoft and doesn't upload them to other PCs.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", name: "DODownloadMode", value: Val::Dword(0) }],
     },
     Tweak {
@@ -203,6 +266,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows Update stops offering drivers, so it doesn't replace a graphics driver you installed yourself.",
         caution: "Uses the Windows Update policy, which applies to every account. You get no driver fixes from Windows Update, so update drivers yourself. Microsoft lists this policy for Pro and up, and some people report Windows still replacing a graphics driver.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", name: "ExcludeWUDriversInQualityUpdate", value: Val::Dword(1) }],
     },
     Tweak {
@@ -212,6 +276,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "When you plug in a device, Windows stops downloading its maker's app and custom icons. Drivers still install. The same as choosing No in Device Installation Settings.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata", name: "PreventDeviceMetadataFromNetwork", value: Val::Dword(1) }],
     },
     Tweak {
@@ -221,6 +286,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Edge stops starting with Windows to open faster (Startup boost) and stops running after you close it.",
         caution: "Uses Edge's policies, which apply to every account; Edge then says it's managed by your organization. Edge picks this up within about 15 minutes or when it restarts; an Edge already running in the background keeps running until you quit it from its tray icon.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "StartupBoostEnabled", value: Val::Dword(0) }, Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "BackgroundModeEnabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -230,6 +296,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Some PCs' firmware makes Windows run a program at every startup, usually an installer for the maker's app (such as Armoury Crate), which comes back even after a clean install of Windows. This stops it.",
         caution: "Not a setting Microsoft documents. Drivers from Windows Update aren't affected; if the maker's app brought drivers or features you want, install it from their website. Don't use this on a work or school PC, where it can stop anti-theft or device-management software. Takes effect after a restart.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager", name: "DisableWpbtExecution", value: Val::Dword(1) }],
     },
     Tweak {
@@ -239,6 +306,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Apps can't use an advertising ID to track you, and Windows doesn't use diagnostic data for tips and ads.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", name: "Enabled", value: Val::Dword(0) },
             Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Privacy", name: "TailoredExperiencesWithDiagnosticDataEnabled", value: Val::Dword(0) },
@@ -251,6 +319,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops Windows installing promoted apps, such as games, on its own.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: CDM, name: "SilentInstalledAppsEnabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -260,6 +329,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Start stops recommending tips, shortcuts and new apps, and stops showing account notifications.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: ADVANCED, name: "Start_IrisRecommendations", value: Val::Dword(0) }, Change { path: ADVANCED, name: "Start_AccountNotifications", value: Val::Dword(0) }],
     },
     Tweak {
@@ -269,6 +339,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off Show me suggested content in the Settings app, under Privacy & security > Recommendations & offers.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[
             Change { path: CDM, name: "SubscribedContent-338393Enabled", value: Val::Dword(0) },
             Change { path: CDM, name: "SubscribedContent-353694Enabled", value: Val::Dword(0) },
@@ -282,6 +353,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off the three switches under System > Notifications > Additional settings: the welcome screen after updates, suggestions to finish setting up the PC, and tips.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[
             Change { path: CDM, name: "SubscribedContent-338389Enabled", value: Val::Dword(0) },
             Change { path: CDM, name: "SubscribedContent-310093Enabled", value: Val::Dword(0) },
@@ -295,6 +367,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops fun facts, tips and tricks on the lock screen. Windows shows them only when the lock screen is a picture or slideshow.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: CDM, name: "RotatingLockScreenOverlayEnabled", value: Val::Dword(0) }, Change { path: CDM, name: "SubscribedContent-338387Enabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -304,6 +377,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "File Explorer stops showing notifications from sync providers such as OneDrive.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: ADVANCED, name: "ShowSyncProviderNotifications", value: Val::Dword(0) }],
     },
     Tweak {
@@ -313,6 +387,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Search stops showing daily highlights and trending content.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings", name: "IsDynamicSearchBoxEnabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -322,6 +397,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off Show me suggestions for using my mobile device with Windows, under Bluetooth & devices > Mobile devices. Phone Link keeps working.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Mobility", name: "OptedIn", value: Val::Dword(0) }],
     },
     Tweak {
@@ -331,6 +407,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Removes the icon Windows Spotlight puts on the desktop. The picture still changes each day.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel", name: "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}", value: Val::Dword(1) }],
     },
     Tweak {
@@ -340,6 +417,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops notifications Windows sends to promote Microsoft apps and services. The same as turning off Suggested under System > Notifications.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", name: "Enabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -349,6 +427,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops the notifications asking you to back up your PC with Windows Backup. The backup banners in Settings and File Explorer stay.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder", name: "Enabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -358,6 +437,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off Show me notifications in the Settings app, under Privacy & security > Recommendations & offers. Required notifications still show.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications", name: "EnableAccountNotifications", value: Val::Dword(0) }],
     },
     Tweak {
@@ -367,6 +447,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off Show me suggested apps in share surfaces, under System > Share.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\CDP", name: "EnablePromotionalAppsForShare", value: Val::Dword(0) }],
     },
     Tweak {
@@ -376,6 +457,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning off Show mobile device in Start, under Personalization > Start. The panel only appears with Phone Link and a paired phone.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Start\Companions\Microsoft.YourPhone_8wekyb3d8bbwe", name: "IsEnabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -385,6 +467,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Hides the Ask Copilot entry the Copilot app adds to File Explorer's right-click menu. Copilot itself stays. Does nothing if the Copilot app isn't installed.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked", name: "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}", value: Val::Text("") }],
     },
     Tweak {
@@ -394,6 +477,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Removes Copilot, Rewrite, Summarize and the other AI features from Notepad.",
         caution: "Uses the Notepad policy, which applies to every account on this PC.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\WindowsNotepad", name: "DisableAIFeatures", value: Val::Dword(1) }],
     },
     Tweak {
@@ -403,6 +487,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Turns off Cocreator, Image Creator and Generative fill, the AI features in Paint that Windows lets you turn off. Paint's Copilot button stays, and so do Remove background and Generative erase, which have no off switch.",
         caution: "Uses the Paint policy, which applies to every account on this PC.",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint", name: "DisableCocreator", value: Val::Dword(1) },
             Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint", name: "DisableImageCreator", value: Val::Dword(1) },
@@ -416,6 +501,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Limits diagnostic data to the required level, the lowest Windows Home allows.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", name: "AllowTelemetry", value: Val::Dword(1) }],
     },
     Tweak {
@@ -425,6 +511,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows stops recording and uploading the apps and files you use.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", name: "PublishUserActivities", value: Val::Dword(0) },
             Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", name: "UploadUserActivities", value: Val::Dword(0) },
@@ -437,6 +524,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as setting Feedback frequency to Never, under Privacy & security > Diagnostics & feedback.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "NumberOfSIUFInPeriod", value: Val::Dword(0) }, Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "PeriodInNanoSeconds", value: Val::Dword(0) }],
     },
     Tweak {
@@ -446,6 +534,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows stops learning words from your typing, handwriting and contacts. The same as turning off Custom inking and typing dictionary, under Privacy & security > Inking & typing personalization.",
         caution: "Clears the words Windows has learned so far.",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKCU\Software\Microsoft\InputPersonalization", name: "RestrictImplicitInkCollection", value: Val::Dword(1) },
             Change { path: r"HKCU\Software\Microsoft\InputPersonalization", name: "RestrictImplicitTextCollection", value: Val::Dword(1) },
@@ -459,6 +548,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Speech stays on the PC instead of going to Microsoft's online service. The same as turning off Online speech recognition, under Privacy & security > Speech.",
         caution: "Voice typing (Windows + H) stops working; Narrator and Voice access keep working.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", name: "HasAccepted", value: Val::Dword(0) }],
     },
     Tweak {
@@ -468,6 +558,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops Connected User Experiences and Telemetry, the service that sends diagnostic data to Microsoft, from starting with Windows.",
         caution: "Takes effect after a restart. The Diagnostic Data Viewer needs it. Windows may turn it back on after an update, so Watch it.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack", name: "Start", value: Val::Dword(4) }],
     },
     Tweak {
@@ -477,6 +568,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "File Explorer shows extensions such as .exe and .pdf, so a file named invoice.pdf.exe can't pass for a PDF.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: ADVANCED, name: "HideFileExt", value: Val::Dword(0) }],
     },
     Tweak {
@@ -486,6 +578,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Pressing Shift five times, holding Right Shift or holding Num Lock no longer pops up an accessibility prompt mid-game. The features themselves stay as you set them.",
         caution: "Takes effect after you sign out and back in.",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKCU\Control Panel\Accessibility\StickyKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 510 } },
             Change { path: r"HKCU\Control Panel\Accessibility\Keyboard Response", name: "Flags", value: Val::BitsOff { mask: 4, default: 126 } },
@@ -499,10 +592,21 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Stops Game Bar recording in the background and capturing clips during games.",
         caution: "",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKCU\System\GameConfigStore", name: "GameDVR_Enabled", value: Val::Dword(0) },
             Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", name: "AppCaptureEnabled", value: Val::Dword(0) },
         ],
+    },
+    Tweak {
+        id: "windowed-games",
+        category: Category::Gaming,
+        name: "Turn on optimizations for windowed games",
+        detail: "DirectX 10 and 11 games running in a window or borderless switch to a newer way of showing frames, which Microsoft says lowers latency and lets Auto HDR and variable refresh rate work. The same as the switch under System > Display > Graphics > Advanced graphics settings.",
+        caution: "Other graphics settings kept in the same place stay as they are. Takes effect when you restart the game. If an older game misbehaves, turn it off for that game in Graphics settings.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences", name: "DirectXUserGlobalSettings", value: Val::Pair { key: "SwapEffectUpgradeEnable", value: "1" } }],
     },
     Tweak {
         id: "mouse-acceleration",
@@ -511,6 +615,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Turns off Enhance pointer precision, so the pointer moves the same distance however fast you move the mouse.",
         caution: "Takes effect after you sign out and back in.",
         power: None,
+        extra: None,
         changes: &[
             Change { path: r"HKCU\Control Panel\Mouse", name: "MouseSpeed", value: Val::Text("0") },
             Change { path: r"HKCU\Control Panel\Mouse", name: "MouseThreshold1", value: Val::Text("0") },
@@ -524,6 +629,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Shut down fully instead of saving Windows to disk, so each start begins fresh with drivers loaded anew. Restart already works this way.",
         caution: "Starting from off takes a few seconds longer. Takes effect at the next shutdown.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", name: "HiberbootEnabled", value: Val::Dword(0) }],
     },
     Tweak {
@@ -533,6 +639,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Windows copies the registry to System32\\config\\RegBack when it restarts, then about every 10 days during maintenance while plugged in, keeping one copy. It stopped doing this by default; the copy can get a PC that won't start going again, restored from the recovery environment.",
         caution: "Microsoft documents this for Windows 10 and recommends restore points for going back. Takes effect after a restart.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager", name: "EnablePeriodicBackup", value: Val::Dword(1) }],
     },
     Tweak {
@@ -542,6 +649,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "The same as turning on Battery percentage under System > Power & battery.",
         caution: "Only on PCs with a battery, with Windows updated since October 2025.",
         power: None,
+        extra: None,
         changes: &[Change { path: ADVANCED, name: "IsBatteryPercentageEnabled", value: Val::Dword(1) }],
     },
     Tweak {
@@ -551,6 +659,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "File Explorer shows files and folders marked hidden. Windows' own protected system files stay hidden.",
         caution: EXPLORER_RESTART,
         power: None,
+        extra: None,
         changes: &[Change { path: ADVANCED, name: "Hidden", value: Val::Dword(1) }],
     },
     Tweak {
@@ -560,6 +669,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "Num Lock is on at the sign-in screen. Once you're signed in, Windows keeps it as you last left it.",
         caution: "Changes the sign-in screen for every account. Takes effect after a full restart; with Fast Startup on, shutting down and starting again doesn't pick it up. Some PCs' firmware sets Num Lock itself.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKU\.DEFAULT\Control Panel\Keyboard", name: "InitialKeyboardIndicators", value: Val::Text("2147483650") }],
     },
     Tweak {
@@ -569,6 +679,7 @@ pub const TWEAKS: &[Tweak] = &[
         detail: "For a PC that also runs Linux or macOS: they keep the PC's hardware clock in UTC while Windows keeps local time, so after switching the clock is off by your time zone's offset. This makes Windows use UTC too.",
         caution: "Only for dual boot, and set only one side: not this and Linux's local-time setting both. Microsoft calls this setting unsupported; its old problems were on Windows 7 and earlier. Takes effect after a restart; if the clock is off then, sync it under Settings > Time & language > Date & time.",
         power: None,
+        extra: None,
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation", name: "RealTimeIsUniversal", value: Val::Dword(1) }],
     },
     Tweak {
@@ -583,6 +694,7 @@ pub const TWEAKS: &[Tweak] = &[
             dc: 0,
             names: &["Disabled", "Enabled", "Aggressive", "Efficient Enabled", "Efficient Aggressive", "Aggressive At Guaranteed", "Efficient Aggressive At Guaranteed"],
         }),
+        extra: None,
         changes: &[],
     },
 ];
@@ -647,6 +759,7 @@ fn is_set(c: &Change) -> bool {
         (Some(checks::RegVal::Text(a)), Val::Text(b)) => a.trim() == b,
         (Some(checks::RegVal::Text(a)), Val::Dword(b)) => a.trim() == b.to_string(),
         (Some(checks::RegVal::Text(a)), Val::BitsOff { mask, .. }) => a.trim().parse::<u32>().is_ok_and(|n| n & mask == 0),
+        (Some(checks::RegVal::Text(a)), Val::Pair { key, value }) => pairs(&a).iter().any(|(k, v)| k.trim().eq_ignore_ascii_case(key) && v.trim() == value),
         _ => false,
     }
 }
@@ -655,9 +768,15 @@ pub fn state(t: &Tweak) -> State {
     if let Some(p) = &t.power {
         return if power_dc(p) == Some(p.dc) { State::On } else { State::Off };
     }
-    match t.changes.iter().filter(|c| is_set(c)).count() {
+    let (set, all) = match &t.extra {
+        Some(Extra::Asr(id)) => ((asr_action(id) == Some(1)) as usize, 1),
+        // A task that isn't on this PC can't run, so it counts as off.
+        Some(Extra::Tasks(list)) => (list.iter().filter(|x| task_enabled(x) != Some(true)).count(), list.len()),
+        None => (t.changes.iter().filter(|c| is_set(c)).count(), t.changes.len()),
+    };
+    match set {
         0 => State::Off,
-        n if n == t.changes.len() => State::On,
+        n if n == all => State::On,
         _ => State::Partly,
     }
 }
@@ -688,11 +807,33 @@ pub struct SavedValue {
     pub bytes: Vec<u8>,
 }
 
+fn dword(n: u32) -> SavedValue {
+    SavedValue { kind: 4, bytes: n.to_le_bytes().to_vec() }
+}
+
+fn saved_dword(s: &Saved) -> Option<u32> {
+    s.value.as_ref().filter(|v| v.bytes.len() >= 4).map(|v| u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]))
+}
+
+/// An ASR rule's action or a task's on/off, kept in the same shape as registry values: the path names what it is.
+fn extra_saved(e: &Extra, asr: impl Fn(&str) -> Option<u32>, task: impl Fn(&str) -> Option<bool>) -> Vec<Saved> {
+    match e {
+        Extra::Asr(id) => vec![Saved { path: format!("asr:{id}"), name: "attack surface reduction rule".into(), value: asr(id).map(dword), key_existed: true, created_from: None }],
+        Extra::Tasks(list) => list
+            .iter()
+            .map(|x| Saved { path: format!("task:{x}"), name: x.rsplit('\\').next().unwrap_or(x).to_string(), value: task(x).map(|on| dword(on as u32)), key_existed: true, created_from: None })
+            .collect(),
+    }
+}
+
 pub fn snapshot(t: &Tweak) -> Vec<Saved> {
     if let Some(p) = &t.power {
         // Kept as a DWORD in the same shape as registry values; the path marks it as a powercfg setting.
         let value = power_dc(p).map(|v| SavedValue { kind: 4, bytes: v.to_le_bytes().to_vec() });
         return vec![Saved { path: format!("powercfg:{}:{}", p.subgroup, p.setting), name: t.name.to_string(), value, key_existed: true, created_from: None }];
+    }
+    if let Some(e) = &t.extra {
+        return extra_saved(e, |id| asr_action(id), |task| task_enabled(task));
     }
     t.changes
         .iter()
@@ -762,6 +903,8 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
         "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
+        // Holds other DirectX settings too; only the tweak's own pair is taken out, see `defaults`.
+        "DirectXUserGlobalSettings" => Absent,
         _ => return None,
     })
 }
@@ -773,7 +916,7 @@ fn saved_value_text(t: &str) -> SavedValue {
 /// Whether a Watch check can follow the tweak: one that clears bits in a value shared with other settings can't
 /// be compared against a single expected value, so a check would report it changed, and its Fix would clear the rest.
 pub fn watchable(t: &Tweak) -> bool {
-    !t.changes.iter().any(|c| matches!(c.value, Val::BitsOff { .. }))
+    t.extra.is_none() && !t.changes.iter().any(|c| matches!(c.value, Val::BitsOff { .. } | Val::Pair { .. }))
 }
 
 fn saved_value(v: Val) -> SavedValue {
@@ -782,6 +925,7 @@ fn saved_value(v: Val) -> SavedValue {
         Val::Dword(n) => SavedValue { kind: 4, bytes: n.to_le_bytes().to_vec() },
         Val::Text(t) => text(t),
         Val::BitsOff { default, .. } => text(&default.to_string()),
+        Val::Pair { key, value } => text(&format!("{key}={value};")),
     }
 }
 
@@ -793,9 +937,22 @@ pub fn defaults(t: &Tweak) -> Vec<Saved> {
             .into_iter()
             .collect();
     }
+    // Windows has no ASR rule configured and its tasks on.
+    if let Some(e) = &t.extra {
+        return extra_saved(e, |_| None, |_| Some(true));
+    }
     t.changes
         .iter()
         .filter_map(|c| {
+            // Only the tweak's own pair comes out, so the other settings kept in the same value stay.
+            if let Val::Pair { key, .. } = c.value {
+                let rest = match checks::reg_read(c.path, c.name) {
+                    Some(checks::RegVal::Text(t)) => without_pair(&t, key),
+                    _ => String::new(),
+                };
+                let value = (!rest.is_empty()).then(|| saved_value_text(&rest));
+                return Some(Saved { path: c.path.to_string(), name: c.name.to_string(), value, key_existed: true, created_from: None });
+            }
             // Only the tweak's own bits go back on, so the rest of the setting, say Sticky Keys itself, stays as it is.
             if let Val::BitsOff { mask, default } = c.value {
                 let now = match checks::reg_read(c.path, c.name) {
@@ -853,6 +1010,11 @@ pub fn apply_script(t: &Tweak) -> String {
     if let Some(p) = &t.power {
         return format!("{}\nWrite-Output {}", power_line(p, p.dc), q(&format!("{}: done", t.name)));
     }
+    match &t.extra {
+        Some(Extra::Asr(id)) => return asr_script(id, Some(1)),
+        Some(Extra::Tasks(list)) => return list.iter().map(|x| task_script(x, false)).collect::<Vec<_>>().join("\n"),
+        None => {}
+    }
     let mut lines = vec![];
     for c in t.changes {
         if let Val::BitsOff { mask, default } = c.value {
@@ -865,10 +1027,22 @@ pub fn apply_script(t: &Tweak) -> String {
             ));
             continue;
         }
+        if let Val::Pair { key, value } = c.value {
+            lines.push(ensure_key(c.path));
+            lines.push(format!(
+                "$k = Get-Item -LiteralPath {p}\n$v = [string]$k.GetValue({n})\n$kept = @($v -split ';' | Where-Object {{ $_.Trim() -and ($_ -split '=', 2)[0].Trim() -ne {k} }})\n$v = (@($kept) + {pair} | ForEach-Object {{ \"$_;\" }}) -join ''\nNew-ItemProperty -LiteralPath {p} -Name {n} -Value $v -PropertyType String -Force | Out-Null\nWrite-Output ({shown} + $v)",
+                p = q(&ps_path(c.path)),
+                n = q(c.name),
+                k = q(key),
+                pair = q(&format!("{key}={value}")),
+                shown = q(&format!("{} = ", c.name))
+            ));
+            continue;
+        }
         let (value, kind, shown) = match c.value {
             Val::Dword(n) => (n.to_string(), "DWord", n.to_string()),
             Val::Text(s) => (q(s), "String", format!("\"{s}\"")),
-            Val::BitsOff { .. } => unreachable!(),
+            Val::BitsOff { .. } | Val::Pair { .. } => unreachable!(),
         };
         // Named in the error, so a refusal says which value Windows wouldn't let it set.
         lines.push(format!(
@@ -880,6 +1054,35 @@ pub fn apply_script(t: &Tweak) -> String {
         lines.push(format!("Write-Output {}", q(&format!("{} = {shown}", c.name))));
     }
     lines.join("\n")
+}
+
+const ASR_NAMES: [(u32, &str); 4] = [(0, "off"), (1, "block"), (2, "audit"), (6, "warn")];
+
+/// Sets an ASR rule to `action`, or removes it when None, then reads it back: Defender can refuse without an error.
+fn asr_script(id: &str, action: Option<u32>) -> String {
+    let id = q(&id.to_ascii_lowercase());
+    let shown = |a: u32| ASR_NAMES.iter().find(|(n, _)| *n == a).map(|(_, s)| s.to_string()).unwrap_or_else(|| a.to_string());
+    let (set, want, done) = match action {
+        Some(a) => (format!("Add-MpPreference -AttackSurfaceReductionRules_Ids {id} -AttackSurfaceReductionRules_Actions {a}"), format!("$i -ge 0 -and $acts[$i] -eq {a}"), format!("Rule set to {}", shown(a))),
+        None => (format!("Remove-MpPreference -AttackSurfaceReductionRules_Ids {id}"), "$i -lt 0".to_string(), "Rule back to not configured".to_string()),
+    };
+    format!(
+        "{set}\n$p = Get-MpPreference\n$ids = @($p.AttackSurfaceReductionRules_Ids | ForEach-Object {{ \"$_\".ToLower() }})\n$acts = @($p.AttackSurfaceReductionRules_Actions)\n$i = [array]::IndexOf($ids, {id})\nif (-not ({want})) {{ throw 'Microsoft Defender did not keep the change. It needs to be the active antivirus with real-time protection on.' }}\nWrite-Output {}",
+        q(&done)
+    )
+}
+
+/// Turns a scheduled task on or off by its folder and name; one that isn't on this PC is skipped.
+fn task_script(task: &str, on: bool) -> String {
+    let (folder, name) = task.rsplit_once('\\').map(|(f, n)| (format!("{f}\\"), n)).unwrap_or(("\\".into(), task));
+    let (verb, word) = if on { ("Enable", "on") } else { ("Disable", "off") };
+    format!(
+        "if (Get-ScheduledTask -TaskPath {f} -TaskName {n} -ErrorAction SilentlyContinue) {{\n{verb}-ScheduledTask -TaskPath {f} -TaskName {n} | Out-Null\nWrite-Output {done}\n}} else {{ Write-Output {missing} }}",
+        f = q(&folder),
+        n = q(name),
+        done = q(&format!("{name}: {word}")),
+        missing = q(&format!("{name}: not on this PC"))
+    )
 }
 
 fn utf16(bytes: &[u8]) -> String {
@@ -898,6 +1101,16 @@ pub fn undo_script(saved: &[Saved]) -> String {
                 lines.push(format!("powercfg /setdcvalueindex SCHEME_CURRENT {subgroup} {setting} {v}\n{CHECK}\npowercfg /setactive SCHEME_CURRENT\n{CHECK}"));
                 let shown = TWEAKS.iter().filter_map(|t| t.power.as_ref()).find(|p| p.setting == setting).and_then(|p| p.names.get(v as usize)).map(|n| n.to_string()).unwrap_or_else(|| v.to_string());
                 lines.push(format!("Write-Output {}", q(&format!("{}: back to {shown} on battery, as it was", s.name))));
+            }
+            continue;
+        }
+        if let Some(id) = s.path.strip_prefix("asr:") {
+            lines.push(asr_script(id, saved_dword(s)));
+            continue;
+        }
+        if let Some(task) = s.path.strip_prefix("task:") {
+            if let Some(on) = saved_dword(s) {
+                lines.push(task_script(task, on != 0));
             }
             continue;
         }
@@ -973,6 +1186,12 @@ pub fn is_back(s: &Saved) -> bool {
         let want = s.value.as_ref().filter(|v| v.bytes.len() >= 4).map(|v| u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]));
         return want.is_none() || power_dc(p) == want;
     }
+    if let Some(id) = s.path.strip_prefix("asr:") {
+        return asr_action(id) == saved_dword(s);
+    }
+    if let Some(task) = s.path.strip_prefix("task:") {
+        return saved_dword(s).is_none_or(|on| task_enabled(task) == Some(on != 0));
+    }
     let now = checks::open_key(&s.path).and_then(|k| k.get_raw_value(&s.name).ok());
     match (&s.value, now) {
         (None, None) => true,
@@ -996,12 +1215,17 @@ pub fn restore_all_script(tweaks: &[(String, Vec<Saved>)]) -> String {
     out.join("\n")
 }
 
+/// Whether a saved value is a registry value, not a power plan setting, ASR rule or task, which a .reg file can't hold.
+fn is_registry(s: &Saved) -> bool {
+    !["powercfg:", "asr:", "task:"].iter().any(|p| s.path.starts_with(p))
+}
+
 /// The saved registry values as a .reg file, for putting them back by hand. Power plan settings can't be in one.
 pub fn reg_file(tweaks: &[(String, Vec<Saved>)]) -> String {
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(",");
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
     for (name, saved) in tweaks {
-        let regs: Vec<&Saved> = saved.iter().filter(|s| !s.path.starts_with("powercfg:")).collect();
+        let regs: Vec<&Saved> = saved.iter().filter(|s| is_registry(s)).collect();
         if regs.is_empty() {
             continue;
         }
@@ -1038,7 +1262,7 @@ pub fn reg_file(tweaks: &[(String, Vec<Saved>)]) -> String {
 /// Writes restore.ps1 and values.reg to `dir`, so the saved values can be put back without argus.
 pub fn export(tweaks: &[(String, Vec<Saved>)], dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let admin = tweaks.iter().flat_map(|(_, s)| s).any(|s| crate::fix::reg_needs_admin(&s.path));
+    let admin = tweaks.iter().flat_map(|(_, s)| s).any(|s| s.path.starts_with("asr:") || s.path.starts_with("task:") || crate::fix::reg_needs_admin(&s.path));
     let check = if admin {
         "if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Some of these values need admin: run this from PowerShell opened as administrator.' }\n"
     } else {
@@ -1087,11 +1311,21 @@ pub fn check_toml(t: &Tweak) -> String {
         let path = power_path(p).unwrap_or_default();
         return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{path}'\nvalue = \"DCSettingIndex\"\nexpected = {}\n", t.id, t.name, p.dc);
     }
+    // Not offered for Watch (see `watchable`), but a check is still a valid one.
+    match &t.extra {
+        Some(Extra::Asr(id)) => return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{id}\"\nexpected = 1\n", t.id, t.name, ASR_KEYS[1]),
+        Some(Extra::Tasks(list)) => {
+            let name = list.first().and_then(|x| x.rsplit('\\').next()).unwrap_or_default();
+            return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"task_disabled\"\ntask = '{name}'\n", t.id, t.name);
+        }
+        None => {}
+    }
     let c = &t.changes[0];
     let expected = match c.value {
         Val::Dword(n) => n.to_string(),
         Val::Text(s) => format!("'{s}'"),
         Val::BitsOff { mask, default } => format!("'{}'", default & !mask),
+        Val::Pair { key, value } => format!("'{key}={value};'"),
     };
     format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{}\"\nexpected = {expected}\n", t.id, t.name, c.path, c.name)
 }
@@ -1125,7 +1359,7 @@ mod tests {
     }
 
     fn tweak(changes: Vec<Change>) -> &'static Tweak {
-        Box::leak(Box::new(Tweak { power: None, id: "t", category: Category::Privacy, name: "t", detail: "", caution: "", changes: changes.leak() }))
+        Box::leak(Box::new(Tweak { power: None, extra: None, id: "t", category: Category::Privacy, name: "t", detail: "", caution: "", changes: changes.leak() }))
     }
 
     fn ok(script: &str) {
@@ -1142,9 +1376,12 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for t in TWEAKS {
             assert!(seen.insert(t.id), "duplicate {}", t.id);
-            assert!(!t.changes.is_empty() || t.power.is_some());
+            assert!(!t.changes.is_empty() || t.power.is_some() || t.extra.is_some());
             let cfg: crate::config::Config = toml::from_str(&check_toml(t)).unwrap_or_else(|e| panic!("{}: {e}", t.id));
             assert_eq!(cfg.checks[0].id, format!("tweak-{}", t.id));
+            if t.extra.is_some() {
+                continue;
+            }
             let crate::config::Kind::Registry { path, value, expected } = &cfg.checks[0].kind else { panic!("{}: not a registry check", t.id) };
             let Some(c) = t.changes.first() else { continue };
             assert_eq!((path.as_str(), value.as_str()), (c.path, c.name), "{}", t.id);
@@ -1152,6 +1389,7 @@ mod tests {
                 Val::Dword(n) => crate::config::Expected::Int(n as i64),
                 Val::Text(s) => crate::config::Expected::Text(s.into()),
                 Val::BitsOff { mask, default } => crate::config::Expected::Text((default & !mask).to_string()),
+                Val::Pair { key, value } => crate::config::Expected::Text(format!("{key}={value};")),
             };
             assert_eq!(*expected, want, "{}", t.id);
         }
@@ -1214,8 +1452,73 @@ mod tests {
                     assert!(!same, "{}: the default of {} is what the tweak sets", t.id, c.name);
                 }
             }
-            assert_eq!(defaults(t).len(), t.changes.len().max(t.power.is_some() as usize), "{}", t.id);
+            let extra = match &t.extra {
+                Some(Extra::Asr(_)) => 1,
+                Some(Extra::Tasks(list)) => list.len(),
+                None => 0,
+            };
+            assert_eq!(defaults(t).len(), t.changes.len().max(t.power.is_some() as usize).max(extra), "{}", t.id);
         }
+    }
+
+    #[test]
+    fn a_pair_changes_only_its_own_setting() {
+        let (t, key) = TestKey::new("optpair");
+        let path = t.path("");
+        let tw = tweak(vec![Change { path, name: "Settings", value: Val::Pair { key: "SwapEffectUpgradeEnable", value: "1" } }]);
+        ok(&apply_script(tw));
+        assert_eq!(key.get_value::<String, _>("Settings").unwrap(), "SwapEffectUpgradeEnable=1;");
+        assert_eq!(state(tw), State::On);
+        ok(&undo_script(&defaults(tw)));
+        assert!(key.get_value::<String, _>("Settings").is_err(), "nothing else was there, so the value goes");
+
+        key.set_value("Settings", &"VRROptimizeEnable=0;swapeffectupgradeenable=0;AutoHDREnable=1;").unwrap();
+        assert_eq!(state(tw), State::Off);
+        ok(&apply_script(tw));
+        assert_eq!(key.get_value::<String, _>("Settings").unwrap(), "VRROptimizeEnable=0;AutoHDREnable=1;SwapEffectUpgradeEnable=1;");
+        assert_eq!(state(tw), State::On);
+        ok(&undo_script(&defaults(tw)));
+        assert_eq!(key.get_value::<String, _>("Settings").unwrap(), "VRROptimizeEnable=0;AutoHDREnable=1;");
+        assert_eq!(state(tw), State::Off);
+        assert!(!watchable(tw));
+    }
+
+    #[test]
+    fn a_task_is_off_only_by_its_own_setting() {
+        let xml = |trigger: &str, own: &str| format!("<Task><Triggers><LogonTrigger><Enabled>{trigger}</Enabled></LogonTrigger></Triggers><Settings><Priority>7</Priority>{own}</Settings></Task>");
+        let utf16le = |s: &str| [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(|u| u.to_le_bytes())).collect::<Vec<u8>>();
+        assert!(task_xml_enabled(&utf16le(&xml("false", ""))), "a trigger turned off isn't the task turned off");
+        assert!(task_xml_enabled(&utf16le(&xml("true", "<Enabled>true</Enabled>"))));
+        assert!(!task_xml_enabled(&utf16le(&xml("true", "<Enabled>false</Enabled>"))));
+        assert!(!task_xml_enabled(xml("true", "<Enabled>\r\n false </Enabled>").replace(' ', "").as_bytes()));
+        // Tasks signed-in users can read, as Windows ships them.
+        let root = std::env::var("SystemRoot").unwrap();
+        if std::path::Path::new(&format!(r"{root}\System32\Tasks\Microsoft\Windows\Defrag\ScheduledDefrag")).exists() {
+            assert!(task_enabled(r"\Microsoft\Windows\Defrag\ScheduledDefrag").is_some());
+        }
+        assert_eq!(task_enabled(r"\Microsoft\Windows\argus-no-such-task"), None);
+    }
+
+    #[test]
+    fn rules_and_tasks_undo_to_what_they_were() {
+        let asr = extra_saved(&Extra::Asr("56A863A9-875E-4185-98A7-B882C64B5CE5"), |_| None, |_| None);
+        let s = undo_script(&asr);
+        assert!(s.contains("Remove-MpPreference -AttackSurfaceReductionRules_Ids '56a863a9-875e-4185-98a7-b882c64b5ce5'"), "{s}");
+        let audit = extra_saved(&Extra::Asr("x"), |_| Some(2), |_| None);
+        assert!(undo_script(&audit).contains("-AttackSurfaceReductionRules_Actions 2"));
+        assert!(asr_script("x", Some(1)).contains("-AttackSurfaceReductionRules_Actions 1"));
+        let tasks = extra_saved(&Extra::Tasks(&[r"\A\On", r"\A\Off", r"\A\Gone"]), |_| None, |t| match t {
+            r"\A\On" => Some(true),
+            r"\A\Off" => Some(false),
+            _ => None,
+        });
+        let s = undo_script(&tasks);
+        assert!(s.contains("Enable-ScheduledTask -TaskPath '\\A\\' -TaskName 'On'"), "{s}");
+        assert!(s.contains("Disable-ScheduledTask -TaskPath '\\A\\' -TaskName 'Off'"), "{s}");
+        assert!(!s.contains("'Gone'"), "a task that wasn't there is left alone");
+        assert!(reg_file(&[("t".into(), [asr, tasks].concat())]).lines().count() == 1, "neither goes in a .reg file");
+        // A task missing from this PC is skipped rather than failing the rest.
+        ok(&task_script(r"\Microsoft\Windows\argus-no-such-task", false));
     }
 
     #[test]
