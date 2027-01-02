@@ -600,6 +600,16 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "NumberOfSIUFInPeriod", value: Val::Dword(0) }, Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "PeriodInNanoSeconds", value: Val::Dword(0) }],
     },
     Tweak {
+        id: "app-launch-tracking",
+        category: Category::Privacy,
+        name: "Stop tracking which apps you open",
+        detail: "Turns off Let Windows improve Start and search results by tracking app launches, under Privacy & security > General. Start's Most used list empties and its switch greys out.",
+        caution: "Takes effect after Explorer restarts or you sign in again.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: ADVANCED, name: "Start_TrackProgs", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "typing-dictionary",
         category: Category::Privacy,
         name: "Turn off the custom inking and typing dictionary",
@@ -964,7 +974,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HarvestContacts" => ON,
         // Connected User Experiences and Telemetry starts automatically.
         "Start" => Is(Val::Dword(2)),
-        "HideFileExt" | "HiberbootEnabled" | "fAllowToGetHelp" => ON,
+        "HideFileExt" | "HiberbootEnabled" | "fAllowToGetHelp" | "Start_TrackProgs" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
         "NoAutorun" | "EnableMulticast" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
