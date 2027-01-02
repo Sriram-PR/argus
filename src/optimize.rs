@@ -342,6 +342,16 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Remote Assistance", name: "fAllowToGetHelp", value: Val::Dword(0) }],
     },
     Tweak {
+        id: "llmnr",
+        category: Category::Security,
+        name: "Turn off LLMNR name lookups",
+        detail: "Windows stops answering and asking for PC names on the local network through LLMNR, an old way of finding them that attackers on the same network can answer falsely to capture sign-in details. Microsoft is moving Windows to mDNS for this.",
+        caution: "On a home network, finding another PC or a NAS by its name may stop working if that device only answers LLMNR; its IP address still works. Applies to every account on this PC.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", name: "EnableMulticast", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "edge-background",
         category: Category::Background,
         name: "Stop Edge running in the background",
@@ -957,7 +967,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HideFileExt" | "HiberbootEnabled" | "fAllowToGetHelp" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
-        "NoAutorun" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
+        "NoAutorun" | "EnableMulticast" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
         // Windows writes 2 (don't show) once the option has been used.
         "Hidden" => Is(Val::Dword(2)),
         // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
