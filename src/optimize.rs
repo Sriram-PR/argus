@@ -529,6 +529,23 @@ pub const TWEAKS: &[Tweak] = &[
     },
 ];
 
+/// Tweaks whose value Windows' UserChoice Protection Driver refuses to let other programs write, with the Settings
+/// page that changes it instead. Writing AllowNewsAndInterests fails with "unauthorized operation" on 25H2.
+pub fn protected_setting(id: &str) -> Option<(&'static str, &'static str)> {
+    match id {
+        "widgets" => Some(("Settings → Personalization → Taskbar → Widgets", "ms-settings:taskbar")),
+        _ => None,
+    }
+}
+
+/// Whether the UserChoice Protection Driver is set to run: its service exists and isn't disabled.
+pub fn ucpd_active() -> bool {
+    match checks::reg_read(r"HKLM\SYSTEM\CurrentControlSet\Services\UCPD", "Start") {
+        Some(checks::RegVal::Int(n)) => n != 4,
+        _ => false,
+    }
+}
+
 pub fn find(id: &str) -> Option<&'static Tweak> {
     TWEAKS.iter().find(|t| t.id == id)
 }
@@ -660,6 +677,16 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
     })
 }
 
+fn saved_value_text(t: &str) -> SavedValue {
+    SavedValue { kind: 1, bytes: t.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect() }
+}
+
+/// Whether a Watch check can follow the tweak: one that clears bits in a value shared with other settings can't
+/// be compared against a single expected value, so a check would report it changed, and its Fix would clear the rest.
+pub fn watchable(t: &Tweak) -> bool {
+    !t.changes.iter().any(|c| matches!(c.value, Val::BitsOff { .. }))
+}
+
 fn saved_value(v: Val) -> SavedValue {
     let text = |t: &str| SavedValue { kind: 1, bytes: t.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect() };
     match v {
@@ -680,6 +707,14 @@ pub fn defaults(t: &Tweak) -> Vec<Saved> {
     t.changes
         .iter()
         .filter_map(|c| {
+            // Only the tweak's own bits go back on, so the rest of the setting, say Sticky Keys itself, stays as it is.
+            if let Val::BitsOff { mask, default } = c.value {
+                let now = match checks::reg_read(c.path, c.name) {
+                    Some(checks::RegVal::Text(t)) => t.trim().parse::<u32>().unwrap_or(default),
+                    _ => default,
+                };
+                return Some(Saved { path: c.path.to_string(), name: c.name.to_string(), value: Some(saved_value_text(&(now | mask).to_string())), key_existed: true, created_from: None });
+            }
             let value = match fresh(c.path, c.name)? {
                 Fresh::Absent => None,
                 Fresh::Is(v) => Some(saved_value(v)),
@@ -742,8 +777,13 @@ pub fn apply_script(t: &Tweak) -> String {
             Val::Text(s) => (q(s), "String", format!("\"{s}\"")),
             Val::BitsOff { .. } => unreachable!(),
         };
-        lines.push(ensure_key(c.path));
-        lines.push(format!("New-ItemProperty -LiteralPath {} -Name {} -Value {value} -PropertyType {kind} -Force | Out-Null", q(&ps_path(c.path)), q(c.name)));
+        // Named in the error, so a refusal says which value Windows wouldn't let it set.
+        lines.push(format!(
+            "try {{\n{}\nNew-ItemProperty -LiteralPath {} -Name {n} -Value {value} -PropertyType {kind} -Force | Out-Null\n}} catch {{ throw ({n} + ': ' + $_.Exception.Message) }}",
+            ensure_key(c.path),
+            q(&ps_path(c.path)),
+            n = q(c.name)
+        ));
         lines.push(format!("Write-Output {}", q(&format!("{} = {shown}", c.name))));
     }
     lines.join("\n")
@@ -926,6 +966,18 @@ pub fn restore_point_script(label: &str) -> String {
         q(label)
     )
 }
+
+/// A restore point before a change: if Windows can't make one, the change still goes ahead, and the output says so.
+pub fn restore_point_before(label: &str) -> String {
+    not_fatal(&restore_point_script(label))
+}
+
+fn not_fatal(restore_point: &str) -> String {
+    format!("try {{\n{restore_point}\n}} catch {{\n    Write-Output (\"{NO_RESTORE_POINT}: \" + $_.Exception.Message)\n}}")
+}
+
+/// How the output of a change starts a line when its restore point couldn't be made.
+pub const NO_RESTORE_POINT: &str = "No restore point was made";
 
 /// A check so argus notices if Windows turns the tweak back, built from the tweak's first value.
 pub fn check_toml(t: &Tweak) -> String {
@@ -1204,6 +1256,38 @@ mod tests {
         assert_eq!(key.get_value::<String, _>("On").unwrap(), "511");
         assert!(key.get_value::<String, _>("Missing").is_err());
         assert_eq!(state(tw), State::Off);
+    }
+
+    #[test]
+    fn undo_to_defaults_only_sets_the_bits_back() {
+        let (t, key) = TestKey::new("optbitsundo");
+        key.set_value("F", &"507").unwrap();
+        let tw = tweak(vec![Change { path: t.path(""), name: "F", value: Val::BitsOff { mask: 4, default: 510 } }]);
+        assert_eq!(state(tw), State::On);
+        assert!(!watchable(tw));
+        ok(&undo_script(&defaults(tw)));
+        assert_eq!(key.get_value::<String, _>("F").unwrap(), "511", "the feature's own on bit stays on");
+        assert_eq!(state(tw), State::Off);
+    }
+
+    #[test]
+    fn a_refused_value_is_named_in_the_error() {
+        let tw = tweak(vec![Change { path: r"HKXX\Nowhere", name: "Blocked it's", value: Val::Dword(1) }]);
+        let text = crate::fix::run_wrapped(&apply_script(tw));
+        assert!(text.starts_with("FAILED: Blocked it's: "), "{text}");
+        assert_eq!(protected_setting("widgets").map(|p| p.1), Some("ms-settings:taskbar"));
+        assert!(TWEAKS.iter().filter(|t| protected_setting(t.id).is_some()).count() >= 1);
+    }
+
+    #[test]
+    fn a_failed_restore_point_doesnt_stop_the_change() {
+        // A stand-in for Checkpoint-Computer failing, so the test never makes a real restore point when run as admin.
+        let (t, key) = TestKey::new("optrp");
+        let tw = tweak(vec![Change { path: t.path(""), name: "V", value: Val::Dword(1) }]);
+        let text = crate::fix::run_wrapped(&format!("{}\n{}", not_fatal("throw 'Attempted to perform an unauthorized operation.'"), apply_script(tw)));
+        assert!(text.starts_with("OK") && text.contains(&format!("{NO_RESTORE_POINT}: Attempted to perform an unauthorized operation.")), "{text}");
+        assert_eq!(key.get_value::<u32, _>("V").unwrap(), 1, "the change went ahead");
+        assert!(restore_point_before("x").contains("Checkpoint-Computer"));
     }
 
     #[test]

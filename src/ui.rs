@@ -943,7 +943,10 @@ impl App {
                         }
                     }
                     self.say(match r {
-                        Ok(_) => format!("{name}: done."),
+                        Ok(out) => match out.lines().find(|l| l.starts_with(optimize::NO_RESTORE_POINT)) {
+                            Some(l) => format!("{name}: done, but {}.", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
+                            None => format!("{name}: done."),
+                        },
                         Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.tweak_states = None;
@@ -1101,6 +1104,9 @@ impl App {
                             Ok(()) => {
                                 state::log("INFO", format!("Watching removed apps: {}", gone.join(", ")));
                                 self.cfg = config::load();
+                                // An app you once stopped watching is watched again now, however its old entry was written.
+                                let _ = state::update(|s| s.unwatched_apps.retain(|u| !gone.iter().any(|g| config::plain_part(u).eq_ignore_ascii_case(g))));
+                                self.reload_state();
                             }
                             Err(e) => self.toast(Some("remove-apps"), format!("Apps removed, but argus couldn't watch for them coming back: {e}"), true, None),
                         }
@@ -3924,7 +3930,12 @@ impl App {
             section_body(ui, |ui| {
                 for (t, st) in in_cat {
                     let saved = self.st.tweak_undo.get(t.id).cloned();
-                    let desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
+                    let mut desc = if t.caution.is_empty() { t.detail.to_string() } else { format!("{} {}", t.detail, t.caution) };
+                    // Windows refuses this write from other programs, so Apply could only fail; its own Settings page works.
+                    let blocked = optimize::protected_setting(t.id).filter(|_| *st != optimize::State::On && optimize::ucpd_active());
+                    if let Some((page, _)) = blocked {
+                        desc = format!("{desc} Windows protects this setting from other programs, so argus can't change it: use {page}.");
+                    }
                     let (label, color) = match st {
                         optimize::State::On => ("applied", fg()),
                         optimize::State::Partly => ("partly", signal()),
@@ -3950,7 +3961,8 @@ impl App {
                             } else if running_ids.contains(&format!("tweak-undo-{}", t.id)) {
                                 busy_note(ui, "undoing…");
                             }
-                            if *st != optimize::State::Off {
+                            // A power setting whose plan has no default of its own has nothing for Undo to go back to.
+                            if *st != optimize::State::Off && (saved.is_some() || t.power.is_none() || !optimize::defaults(t).is_empty()) {
                                 let hover = if saved.is_some() { "Puts back what you had before argus changed it" } else { "argus didn't make this change, so Undo sets it to Windows' default" };
                                 if !busy && text_button(ui, "Undo").on_hover_text(hover).clicked() {
                                     let (summary, values) = match &saved {
@@ -3968,7 +3980,11 @@ impl App {
                                 }
                                 ui.add_space(12.0);
                             }
-                            if *st != optimize::State::On && !busy && text_button(ui, "Apply").clicked() {
+                            if let Some((_, uri)) = blocked {
+                                if text_button(ui, "Open Settings").clicked() {
+                                    let _ = std::process::Command::new("explorer.exe").arg(uri).spawn();
+                                }
+                            } else if *st != optimize::State::On && !busy && text_button(ui, "Apply").clicked() {
                                 want = Some(Pending {
                                     id: format!("tweak-apply-{}", t.id),
                                     name: t.name.to_string(),
@@ -3978,7 +3994,7 @@ impl App {
                                     after: After::Optimize,
                                 });
                             }
-                            if *st == optimize::State::On {
+                            if *st == optimize::State::On && (optimize::watchable(t) || watched.iter().any(|w| *w == format!("tweak-{}", t.id))) {
                                 ui.add_space(12.0);
                                 if watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
                                     if text_button(ui, "Unwatch").on_hover_text("Removes the check; the setting stays as it is").clicked() {
@@ -5138,7 +5154,9 @@ impl App {
                 }
                 if let fix::Action::Script { script, admin: true } = &mut p.plan.action {
                     if restore_point {
-                        *script = format!("{}\n{script}", optimize::restore_point_script(&format!("argus: before {}", p.name)));
+                        *script = format!("{}\n{script}", optimize::restore_point_before(&format!("argus: before {}", p.name)));
+                        // Making a restore point can take minutes, and the wait also covers the admin prompt.
+                        p.wait_minutes = p.wait_minutes.max(15);
                     }
                 }
             }
