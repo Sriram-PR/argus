@@ -346,7 +346,7 @@ pub const TWEAKS: &[Tweak] = &[
         category: Category::Security,
         name: "Turn off LLMNR name lookups",
         detail: "Windows stops answering and asking for PC names on the local network through LLMNR, an old way of finding them that attackers on the same network can answer falsely to capture sign-in details. Microsoft is moving Windows to mDNS for this.",
-        caution: "On a home network, finding another PC or a NAS by its name may stop working if that device only answers LLMNR; its IP address still works. Applies to every account on this PC.",
+        caution: "On a home network, finding another PC or a NAS by its name may stop working if that device only answers LLMNR; its IP address still works. Applies to every account on this PC. Takes effect after a restart.",
         power: None,
         extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", name: "EnableMulticast", value: Val::Dword(0) }],
