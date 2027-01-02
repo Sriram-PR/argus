@@ -3195,9 +3195,14 @@ impl App {
         let mut close_left = false;
         let (mut remove_now, mut put_back) = (false, false);
         if let Some((p, found)) = &self.left_behind {
+            // A portable program may still be in use, so its list is what belongs to it, the program itself included.
+            let portable = self.left_behind_from == "portable";
             let note = match found {
+                None if portable => format!("Looking for what belongs to {}…", p.name),
                 None => format!("Looking for what {} left behind…", p.name),
+                Some(t) if t.is_empty() && portable => format!("argus found nothing it can tell belongs to {}.", p.name),
                 Some(t) if t.is_empty() => format!("{} left nothing behind that argus can tell is its own.", p.name),
+                Some(t) if portable => format!("{} thing{} belong{} to {}. Untick what you want to keep:", t.len(), if t.len() == 1 { "" } else { "s" }, if t.len() == 1 { "s" } else { "" }, p.name),
                 Some(t) => format!("{} left {} thing{} behind:", p.name, t.len(), if t.len() == 1 { "" } else { "s" }),
             };
             let working = self.is_running("remove-traces") || self.is_running("restore-traces");
@@ -3258,7 +3263,7 @@ impl App {
                 let admin = items.iter().any(|t| t.admin);
                 want = Some(Pending {
                     id: "remove-traces".into(),
-                    name: format!("Remove what {} left behind", p.name),
+                    name: if self.left_behind_from == "portable" { format!("Remove {} and what belongs to it", p.name) } else { format!("Remove what {} left behind", p.name) },
                     kind: "MAINT",
                     plan: fix::Plan {
                         summary: format!(
@@ -3313,7 +3318,7 @@ impl App {
         let mut unignore = false;
         if open {
             section_body(ui, |ui| {
-                ui.label(RichText::new("Programs you ran without installing them, from Downloads or a folder of their own, that left something behind: firewall rules, startup entries, tasks, services or AppData folders. Review shows what, to remove it with a backup.").color(dim()).size(12.5));
+                ui.label(RichText::new("Programs you ran without installing them, from Downloads or a folder of their own, that set something up outside their folder: firewall rules, startup entries, tasks, services, shortcuts or AppData folders. They may be ones you still use. Review shows what belongs to each, if you want to remove it with a backup; Ignore leaves one you keep out of the list.").color(dim()).size(12.5));
                 ui.add_space(6.0);
                 if self.left_behind_from == "portable" {
                     if let Some(p) = self.traces_block(ui) {
