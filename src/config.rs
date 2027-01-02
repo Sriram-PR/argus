@@ -236,6 +236,7 @@ pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
     Ok(backup)
 }
 
+#[derive(Clone)]
 pub struct Backup {
     pub path: PathBuf,
     pub when: Time,
@@ -318,12 +319,12 @@ pub fn plain_part(part: &str) -> String {
 fn merged_pattern(old: &str, add: &[String]) -> String {
     let mut parts: Vec<String> = old.split('|').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
     for a in add {
-        if parts.contains(a) {
+        if parts.iter().any(|p| p.eq_ignore_ascii_case(a)) {
             continue;
         }
         // Before whole-name parts, removing an app wrote it unanchored; upgrade that part in place.
         let bare = a.strip_prefix('^').and_then(|b| b.strip_suffix('$'));
-        match parts.iter_mut().find(|p| Some(p.as_str()) == bare) {
+        match parts.iter_mut().find(|p| bare.is_some_and(|b| p.eq_ignore_ascii_case(b))) {
             Some(p) => *p = a.clone(),
             None => parts.push(a.clone()),
         }
@@ -456,7 +457,7 @@ fn block_in(text: &str, id: &str) -> Option<String> {
 pub fn set_check_field(id: &str, key: &str, value: &toml::Value) -> Result<(), String> {
     let path = checks_file();
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let out = with_field(&text, id, key, value).ok_or_else(|| format!("{id} is no longer in checks.toml"))?;
+    let out = with_field(&text, id, key, value).ok_or_else(|| format!("{id} is no longer among your checks"))?;
     parse(&out)?;
     std::fs::write(&path, out).map_err(|e| e.to_string())
 }
@@ -804,6 +805,8 @@ mod tests {
     fn merged_pattern_dedupes_and_trims() {
         assert_eq!(merged_pattern("", &[name_pattern("A.B")]), r"^A\.B$");
         assert_eq!(merged_pattern(r" ^A\.B$ | | C ", &[name_pattern("A.B"), "C".into(), name_pattern("D+")]), r"^A\.B$|C|^D\+$");
+        assert_eq!(merged_pattern(r"^A\.B$", &[name_pattern("a.b")]), r"^A\.B$", "the same app in another case isn't added twice");
+        assert_eq!(merged_pattern(r"a\.b", &[name_pattern("A.B")]), r"^A\.B$", "an old unanchored part is upgraded whatever its case");
     }
 
     #[test]

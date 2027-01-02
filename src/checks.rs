@@ -241,6 +241,11 @@ pub fn current_expected(kind: &Kind) -> Option<(&'static str, toml::Value)> {
     }
 }
 
+/// Windows treats package names without regard to case, so the watch list does too.
+fn package_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern).case_insensitive(true).build()
+}
+
 fn service_start(name: &str) -> Option<String> {
     let path = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
     open_key(&path)?;
@@ -789,7 +794,7 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                 }
             }
         }
-        Kind::StoreAppsAbsent { pattern } => match (ctx.snap_part(|s| (&s.appx, &s.appx_error)), Regex::new(pattern)) {
+        Kind::StoreAppsAbsent { pattern } => match (ctx.snap_part(|s| (&s.appx, &s.appx_error)), package_regex(pattern)) {
             (_, Err(e)) => cant(format!("bad pattern: {e}")),
             (Err(e), _) => cant(format!("could not list Store apps: {e}")),
             (Ok(a), _) if a.len() < 10 => cant(format!("only {} Store apps listed", a.len())),
@@ -886,7 +891,7 @@ fn new_startup_and_apps(known_startup: &[String], known_apps: &[String], startup
 /// Watched removed apps that Windows or the Store put back, from AppX deployment events. None when the
 /// pattern isn't a valid regex; an empty pattern watches nothing.
 fn removed_app_findings(evts: &[Event], pattern: &str) -> Option<Vec<String>> {
-    let re = Regex::new(pattern).ok()?;
+    let re = package_regex(pattern).ok()?;
     let mut findings = vec![];
     let op_re = Regex::new(r"Deployment (\w+) operation").unwrap();
     let pkg_re = Regex::new(r"Package ([^ ]+)").unwrap();
@@ -1512,6 +1517,7 @@ mod tests {
         let kind = |p: &str| Kind::StoreAppsAbsent { pattern: p.into() };
         assert_eq!(eval(kind(r"Microsoft\.Copilot"), snap(list.clone()), &[]), (Status::Changed, "back: Microsoft.Copilot".into(), vec!["Microsoft.Copilot".into()]));
         assert_eq!(eval(kind("Teams"), snap(list.clone()), &[]).0, Status::Ok);
+        assert_eq!(eval(kind(r"^microsoft\.copilot$"), snap(list.clone()), &[]).0, Status::Changed, "package names match whatever the case");
         // A short list means Get-AppxPackage failed quietly; "none installed" would be a guess.
         list.truncate(9);
         assert_eq!(eval(kind("Teams"), snap(list), &[]), (Status::CantCheck, "only 9 Store apps listed".into(), vec![]));
