@@ -14,6 +14,7 @@ mod config;
 mod cpu;
 mod fix;
 mod game;
+mod harmful;
 mod gpu;
 mod keys;
 mod leftovers;

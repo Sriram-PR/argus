@@ -139,7 +139,7 @@ fn without_pair(text: &str, key: &str) -> String {
 
 const POWER: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Power";
 
-fn active_scheme() -> Option<String> {
+pub(crate) fn active_scheme() -> Option<String> {
     match checks::reg_read(&format!(r"{POWER}\User\PowerSchemes"), "ActivePowerScheme")? {
         checks::RegVal::Text(t) => Some(t),
         _ => None,
@@ -159,7 +159,7 @@ fn int(v: Option<checks::RegVal>) -> Option<u32> {
 }
 
 /// The active plan's battery value, or the plan's default when it was never changed.
-fn power_dc(p: &Power) -> Option<u32> {
+pub(crate) fn power_dc(p: &Power) -> Option<u32> {
     int(checks::reg_read(&power_path(p)?, "DCSettingIndex")).or_else(|| power_default(p))
 }
 

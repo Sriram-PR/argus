@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, leftovers, maint, optimize, portable, programs, setup, startup, temp, traces, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, temp, traces, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -539,6 +539,7 @@ pub struct App {
     /// The welcome's choices: preset, Start with Windows, notifications, Start menu shortcut.
     welcome: (&'static str, bool, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
+    harmful: Option<(Instant, Vec<harmful::Found>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
     edit_check: Option<EditCheck>,
@@ -638,6 +639,7 @@ impl App {
             remove_confirm: None,
             welcome: ("common", true, true, true),
             tweak_states: None,
+            harmful: None,
             startup: None,
             add_check: None,
             edit_check: None,
@@ -954,6 +956,7 @@ impl App {
                         Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
                     self.tweak_states = None;
+                    self.harmful = None;
                     self.startup = None;
                 }
                 After::Activity => match r {
@@ -3990,7 +3993,68 @@ impl App {
                 .wrap(),
         );
         ui.add_space(10.0);
+        self.harmful_section(ui);
         self.tweak_sections(ui, &optimize::Category::ALL);
+    }
+
+    /// Settings other tuning tools and guides often change that are worth putting back, each with a Fix.
+    fn harmful_section(&mut self, ui: &mut egui::Ui) {
+        if self.harmful.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
+            self.harmful = Some((Instant::now(), harmful::scan()));
+        }
+        let Some((_, found)) = &self.harmful else { return };
+        let summary = match found.len() {
+            0 => "nothing found".to_string(),
+            1 => "1 found".to_string(),
+            n => format!("{n} found"),
+        };
+        let (open, _) = section_row(ui, &mut self.open_sections, "tweaks-harmful", "Worth undoing", &summary, if found.is_empty() { dim() } else { signal() }, None);
+        if !open {
+            return;
+        }
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let running: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
+        let mut want: Option<Pending> = None;
+        section_body(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new("Settings that tuning tools and guides often change, which make Windows slower, less safe or use more power. Fix puts back Windows' default.").color(dim()).size(12.5)).wrap());
+            ui.add_space(6.0);
+            let rows = found.iter().map(|f| (f.id, f.title, f.detail.clone(), Some(f))).chain(std::iter::once((
+                "boot",
+                "Debugging-only timer options at startup",
+                format!("Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.", harmful::BOOT_OPTIONS.join(", ")),
+                None,
+            )));
+            for (id, title, detail, f) in rows {
+                hover_block(ui, egui::Id::unique(("harmful", id)), |row| {
+                    let w = row.available_width();
+                    fixed(row, (w - 260.0).max(120.0), |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(title).color(fg()));
+                            ui.add(egui::Label::new(RichText::new(&detail).color(dim()).size(12.5)).wrap());
+                        });
+                    });
+                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let pid = format!("harmful-{id}");
+                        if running.contains(&pid) {
+                            busy_note(ui, "working…");
+                        } else if !busy && text_button(ui, if f.is_some() { "Fix" } else { "Check" }).clicked() {
+                            let (script, admin, when) = match f {
+                                Some(f) => (f.fix.clone(), f.admin, f.when),
+                                None => (harmful::boot_script(), true, None),
+                            };
+                            let summary = match f {
+                                Some(_) => format!("Puts back Windows' default. {detail}{}", when.map(|w| format!(" {w}")).unwrap_or_default()),
+                                None => "Lists the PC's boot options and removes any of the debugging-only timer ones that are set. Nothing else is changed; a removal takes effect after a restart.".into(),
+                            };
+                            want = Some(Pending { id: pid, name: title.to_string(), kind: "MAINT", plan: fix::Plan { summary, action: fix::Action::Script { script, admin } }, wait_minutes: 5, after: After::Optimize });
+                        }
+                    });
+                });
+            }
+        });
+        if want.is_some() {
+            self.pending = want;
+        }
     }
 
     /// A folding section per category with each tweak's state, Apply, Undo and Watch.
