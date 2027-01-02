@@ -241,7 +241,8 @@ pub fn full_scan_script() -> String {
     "Start-MpScan -ScanType FullScan\n'full scan finished'".into()
 }
 pub fn definitions_script() -> String {
-    "$before = (Get-MpComputerStatus).AntivirusSignatureVersion\nUpdate-MpSignature\n$after = (Get-MpComputerStatus).AntivirusSignatureVersion\nif ($after -eq $before) { \"already the newest ($after)\" } else { \"updated from $before to $after\" }".into()
+    // The version reads only describe the result, so failing to read one never stops or fails the update.
+    "$before = try { (Get-MpComputerStatus).AntivirusSignatureVersion } catch { $null }\nUpdate-MpSignature\n$after = try { (Get-MpComputerStatus).AntivirusSignatureVersion } catch { $null }\nif (-not $before -or -not $after) { 'definitions updated' } elseif ($after -eq $before) { \"already the newest ($after)\" } else { \"updated from $before to $after\" }".into()
 }
 
 /// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.

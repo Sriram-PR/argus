@@ -48,7 +48,8 @@ pub fn reg_needs_admin(path: &str) -> bool {
 pub fn remove_store_apps_script(names: &[String]) -> String {
     let names = names.iter().map(|n| q(n)).collect::<Vec<_>>().join(", ");
     format!(
-        "foreach ($n in @({names})) {{\n    Get-AppxPackage -AllUsers -Name $n | Remove-AppxPackage -AllUsers\n    Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n | Remove-AppxProvisionedPackage -Online -AllUsers | Out-Null\n    \"removed $n\"\n}}"
+        // Each app on its own, and the default-apps step apart from the removal, so one refusal doesn't undo the report of the rest.
+        "$failed = @()\nforeach ($n in @({names})) {{\n    try {{\n        Get-AppxPackage -AllUsers -Name $n | Remove-AppxPackage -AllUsers\n    }} catch {{\n        $failed += \"${{n}}: $($_.Exception.Message)\"\n        continue\n    }}\n    try {{\n        Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n | Remove-AppxProvisionedPackage -Online -AllUsers | Out-Null\n        \"removed $n\"\n    }} catch {{\n        \"removed $n, but not from the default apps for new accounts: $($_.Exception.Message)\"\n    }}\n}}\nif ($failed) {{ throw ('not removed: ' + ($failed -join '; ')) }}"
     )
 }
 
@@ -132,7 +133,13 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
         Kind::ProgramsAbsent { .. } => {
             Plan { summary: format!("Opens Settings > Apps > Installed apps so you can uninstall: {}.", result.items.join(", ")), action: Action::Open { target: "ms-settings:appsfeatures".into() } }
         }
-        Kind::ProcessAbsent { process } => Plan { summary: format!("Closes {process}.exe (it doesn't uninstall it)."), action: script(format!("Stop-Process -Name {} -Force", q(process)), false) },
+        Kind::ProcessAbsent { process } => Plan {
+            summary: format!("Closes {process}.exe (it doesn't uninstall it)."),
+            action: script(
+                format!("Stop-Process -Name {p} -Force -ErrorAction SilentlyContinue\nif (Get-Process -Name {p} -ErrorAction SilentlyContinue) {{ throw 'it is still running' }}", p = q(process)),
+                false,
+            ),
+        },
         Kind::DiskFree { drive, .. } => Plan { summary: format!("Opens Settings > System > Storage to see what's using {drive}."), action: Action::Open { target: "ms-settings:storagesense".into() } },
         Kind::TasksAbsent { .. } | Kind::KnownFolder { .. } | Kind::JsonFlag { .. } => return None,
     };
@@ -154,7 +161,11 @@ pub fn combine(fixes: &[(String, Plan)]) -> Option<Plan> {
     }
     let mut script = String::from("$failed = @()\n");
     for (name, body, _) in &scripts {
-        script += &format!("\n# {name}\ntry {{\n    & {{\n{body}\n    }} | Out-Null\n    \"fixed: \" + {n}\n}} catch {{\n    $failed += {n} + ': ' + $_.Exception.Message\n}}\n", n = q(name));
+        // A program a fix ran failing isn't a PowerShell error, so its exit code is checked here, per fix.
+        script += &format!(
+            "\n# {name}\ntry {{\n    & {{\n{body}\n    }} | Out-Null\n    if ($global:LASTEXITCODE) {{ $c = $global:LASTEXITCODE; $global:LASTEXITCODE = 0; throw \"exit code $c\" }}\n    \"fixed: \" + {n}\n}} catch {{\n    $global:LASTEXITCODE = 0\n    $failed += {n} + ': ' + $_.Exception.Message\n}}\n",
+            n = q(name)
+        );
     }
     script += "\nif ($failed) { throw ($failed -join '; ') }";
     let names = scripts.iter().map(|(n, _, _)| n.as_str()).collect::<Vec<_>>().join(", ");
@@ -318,6 +329,26 @@ fn run_elevated(file: &str, params: &str, deadline: std::time::Instant, mut tick
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parses(script: &str) {
+        let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e) {{ throw ($e -join '; ') }}", q(script));
+        assert_eq!(run_wrapped(&check), "OK", "{script}");
+    }
+
+    #[test]
+    fn store_app_removal_parses_and_combined_fixes_name_a_failing_program() {
+        parses(&remove_store_apps_script(&["A.B".into(), "it's".into()]));
+        let fixes = vec![
+            ("Bad".to_string(), Plan { summary: String::new(), action: Action::Script { script: "cmd.exe /c exit 3".into(), admin: false } }),
+            ("Good".to_string(), Plan { summary: String::new(), action: Action::Script { script: "'ok'".into(), admin: false } }),
+        ];
+        let text = run_wrapped(&match combine(&fixes).unwrap().action {
+            Action::Script { script, .. } => script,
+            Action::Open { .. } => unreachable!(),
+        });
+        assert!(text.starts_with("FAILED: Bad: exit code 3"), "{text}");
+        assert!(!text.contains("Good:"), "the other fix still ran fine: {text}");
+    }
     use crate::state::Status;
     use winreg::enums::HKEY_CURRENT_USER;
 

@@ -79,7 +79,8 @@ pub fn user_script() -> String {
 pub fn system_script() -> String {
     let win = windows_dir().display().to_string().replace('\'', "''");
     format!(
-        "Stop-Service wuauserv -Force -ErrorAction SilentlyContinue\n{}\nStart-Service wuauserv -ErrorAction SilentlyContinue",
+        // Windows Update starts again whatever happens while its folder is emptied.
+        "Stop-Service wuauserv -Force -ErrorAction SilentlyContinue\ntry {{\n{}\n}} finally {{\n    Start-Service wuauserv -ErrorAction SilentlyContinue\n}}",
         clean(&format!("'{win}\\Temp', '{win}\\SoftwareDistribution\\Download'"))
     )
 }
@@ -131,6 +132,9 @@ mod tests {
         let win = super::windows_dir().display().to_string();
         let s = super::system_script();
         assert!(s.contains(&format!("foreach ($f in @('{win}\\Temp', '{win}\\SoftwareDistribution\\Download'))")), "{s}");
-        assert!(s.starts_with("Stop-Service wuauserv") && s.ends_with("Start-Service wuauserv -ErrorAction SilentlyContinue"), "Windows Update is started again: {s}");
+        assert!(
+            s.starts_with("Stop-Service wuauserv") && s.contains("} finally {\n    Start-Service wuauserv -ErrorAction SilentlyContinue\n}"),
+            "Windows Update is started again, whatever happens: {s}"
+        );
     }
 }

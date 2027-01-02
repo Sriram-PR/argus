@@ -369,7 +369,7 @@ fn remove_one(t: &Trace) -> String {
             p = q(&t.path)
         ),
         Kind::Shortcut => {
-            let approved = approved_for(&t.id).map(|(k, n)| format!("\n$ak = {k}; $an = {n}\n$av = (Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue).GetValue($an)\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $an; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $an; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}", k = q(&ps_reg(&k)), n = q(&n))).unwrap_or_default();
+            let approved = approved_for(&t.id).map(|(k, n)| format!("\n$ak = {k}; $an = {n}\n$ai = Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue; $av = if ($ai) {{ $ai.GetValue($an) }}\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $an; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $an; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}", k = q(&ps_reg(&k)), n = q(&n))).unwrap_or_default();
             let menus = start_menus().iter().map(|m| q(m)).collect::<Vec<_>>().join(", ");
             format!(
                 "$p = {p}\n[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')\n$done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $p }}){approved}\n# A Start menu folder the shortcut leaves empty goes too, but never the Start menu itself.\n$parent = Split-Path -LiteralPath $p\nif ((@({menus}) -notcontains $parent.TrimEnd('\\').ToLower()) -and (@({menus}) | Where-Object {{ $parent.ToLower().StartsWith($_ + '\\') }}) -and -not (Get-ChildItem -LiteralPath $parent -Force)) {{\n    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($parent, 'OnlyErrorDialogs', 'SendToRecycleBin')\n    $done.Add([pscustomobject]@{{ kind = 'Recycled'; path = $parent }})\n}}",
@@ -380,7 +380,7 @@ fn remove_one(t: &Trace) -> String {
             let (hive, name) = t.id.split_once('\\').unwrap_or(("HKCU", &t.id));
             let (run, approved) = crate::checks::run_key(hive);
             format!(
-                "$k = {run}; $n = {n}\n$item = Get-Item -LiteralPath $k\n$done.Add([pscustomobject]@{{ kind = 'Value'; key = $k; name = $n; type = \"$($item.GetValueKind($n))\"; data = $item.GetValue($n, $null, 'DoNotExpandEnvironmentNames') }})\nRemove-ItemProperty -LiteralPath $k -Name $n\n$ak = {ak}\n$av = (Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue).GetValue($n)\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $n; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $n; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}",
+                "$k = {run}; $n = {n}\n$item = Get-Item -LiteralPath $k\n$done.Add([pscustomobject]@{{ kind = 'Value'; key = $k; name = $n; type = \"$($item.GetValueKind($n))\"; data = $item.GetValue($n, $null, 'DoNotExpandEnvironmentNames') }})\nRemove-ItemProperty -LiteralPath $k -Name $n\n$ak = {ak}\n$ai = Get-Item -LiteralPath $ak -ErrorAction SilentlyContinue; $av = if ($ai) {{ $ai.GetValue($n) }}\nif ($null -ne $av) {{ Remove-ItemProperty -LiteralPath $ak -Name $n; $done.Add([pscustomobject]@{{ kind = 'Value'; key = $ak; name = $n; type = 'Binary'; data = [Convert]::ToBase64String($av) }}) }}",
                 run = q(&ps_reg(run)),
                 n = q(name),
                 ak = q(&ps_reg(&approved))
@@ -409,7 +409,7 @@ fn remove_one(t: &Trace) -> String {
 /// put back goes to removed.json in `dir` as it happens, with restore.ps1 beside it.
 pub fn remove_script(items: &[Trace], dir: &std::path::Path) -> String {
     let mut s = format!(
-        "Add-Type -AssemblyName Microsoft.VisualBasic\n$dir = {d}\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\n$done = New-Object System.Collections.Generic.List[object]\n$failed = @()\nfunction Save-Done {{ ConvertTo-Json -InputObject $done.ToArray() -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'removed.json') -Encoding UTF8 }}\n# restore.ps1 first, so the backup can be put back even without argus.\n[IO.File]::WriteAllText((Join-Path $dir 'restore.ps1'), {r}, (New-Object System.Text.UTF8Encoding $true))\n",
+        "Add-Type -AssemblyName Microsoft.VisualBasic\n$dir = {d}\nNew-Item -ItemType Directory -Force -Path $dir | Out-Null\n$done = New-Object System.Collections.Generic.List[object]\n$failed = @()\nfunction Save-Done {{\n    # Retried, since an indexer or antivirus may hold the file a moment; the record matters more than speed.\n    for ($t = 0; $t -lt 5; $t++) {{ try {{ ConvertTo-Json -InputObject $done.ToArray() -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'removed.json') -Encoding UTF8; return }} catch {{ Start-Sleep -Milliseconds 200 }} }}\n    ConvertTo-Json -InputObject $done.ToArray() -Depth 6 | Set-Content -LiteralPath (Join-Path $dir 'removed.json') -Encoding UTF8\n}}\n# restore.ps1 first, so the backup can be put back even without argus.\n[IO.File]::WriteAllText((Join-Path $dir 'restore.ps1'), {r}, (New-Object System.Text.UTF8Encoding $true))\n",
         d = q(&dir.display().to_string()),
         r = q(&restore_script(dir))
     );
@@ -435,12 +435,14 @@ $items = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
 [array]::Reverse($items)
 $left = New-Object System.Collections.Generic.List[object]
 $failed = @()
-$bin = (New-Object -ComObject Shell.Application).Namespace(10)
+$bin = $null
 foreach ($i in $items) {{
     try {{
         switch ($i.kind) {{
             'Recycled' {{
                 # The Recycle Bin shows a shortcut's name without .lnk, as Explorer does; its own file keeps it.
+                # Opened only for Recycle Bin items, so a shell that won't start can't block the registry and service ones.
+                if (-not $bin) {{ $bin = (New-Object -ComObject Shell.Application).Namespace(10) }}
                 $from = Split-Path -LiteralPath $i.path; $leaf = Split-Path -Leaf $i.path
                 $item = @($bin.Items() | Where-Object {{ $_.ExtendedProperty('System.Recycle.DeletedFrom') -eq $from -and ($_.Name -eq $leaf -or ($_.Name + [IO.Path]::GetExtension($_.Path)) -eq $leaf) }}) | Select-Object -Last 1
                 if (-not $item) {{ throw 'not in the Recycle Bin any more' }}
@@ -706,6 +708,19 @@ mod tests {
     #[test]
     fn tasks_come_back_as_they_were() {
         let folder = format!(r"\argus-test-{}\", std::process::id());
+        // Deleted when the test ends, even when an assertion fails first.
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let f = &self.0;
+                crate::fix::run_wrapped(&format!(
+                    "Unregister-ScheduledTask -TaskPath {} -TaskName 'Acme Update' -Confirm:$false -ErrorAction SilentlyContinue\n$s = New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $s.GetFolder('\\').DeleteFolder({}, 0) }} catch {{ }}",
+                    q(f),
+                    q(f.trim_matches('\\'))
+                ));
+            }
+        }
+        let _cleanup = Cleanup(folder.clone());
         let make = format!(
             "$a = New-ScheduledTaskAction -Execute 'C:\\Acme\\acme.exe' -Argument '--update'\n$t = New-ScheduledTaskTrigger -Once -At '2099-01-01T00:00:00'\nRegister-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' -Action $a -Trigger $t -Description 'kept' | Out-Null\nDisable-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' | Out-Null",
             f = q(&folder)
@@ -724,8 +739,6 @@ Disabled|kept|C:\Acme\acme.exe --update"
                 )
             },
         );
-        let cleanup = format!("Unregister-ScheduledTask -TaskPath {f} -TaskName 'Acme Update' -Confirm:$false -ErrorAction SilentlyContinue\n$s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\\').DeleteFolder({n}, 0)", f = q(&folder), n = q(folder.trim_matches('\\')));
-        crate::fix::run_wrapped(&cleanup);
     }
 
     /// Needs admin, so run by hand from an admin terminal:
