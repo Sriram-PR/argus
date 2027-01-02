@@ -85,14 +85,21 @@ fn power_path(p: &Power) -> Option<String> {
     Some(format!(r"{POWER}\User\PowerSchemes\{}\{}\{}", active_scheme()?, p.subgroup, p.setting))
 }
 
-/// The active plan's battery value, or the plan's default when it was never changed.
-fn power_dc(p: &Power) -> Option<u32> {
-    let int = |v: Option<checks::RegVal>| match v {
+fn int(v: Option<checks::RegVal>) -> Option<u32> {
+    match v {
         Some(checks::RegVal::Int(n)) => Some(n as u32),
         _ => None,
-    };
-    int(checks::reg_read(&power_path(p)?, "DCSettingIndex"))
-        .or_else(|| int(checks::reg_read(&format!(r"{POWER}\PowerSettings\{}\{}\DefaultPowerSchemeValues\{}", p.subgroup, p.setting, active_scheme()?), "DcSettingIndex")))
+    }
+}
+
+/// The active plan's battery value, or the plan's default when it was never changed.
+fn power_dc(p: &Power) -> Option<u32> {
+    int(checks::reg_read(&power_path(p)?, "DCSettingIndex")).or_else(|| power_default(p))
+}
+
+/// The battery value the active plan comes with.
+fn power_default(p: &Power) -> Option<u32> {
+    int(checks::reg_read(&format!(r"{POWER}\PowerSettings\{}\{}\DefaultPowerSchemeValues\{}", p.subgroup, p.setting, active_scheme()?), "DcSettingIndex"))
 }
 
 /// powercfg reports failure only through its exit code, which PowerShell doesn't treat as an error.
@@ -431,6 +438,68 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
         .collect()
 }
 
+/// A value as a fresh Windows has it.
+enum Fresh {
+    Absent,
+    Is(Val),
+}
+
+/// Windows' own default for each value a tweak sets, for Undo on a setting argus didn't change.
+/// Values a fresh Windows doesn't have but treats as on get 1, what their Settings switch stores when turned on.
+fn fresh(name: &str) -> Option<Fresh> {
+    use Fresh::*;
+    const ON: Fresh = Is(Val::Dword(1));
+    Some(match name {
+        "EnableTransparency" | "TaskbarAnimations" | "TailoredExperiencesWithDiagnosticDataEnabled" | "SilentInstalledAppsEnabled" | "RotatingLockScreenOverlayEnabled" => ON,
+        // Advertising ID: what Windows setup writes when its privacy choices are left on.
+        "Enabled" => ON,
+        // Sources disagree on Game Bar's defaults; 1 is what its own switches store when on, and doesn't start background recording.
+        "GameDVR_Enabled" | "AppCaptureEnabled" => ON,
+        "SubscribedContent-338393Enabled"
+        | "SubscribedContent-353694Enabled"
+        | "SubscribedContent-353696Enabled"
+        | "SubscribedContent-338389Enabled"
+        | "SubscribedContent-310093Enabled"
+        | "SubscribedContent-338387Enabled" => ON,
+        "Start_IrisRecommendations" | "Start_AccountNotifications" | "ShowSyncProviderNotifications" | "ScoobeSystemSettingEnabled" | "IsDynamicSearchBoxEnabled" | "OptedIn" => ON,
+        "MinAnimate" | "MouseSpeed" => Is(Val::Text("1")),
+        "MouseThreshold1" => Is(Val::Text("6")),
+        "MouseThreshold2" => Is(Val::Text("10")),
+        "TaskbarEndTask" | "GlobalUserDisabled" | "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}" => Absent,
+        // Policies: not set on a fresh Windows.
+        "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
+        "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
+        _ => return None,
+    })
+}
+
+fn saved_value(v: Val) -> SavedValue {
+    match v {
+        Val::Dword(n) => SavedValue { kind: 4, bytes: n.to_le_bytes().to_vec() },
+        Val::Text(t) => SavedValue { kind: 1, bytes: t.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect() },
+    }
+}
+
+/// Windows' defaults in the shape Undo takes, for a tweak argus has no earlier values for.
+pub fn defaults(t: &Tweak) -> Vec<Saved> {
+    if let Some(p) = &t.power {
+        return power_default(p)
+            .map(|v| Saved { path: format!("powercfg:{}:{}", p.subgroup, p.setting), name: t.name.to_string(), value: Some(saved_value(Val::Dword(v))), key_existed: true, created_from: None })
+            .into_iter()
+            .collect();
+    }
+    t.changes
+        .iter()
+        .filter_map(|c| {
+            let value = match fresh(c.name)? {
+                Fresh::Absent => None,
+                Fresh::Is(v) => Some(saved_value(v)),
+            };
+            Some(Saved { path: c.path.to_string(), name: c.name.to_string(), value, key_existed: true, created_from: None })
+        })
+        .collect()
+}
+
 /// The highest key on `path` that doesn't exist yet, which creating `path` would create; None if it exists.
 fn topmost_missing(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
     if exists(path) {
@@ -656,6 +725,38 @@ mod tests {
             assert_eq!(places.iter().filter(|p| **p).count(), 1, "{}", t.id);
         }
         assert!(TWEAKS.iter().filter(|t| Category::BLOAT.contains(&t.category)).count() >= 10);
+    }
+
+    #[test]
+    fn every_value_has_a_windows_default_and_undoing_to_it_turns_the_tweak_off() {
+        for t in TWEAKS {
+            for c in t.changes {
+                assert!(fresh(c.name).is_some(), "{}: no default for {}", t.id, c.name);
+                if let Some(Fresh::Is(v)) = fresh(c.name) {
+                    let same = match (v, c.value) {
+                        (Val::Dword(a), Val::Dword(b)) => a == b,
+                        (Val::Text(a), Val::Text(b)) => a == b,
+                        _ => false,
+                    };
+                    assert!(!same, "{}: the default of {} is what the tweak sets", t.id, c.name);
+                }
+            }
+            assert_eq!(defaults(t).len(), t.changes.len().max(t.power.is_some() as usize), "{}", t.id);
+        }
+    }
+
+    #[test]
+    fn undo_to_defaults_sets_or_removes_each_value() {
+        let (t, key) = TestKey::new("optdefaults");
+        let path = t.path("");
+        let tw = tweak(vec![Change { path, name: "MouseThreshold1", value: Val::Text("0") }, Change { path, name: "DisableAIFeatures", value: Val::Dword(1) }]);
+        ok(&apply_script(tw));
+        assert_eq!(state(tw), State::On);
+        ok(&undo_script(&defaults(tw)));
+        assert_eq!(key.get_value::<String, _>("MouseThreshold1").unwrap(), "6");
+        assert!(key.get_value::<u32, _>("DisableAIFeatures").is_err());
+        assert!(key.open_subkey("").is_ok(), "the key stays");
+        assert_eq!(state(tw), State::Off);
     }
 
     #[test]

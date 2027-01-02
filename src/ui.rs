@@ -3665,16 +3665,18 @@ impl App {
                             } else if running_ids.contains(&format!("tweak-undo-{}", t.id)) {
                                 busy_note(ui, "undoing…");
                             }
-                            if *st != optimize::State::Off && saved.is_some() {
-                                if !busy && text_button(ui, "Undo").clicked() {
+                            if *st != optimize::State::Off {
+                                let hover = if saved.is_some() { "Puts back what you had before argus changed it" } else { "argus didn't make this change, so Undo sets it to Windows' default" };
+                                if !busy && text_button(ui, "Undo").on_hover_text(hover).clicked() {
+                                    let (summary, values) = match &saved {
+                                        Some(v) => ("Puts back the values from before argus first changed them.", v.clone()),
+                                        None => ("argus didn't make this change, so it has nothing earlier to put back. This sets each value to what a fresh Windows has.", optimize::defaults(t)),
+                                    };
                                     want = Some(Pending {
                                         id: format!("tweak-undo-{}", t.id),
                                         name: format!("Undo {}", t.name),
                                         kind: "MAINT",
-                                        plan: fix::Plan {
-                                            summary: "Puts back the values from before argus first changed them.".into(),
-                                            action: fix::Action::Script { script: optimize::undo_script(saved.as_deref().unwrap_or_default()), admin: t.admin() },
-                                        },
+                                        plan: fix::Plan { summary: summary.into(), action: fix::Action::Script { script: optimize::undo_script(&values), admin: t.admin() } },
                                         wait_minutes: 5,
                                         after: After::Optimize,
                                     });
