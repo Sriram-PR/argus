@@ -925,6 +925,16 @@ fn removed_app_findings(evts: &[Event], pattern: &str) -> Option<Vec<String>> {
     Some(findings)
 }
 
+/// "Name: detail", except for a name that ends in a colon itself, like "Enough free space on C:", which would
+/// read "C:: 30 GB free"; that one gets its detail in brackets.
+fn labeled(name: &str, detail: &str) -> String {
+    if name.ends_with(':') {
+        format!("{name} ({detail})")
+    } else {
+        format!("{name}: {detail}")
+    }
+}
+
 /// Log lines for checks whose status moved since the last run.
 struct Transitions {
     changed: Vec<String>,
@@ -939,7 +949,7 @@ fn transitions(results: &[CheckResult], st: &state::AppState, names: &dyn Fn(&st
     for r in results {
         let was = st.result(&r.id).map(|p| p.status);
         let muted = st.is_muted(&r.id);
-        let label = format!("{}: {}", names(&r.id), r.detail);
+        let label = labeled(&names(&r.id), &r.detail);
         if was != Some(r.status) {
             match r.status {
                 Status::Changed => {
@@ -955,7 +965,8 @@ fn transitions(results: &[CheckResult], st: &state::AppState, names: &dyn Fn(&st
                     }
                 }
                 Status::Ok if was.is_some() => {
-                    t.resolved.push(format!("{}: back to normal ({})", names(&r.id), r.detail));
+                    let n = names(&r.id);
+                    t.resolved.push(format!("{n}{} back to normal ({})", if n.ends_with(':') { "" } else { ":" }, r.detail));
                 }
                 Status::Ok => {}
             }
@@ -1616,6 +1627,12 @@ mod tests {
         assert_eq!(eval(Kind::Service { service: "argus-no-such-service".into(), start: "Disabled".into() }, none(), &[]).0, Status::CantCheck);
         assert_eq!(eval(Kind::DiskFree { drive: "argus-no-drive:".into(), min_gb: 1 }, none(), &[]).0, Status::CantCheck);
         assert_eq!(eval(Kind::KnownFolder { value: "argus-no-such-folder".into(), expected: "x".into() }, none(), &[]).0, Status::CantCheck);
+    }
+
+    #[test]
+    fn a_name_ending_in_a_colon_gets_no_second_one() {
+        assert_eq!(labeled("Enough free space on C:", "30 GB free, below 50 GB"), "Enough free space on C: (30 GB free, below 50 GB)");
+        assert_eq!(labeled("OneDrive not running", "running"), "OneDrive not running: running");
     }
 
     #[test]
