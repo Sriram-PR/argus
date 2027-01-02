@@ -22,6 +22,7 @@ fn split_hive(path: &str) -> Option<(RegKey, String)> {
     let (hive, rest) = p.split_once('\\').unwrap_or((p.as_str(), ""));
     let key = match hive.to_ascii_uppercase().as_str() {
         "HKLM" | "HKEY_LOCAL_MACHINE" => RegKey::predef(HKEY_LOCAL_MACHINE),
+        "HKU" | "HKEY_USERS" => RegKey::predef(HKEY_USERS),
         "HKCU" | "HKEY_CURRENT_USER" => RegKey::predef(HKEY_CURRENT_USER),
         _ => return None,
     };

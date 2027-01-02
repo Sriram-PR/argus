@@ -981,6 +981,12 @@ impl App {
                             self.app_updates_job = Some(spawn_job(ctx, winget::list));
                         }
                     }
+                    if id == "repair-windows" {
+                        self.say(match &r {
+                            Ok(out) => format!("{name}: {}", maint::repair_result(out)),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
+                        });
+                    }
                     if id.starts_with("temp-") {
                         self.say(match &r {
                             Ok(out) => format!("{name}: {}. Files in use or changed in the last day were kept.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
@@ -2304,6 +2310,33 @@ impl App {
                         ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(dim()));
                     }
                 }
+            });
+        }
+
+        let repairing = self.is_running("repair-windows");
+        let (open, act) =
+            section_row(ui, &mut self.open_sections, "repair", "Windows files", "Checks Windows' own files and repairs damaged ones", dim(), Some(if repairing { "repairing…" } else { "Repair" }));
+        if act && !repairing {
+            want = Some(Pending {
+                id: "repair-windows".into(),
+                name: "Repair Windows files".into(),
+                kind: "MAINT",
+                plan: fix::Plan {
+                    summary: "Runs Microsoft's repair for Windows' own files: DISM first restores Windows' store of system files, getting what it needs from Windows Update (so it needs the internet), then System File Checker replaces any damaged files from it. It changes only files that fail the check, so it's safe on a healthy PC. It can take a while; keep the PC on.".into(),
+                    action: fix::Action::Script { script: maint::repair_script(), admin: true },
+                },
+                wait_minutes: 120,
+                after: After::RefreshMaint,
+            });
+        }
+        if open {
+            section_body(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Use this when Windows behaves oddly, say apps or settings failing to open. It needs admin and the internet, and argus says afterwards whether anything was found and whether Windows needs a restart.").color(dim()).size(12.5),
+                    )
+                    .wrap(),
+                );
             });
         }
 
@@ -3993,7 +4026,12 @@ impl App {
                     if let Some((page, _)) = blocked {
                         desc = format!("{desc} Windows protects this setting from other programs, so argus can't change it: use {page}.");
                     }
+                    let pointless = optimize::not_applicable(t.id).filter(|_| *st == optimize::State::Off);
+                    if let Some(why) = pointless {
+                        desc = format!("{desc} {why}");
+                    }
                     let (label, color) = match st {
+                        optimize::State::Off if optimize::not_applicable(t.id).is_some() => ("not applicable", dim()),
                         optimize::State::On => ("applied", fg()),
                         optimize::State::Partly => ("partly", signal()),
                         optimize::State::Off => ("not applied", dim()),
@@ -4045,7 +4083,7 @@ impl App {
                                 if text_button(ui, "Open Settings").clicked() {
                                     let _ = std::process::Command::new("explorer.exe").arg(uri).spawn();
                                 }
-                            } else if *st != optimize::State::On && !busy && text_button(ui, "Apply").clicked() {
+                            } else if *st != optimize::State::On && pointless.is_none() && !busy && text_button(ui, "Apply").clicked() {
                                 want = Some(Pending {
                                     id: format!("tweak-apply-{}", t.id),
                                     name: t.name.to_string(),

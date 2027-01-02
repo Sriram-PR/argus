@@ -27,6 +27,7 @@ fn split_hive(reg: &str) -> (String, String) {
     let hive = match hive.to_ascii_uppercase().as_str() {
         "HKEY_LOCAL_MACHINE" => "HKLM".to_string(),
         "HKEY_CURRENT_USER" => "HKCU".to_string(),
+        "HKEY_USERS" => "HKU".to_string(),
         h => h.to_string(),
     };
     (hive, rest.to_string())
@@ -41,7 +42,8 @@ fn ps_path(reg: &str) -> String {
 /// Windows lets an account read but not change.
 pub fn reg_needs_admin(path: &str) -> bool {
     let (hive, rest) = split_hive(path);
-    hive == "HKLM" || (hive == "HKCU" && rest.to_ascii_uppercase().starts_with(r"SOFTWARE\POLICIES"))
+    // HKU is other accounts' settings, such as the sign-in screen's under .DEFAULT.
+    hive == "HKLM" || hive == "HKU" || (hive == "HKCU" && rest.to_ascii_uppercase().starts_with(r"SOFTWARE\POLICIES"))
 }
 
 /// Removes Store apps for every account and from the default apps new accounts get. Needs admin.

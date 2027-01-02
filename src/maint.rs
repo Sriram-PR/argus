@@ -245,6 +245,53 @@ pub fn definitions_script() -> String {
     "$before = try { (Get-MpComputerStatus).AntivirusSignatureVersion } catch { $null }\nUpdate-MpSignature\n$after = try { (Get-MpComputerStatus).AntivirusSignatureVersion } catch { $null }\nif (-not $before -or -not $after) { 'definitions updated' } elseif ($after -eq $before) { \"already the newest ($after)\" } else { \"updated from $before to $after\" }".into()
 }
 
+/// Microsoft's repair sequence for Windows' own files: DISM restores the component store (from Windows Update), then
+/// System File Checker replaces damaged files from it. Output goes to files, since both write to the console in ways
+/// that trip a script (SFC in UTF-16), and each result is printed as one line for `repair_result`.
+pub fn repair_script() -> String {
+    r#"$dir = Join-Path $env:TEMP ('argus-repair-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $dir | Out-Null
+try {
+    $d = Start-Process dism.exe -ArgumentList '/Online', '/Cleanup-Image', '/RestoreHealth' -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $dir 'dism.txt')
+    "dism exit $($d.ExitCode)"
+    $s = Start-Process sfc.exe -ArgumentList '/scannow' -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $dir 'sfc.txt')
+    $t = [IO.File]::ReadAllText((Join-Path $dir 'sfc.txt'), [Text.Encoding]::Unicode) -replace "`0", ''
+    $lines = @($t -split "`r?`n" | Where-Object { $_.Trim() })
+    $line = @($lines | Where-Object { $_ -match 'Windows Resource Protection' }) | Select-Object -Last 1
+    if (-not $line) { $line = $lines | Select-Object -Last 1 }
+    "sfc: $line"
+} finally {
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+}"#
+    .into()
+}
+
+/// What the repair found, in a sentence, from the script's "dism exit N" and "sfc: <message>" lines.
+pub fn repair_result(out: &str) -> String {
+    let sfc = out.lines().find_map(|l| l.strip_prefix("sfc: ")).unwrap_or("").trim();
+    let dism: Option<i64> = out.lines().find_map(|l| l.strip_prefix("dism exit ")).and_then(|c| c.trim().parse().ok());
+    // System File Checker reports only in words, not exit codes; these are its four messages.
+    let mut text = if sfc.contains("did not find any integrity violations") {
+        "No damaged Windows files found.".to_string()
+    } else if sfc.contains("successfully repaired") {
+        "Damaged Windows files were repaired. Restart Windows to finish.".to_string()
+    } else if sfc.contains("unable to fix some") {
+        r"Some damaged files couldn't be repaired; the details are in C:\Windows\Logs\CBS\CBS.log.".to_string()
+    } else if sfc.contains("could not perform the requested operation") {
+        "System File Checker couldn't run; Microsoft suggests trying it in Safe Mode.".to_string()
+    } else if sfc.is_empty() {
+        "System File Checker gave no result.".to_string()
+    } else {
+        format!("System File Checker: {sfc}")
+    };
+    match dism {
+        Some(0) | None => {}
+        Some(3010) => text.push_str(" DISM needs a restart to finish."),
+        Some(c) => text.push_str(&format!(" DISM couldn't finish (exit code {c}); it gets its repair files from Windows Update, so it needs the internet.")),
+    }
+    text
+}
+
 /// Warns once per pause: from 3 days before it ends, or within a week after if that was missed.
 pub fn pause_notice(end: Time, now: Time, warned_for: Option<Time>) -> Option<String> {
     let left = end - now;
@@ -399,5 +446,20 @@ mod tests {
             assert_eq!(ps_syntax_errors(&script), Vec::<String>::new(), "{script}");
         }
         assert!(!ps_syntax_errors("if ($x {").is_empty(), "the check finds errors");
+    }
+
+    #[test]
+    fn repair_results_read_sfc_and_dism() {
+        let r = |o: &str| super::repair_result(o);
+        assert_eq!(r("dism exit 0\nsfc: Windows Resource Protection did not find any integrity violations."), "No damaged Windows files found.");
+        assert!(r("dism exit 0\nsfc: Windows Resource Protection found corrupt files and successfully repaired them.").contains("Restart Windows"));
+        assert!(r("dism exit 0\nsfc: Windows Resource Protection found corrupt files but was unable to fix some of them.").contains("CBS.log"));
+        assert!(r("dism exit 3010\nsfc: Windows Resource Protection did not find any integrity violations.").ends_with("DISM needs a restart to finish."));
+        assert!(r("dism exit 1726\nsfc: x").contains("exit code 1726"));
+        let check = format!(
+            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e) {{ throw ($e -join '; ') }}",
+            crate::fix::q(&super::repair_script())
+        );
+        assert_eq!(crate::fix::run_wrapped(&check), "OK");
     }
 }

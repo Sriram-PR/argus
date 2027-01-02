@@ -8,13 +8,15 @@ pub enum Category {
     Privacy,
     Gaming,
     Power,
+    Recovery,
+    Preferences,
     Ads,
     Ai,
 }
 
 impl Category {
     /// The Tweaks tab's categories.
-    pub const ALL: [Category; 5] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Gaming, Category::Power];
+    pub const ALL: [Category; 7] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Gaming, Category::Power, Category::Recovery, Category::Preferences];
     /// Shown on the Apps page instead, with the apps Windows comes with.
     pub const BLOAT: [Category; 2] = [Category::Ads, Category::Ai];
 
@@ -25,6 +27,8 @@ impl Category {
             Category::Privacy => "Privacy",
             Category::Gaming => "Gaming",
             Category::Power => "Power",
+            Category::Recovery => "Recovery",
+            Category::Preferences => "Preferences",
             Category::Ads => "Ads and suggestions",
             Category::Ai => "AI features",
         }
@@ -218,6 +222,15 @@ pub const TWEAKS: &[Tweak] = &[
         caution: "Uses Edge's policies, which apply to every account; Edge then says it's managed by your organization. Edge picks this up within about 15 minutes or when it restarts; an Edge already running in the background keeps running until you quit it from its tray icon.",
         power: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "StartupBoostEnabled", value: Val::Dword(0) }, Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "BackgroundModeEnabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "wpbt",
+        category: Category::Background,
+        name: "Stop the PC maker's firmware installing its app",
+        detail: "Some PCs' firmware makes Windows run a program at every startup, usually an installer for the maker's app (such as Armoury Crate), which comes back even after a clean install of Windows. This stops it.",
+        caution: "Not a setting Microsoft documents. Drivers from Windows Update aren't affected; if the maker's app brought drivers or features you want, install it from their website. Don't use this on a work or school PC, where it can stop anti-theft or device-management software. Takes effect after a restart.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager", name: "DisableWpbtExecution", value: Val::Dword(1) }],
     },
     Tweak {
         id: "advertising",
@@ -514,6 +527,42 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", name: "HiberbootEnabled", value: Val::Dword(0) }],
     },
     Tweak {
+        id: "registry-backup",
+        category: Category::Recovery,
+        name: "Keep a backup of the registry",
+        detail: "Windows copies the registry to System32\\config\\RegBack when it restarts, then about every 10 days during maintenance while plugged in, keeping one copy. It stopped doing this by default; the copy can get a PC that won't start going again, restored from the recovery environment.",
+        caution: "Microsoft documents this for Windows 10 and recommends restore points for going back. Takes effect after a restart.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager", name: "EnablePeriodicBackup", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "battery-percentage",
+        category: Category::Preferences,
+        name: "Show the battery percentage on the taskbar",
+        detail: "The same as turning on Battery percentage under System > Power & battery.",
+        caution: "Only on PCs with a battery, with Windows updated since October 2025.",
+        power: None,
+        changes: &[Change { path: ADVANCED, name: "IsBatteryPercentageEnabled", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "hidden-files",
+        category: Category::Preferences,
+        name: "Show hidden files and folders",
+        detail: "File Explorer shows files and folders marked hidden. Windows' own protected system files stay hidden.",
+        caution: EXPLORER_RESTART,
+        power: None,
+        changes: &[Change { path: ADVANCED, name: "Hidden", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "num-lock",
+        category: Category::Preferences,
+        name: "Turn Num Lock on at sign-in",
+        detail: "Num Lock is on at the sign-in screen. Once you're signed in, Windows keeps it as you last left it.",
+        caution: "Changes the sign-in screen for every account. Takes effect after a full restart; with Fast Startup on, shutting down and starting again doesn't pick it up. Some PCs' firmware sets Num Lock itself.",
+        power: None,
+        changes: &[Change { path: r"HKU\.DEFAULT\Control Panel\Keyboard", name: "InitialKeyboardIndicators", value: Val::Text("2147483650") }],
+    },
+    Tweak {
         id: "battery-turbo",
         category: Category::Power,
         name: "Turn off turbo boost on battery",
@@ -536,6 +585,32 @@ pub fn protected_setting(id: &str) -> Option<(&'static str, &'static str)> {
         "widgets" => Some(("Settings → Personalization → Taskbar → Widgets", "ms-settings:taskbar")),
         _ => None,
     }
+}
+
+/// Why a tweak can't do anything on this PC, if so, shown instead of Apply.
+pub fn not_applicable(id: &str) -> Option<&'static str> {
+    match id {
+        "wpbt" if !firmware_has_wpbt() => Some("This PC's firmware doesn't have one, so there's nothing to stop."),
+        _ => None,
+    }
+}
+
+/// Whether the firmware offers Windows a program to run at startup (its WPBT table), read without admin.
+pub fn firmware_has_wpbt() -> bool {
+    use windows_sys::Win32::System::SystemInformation::{EnumSystemFirmwareTables, ACPI};
+    let acpi = ACPI;
+    let size = unsafe { EnumSystemFirmwareTables(acpi, std::ptr::null_mut(), 0) };
+    if size == 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let got = unsafe { EnumSystemFirmwareTables(acpi, buf.as_mut_ptr(), size) } as usize;
+    // Each table's four-letter signature, as the firmware names it.
+    firmware_tables(&buf[..got.min(buf.len())]).iter().any(|sig| sig == b"WPBT")
+}
+
+fn firmware_tables(buf: &[u8]) -> Vec<[u8; 4]> {
+    buf.as_chunks::<4>().0.to_vec()
 }
 
 /// Whether the UserChoice Protection Driver is set to run: its service exists and isn't disabled.
@@ -670,6 +745,11 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HideFileExt" | "HiberbootEnabled" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
+        "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" => Absent,
+        // Windows writes 2 (don't show) once the option has been used.
+        "Hidden" => Is(Val::Dword(2)),
+        // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
+        "InitialKeyboardIndicators" => Is(Val::Text("2147483648")),
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
         "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
@@ -748,6 +828,10 @@ fn q(s: &str) -> String {
 
 fn ps_path(reg: &str) -> String {
     let (hive, rest) = reg.split_once('\\').unwrap_or((reg, ""));
+    // PowerShell has no HKU: drive unless one is made, but always reads the provider path.
+    if hive.eq_ignore_ascii_case("HKU") {
+        return format!("Registry::HKEY_USERS\\{rest}");
+    }
     format!("{hive}:\\{rest}")
 }
 
@@ -921,6 +1005,7 @@ pub fn reg_file(tweaks: &[(String, Vec<Saved>)]) -> String {
                 let hive = match hive.to_ascii_uppercase().as_str() {
                     "HKCU" => "HKEY_CURRENT_USER".to_string(),
                     "HKLM" => "HKEY_LOCAL_MACHINE".to_string(),
+                    "HKU" => "HKEY_USERS".to_string(),
                     _ => hive.to_string(),
                 };
                 out.push_str(&format!("[{hive}\\{rest}]\r\n"));
@@ -1073,6 +1158,12 @@ mod tests {
             ("windows-tips", false),
             ("spotlight-icon", false),
             ("telemetry-service", true),
+            ("wpbt", true),
+            ("registry-backup", true),
+            ("num-lock", true),
+            ("file-extensions", false),
+            ("hidden-files", false),
+            ("battery-percentage", false),
             ("driver-updates", true),
             ("edge-background", true),
             ("fast-startup", true),
@@ -1135,7 +1226,7 @@ mod tests {
     fn paths_are_well_formed() {
         for t in TWEAKS {
             for c in t.changes {
-                assert!(!c.path.contains(r"\\") && (c.path.starts_with(r"HKCU\") || c.path.starts_with(r"HKLM\")), "{}: {}", t.id, c.path);
+                assert!(!c.path.contains(r"\\") && (c.path.starts_with(r"HKCU\") || c.path.starts_with(r"HKLM\") || c.path.starts_with(r"HKU\.DEFAULT\")), "{}: {}", t.id, c.path);
             }
         }
     }
@@ -1284,6 +1375,19 @@ mod tests {
         assert_eq!(find("search-highlights").and_then(timing), Some(EXPLORER_RESTART));
         assert_eq!(find("telemetry-service").and_then(timing), Some("Takes effect after a restart."));
         assert_eq!(find("transparency").and_then(timing), None);
+    }
+
+    #[test]
+    fn firmware_tables_read_and_hku_is_a_provider_path() {
+        // Every ACPI PC has a FACP table, which proves the signatures are read the right way round.
+        use windows_sys::Win32::System::SystemInformation::{EnumSystemFirmwareTables, ACPI};
+        let size = unsafe { EnumSystemFirmwareTables(ACPI, std::ptr::null_mut(), 0) };
+        let mut buf = vec![0u8; size as usize];
+        unsafe { EnumSystemFirmwareTables(ACPI, buf.as_mut_ptr(), size) };
+        assert!(firmware_tables(&buf).iter().any(|s| s == b"FACP"), "{:?}", firmware_tables(&buf).iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect::<Vec<_>>());
+        let _ = firmware_has_wpbt();
+        assert_eq!(ps_path(r"HKU\.DEFAULT\Control Panel\Keyboard"), r"Registry::HKEY_USERS\.DEFAULT\Control Panel\Keyboard");
+        assert!(crate::checks::reg_read(r"HKU\.DEFAULT\Control Panel\Keyboard", "InitialKeyboardIndicators").is_some(), "HKU is readable");
     }
 
     #[test]
