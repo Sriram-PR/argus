@@ -2114,7 +2114,10 @@ impl App {
                         let how = if a.manual { "set by hand" } else { "automatic" };
                         ui.add(egui::Label::new(RichText::new(format!("{}  ·  {how}", if a.servers.is_empty() { "none".into() } else { a.servers.join(", ") })).color(dim())).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if text_button(ui, "Encrypted DNS").on_hover_text("Opens this connection's settings, where Windows lets you turn on encrypted DNS for Cloudflare, Google or Quad9").clicked() {
+                            if text_button(ui, "Encrypted DNS")
+                                .on_hover_text("Opens this connection's settings, where Windows lets you turn on encrypted DNS for Cloudflare, Google or Quad9")
+                                .clicked()
+                            {
                                 let _ = std::process::Command::new("explorer.exe").arg(dns::settings_page(a)).spawn();
                             }
                         });
@@ -3576,7 +3579,14 @@ impl App {
                 ui.checkbox(&mut show_windows, "Show Windows' own tasks");
             });
             if show_windows {
-                ui.add(egui::Label::new(RichText::new("Windows' own tasks keep it updated, backed up and healthy. Turn one off only if you know what it does; tasks for updates and Defender can't be changed.").color(signal()).size(12.5)).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Windows' own tasks keep it updated, backed up and healthy. Turn one off only if you know what it does; tasks for updates and Defender can't be changed.")
+                            .color(signal())
+                            .size(12.5),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(4.0);
             }
             let list = match &self.task_list {
@@ -4332,8 +4342,10 @@ impl App {
 
     fn optimize_page(&mut self, ui: &mut egui::Ui) {
         ui.add(
-            egui::Label::new(RichText::new("Windows settings that make the PC lighter, safer or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
-                .wrap(),
+            egui::Label::new(
+                RichText::new("Windows settings that make the PC lighter, safer or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()),
+            )
+            .wrap(),
         );
         ui.add_space(10.0);
         self.harmful_section(ui);
@@ -4371,7 +4383,10 @@ impl App {
             let rows = shown.into_iter().map(|f| (f.id, f.title.clone(), f.detail.clone(), Some(f))).chain(std::iter::once((
                 "boot",
                 "Debugging-only timer options at startup".to_string(),
-                format!("Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.", harmful::BOOT_OPTIONS.join(", ")),
+                format!(
+                    "Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.",
+                    harmful::BOOT_OPTIONS.join(", ")
+                ),
                 None,
             )));
             for (n, (id, title, detail, f)) in rows.enumerate() {
@@ -4387,7 +4402,10 @@ impl App {
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pid = format!("harmful-{id}");
                         if let Some(f) = f {
-                            if text_button(ui, if is_ignored { "Unignore" } else { "Ignore" }).on_hover_text(if is_ignored { "Shows it as found again" } else { "Hides it here if you set it on purpose; nothing changes" }).clicked() {
+                            if text_button(ui, if is_ignored { "Unignore" } else { "Ignore" })
+                                .on_hover_text(if is_ignored { "Shows it as found again" } else { "Hides it here if you set it on purpose; nothing changes" })
+                                .clicked()
+                            {
                                 ignore = Some((f.ignore_key(), !is_ignored));
                             }
                             ui.add_space(12.0);
@@ -4408,9 +4426,18 @@ impl App {
                             };
                             let summary = match f {
                                 Some(_) => format!("Puts back Windows' default. {detail}{}", when.map(|w| format!(" {w}")).unwrap_or_default()),
-                                None => "Lists the PC's boot options and removes any of the debugging-only timer ones that are set. Nothing else is changed; a removal takes effect after a restart.".into(),
+                                None => {
+                                    "Lists the PC's boot options and removes any of the debugging-only timer ones that are set. Nothing else is changed; a removal takes effect after a restart.".into()
+                                }
                             };
-                            want = Some(Pending { id: pid, name: title.clone(), kind: "MAINT", plan: fix::Plan { summary, action: fix::Action::Script { script, admin } }, wait_minutes: 5, after: After::Optimize });
+                            want = Some(Pending {
+                                id: pid,
+                                name: title.clone(),
+                                kind: "MAINT",
+                                plan: fix::Plan { summary, action: fix::Action::Script { script, admin } },
+                                wait_minutes: 5,
+                                after: After::Optimize,
+                            });
                         }
                     });
                 });

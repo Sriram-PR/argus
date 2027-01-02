@@ -45,7 +45,11 @@ fn ps(path: &str) -> String {
 }
 
 fn remove(path: &str, names: &[&str]) -> String {
-    names.iter().map(|n| format!("Remove-ItemProperty -LiteralPath {} -Name {} -ErrorAction SilentlyContinue\nWrite-Output {}", ps(path), q(n), q(&format!("{n}: removed")))).collect::<Vec<_>>().join("\n")
+    names
+        .iter()
+        .map(|n| format!("Remove-ItemProperty -LiteralPath {} -Name {} -ErrorAction SilentlyContinue\nWrite-Output {}", ps(path), q(n), q(&format!("{n}: removed"))))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn set(path: &str, name: &str, value: u32) -> String {
@@ -196,14 +200,20 @@ fn ps_path(path: &str) -> String {
 }
 
 fn remove_each(values: &[(String, String)]) -> String {
-    values.iter().map(|(p, n)| format!("Remove-ItemProperty -LiteralPath {} -Name {} -ErrorAction SilentlyContinue\nWrite-Output {}", ps_path(p), q(n), q(&format!("{n}: removed")))).collect::<Vec<_>>().join("\n")
+    values
+        .iter()
+        .map(|(p, n)| format!("Remove-ItemProperty -LiteralPath {} -Name {} -ErrorAction SilentlyContinue\nWrite-Output {}", ps_path(p), q(n), q(&format!("{n}: removed"))))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Sets services back to how Windows starts them, with sc.exe, which also knows delayed start.
 fn services_fix(services: &[(&str, &str)]) -> String {
     services
         .iter()
-        .map(|(name, start)| format!("sc.exe config {name} start= {start} | Out-Null\nif ($LASTEXITCODE) {{ throw \"sc.exe couldn't change {name}: exit code $LASTEXITCODE\" }}\nWrite-Output '{name}: {start}'"))
+        .map(|(name, start)| {
+            format!("sc.exe config {name} start= {start} | Out-Null\nif ($LASTEXITCODE) {{ throw \"sc.exe couldn't change {name}: exit code $LASTEXITCODE\" }}\nWrite-Output '{name}: {start}'")
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -270,7 +280,8 @@ pub fn more(get: &dyn Fn(&str, &str) -> Option<RegVal>, hosts: &str, battery: bo
         out.push(Found {
             id: "smartscreen",
             title: "SmartScreen is turned off".into(),
-            detail: "SmartScreen warns before you run unrecognised apps and downloads, and blocks known malicious sites in Edge. Removing these values puts Windows' own setting back in charge.".into(),
+            detail: "SmartScreen warns before you run unrecognised apps and downloads, and blocks known malicious sites in Edge. Removing these values puts Windows' own setting back in charge."
+                .into(),
             admin: smart.iter().any(|(p, _)| p.starts_with("HKLM")),
             fix: remove_each(&smart),
             ..Default::default()
@@ -282,7 +293,8 @@ pub fn more(get: &dyn Fn(&str, &str) -> Option<RegVal>, hosts: &str, battery: bo
         out.push(Found {
             id: "system-restore",
             title: "System Restore is turned off by policy".into(),
-            detail: "No restore points are made, including the ones argus offers before a change. After this is removed, turn System Protection back on for drive C: in System Restore's settings.".into(),
+            detail: "No restore points are made, including the ones argus offers before a change. After this is removed, turn System Protection back on for drive C: in System Restore's settings."
+                .into(),
             fix: remove_each(&[(sr.clone(), "DisableSR".into()), (sr, "DisableConfig".into())]),
             admin: true,
             ..Default::default()
@@ -306,7 +318,10 @@ pub fn more(get: &dyn Fn(&str, &str) -> Option<RegVal>, hosts: &str, battery: bo
         out.push(Found {
             id: "xbox-services",
             title: "Xbox services are disabled".into(),
-            detail: format!("{} disabled. Game Pass and Xbox sign-in, cloud saves, Xbox networking and Xbox controllers and accessories need them. Windows starts them only when needed.", xbox.join(", ")),
+            detail: format!(
+                "{} disabled. Game Pass and Xbox sign-in, cloud saves, Xbox networking and Xbox controllers and accessories need them. Windows starts them only when needed.",
+                xbox.join(", ")
+            ),
             fix: services_fix(&xbox.iter().map(|s| (*s, "demand")).collect::<Vec<_>>()),
             admin: true,
             ..Default::default()
@@ -377,7 +392,11 @@ pub fn more(get: &dyn Fn(&str, &str) -> Option<RegVal>, hosts: &str, battery: bo
         ("PcaSvc", "delayed-auto", "help for older apps"),
     ];
     if battery {
-        wanted.extend([("SensorService", "demand", "screen rotation and auto-brightness"), ("SensrSvc", "demand", "screen rotation and auto-brightness"), ("SensorDataService", "demand", "screen rotation and auto-brightness")]);
+        wanted.extend([
+            ("SensorService", "demand", "screen rotation and auto-brightness"),
+            ("SensrSvc", "demand", "screen rotation and auto-brightness"),
+            ("SensorDataService", "demand", "screen rotation and auto-brightness"),
+        ]);
     }
     let disabled: Vec<&(&str, &str, &str)> = wanted.iter().filter(|(n, _, _)| svc(n) == Some(4)).collect();
     if !disabled.is_empty() {
@@ -495,9 +514,29 @@ fn debuggers() -> Vec<(String, String)> {
 
 /// Windows' security, update and system programs, which nothing ordinary has reason to redirect.
 const GUARDED: &[&str] = &[
-    "msmpeng.exe", "mpcmdrun.exe", "msseces.exe", "smartscreen.exe", "securityhealthservice.exe", "securityhealthsystray.exe", "securityhealthhost.exe",
-    "wuauclt.exe", "usoclient.exe", "musnotification.exe", "musnotificationux.exe", "mrt.exe", "compattelrunner.exe", "devicecensus.exe",
-    "explorer.exe", "regedit.exe", "cmd.exe", "powershell.exe", "mmc.exe", "msconfig.exe", "rstrui.exe", "sethc.exe", "utilman.exe",
+    "msmpeng.exe",
+    "mpcmdrun.exe",
+    "msseces.exe",
+    "smartscreen.exe",
+    "securityhealthservice.exe",
+    "securityhealthsystray.exe",
+    "securityhealthhost.exe",
+    "wuauclt.exe",
+    "usoclient.exe",
+    "musnotification.exe",
+    "musnotificationux.exe",
+    "mrt.exe",
+    "compattelrunner.exe",
+    "devicecensus.exe",
+    "explorer.exe",
+    "regedit.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "mmc.exe",
+    "msconfig.exe",
+    "rstrui.exe",
+    "sethc.exe",
+    "utilman.exe",
 ];
 
 /// Whether a Debugger entry is one to flag: it blocks or replaces one of Windows' own programs, runs taskkill, or
@@ -664,7 +703,9 @@ pub fn found(r: &Reading) -> Vec<Found> {
         out.push(Found {
             id: "ultimate",
             title: "Ultimate Performance is the power plan on a PC with a battery".into(),
-            detail: "Microsoft made this plan for workstations; it keeps the hardware from saving power, which drains a battery and adds heat. Balanced still gives full speed when something needs it.".into(),
+            detail:
+                "Microsoft made this plan for workstations; it keeps the hardware from saving power, which drains a battery and adds heat. Balanced still gives full speed when something needs it."
+                    .into(),
             fix: format!("powercfg /setactive {BALANCED}\nif ($LASTEXITCODE) {{ throw \"powercfg stopped with exit code $LASTEXITCODE\" }}\nWrite-Output 'Power plan: Balanced'"),
             admin: false,
             when: None,
@@ -812,7 +853,8 @@ mod tests {
 
     #[test]
     fn the_hosts_file_is_read_by_domain() {
-        let hosts = "0.0.0.0 fe2.update.microsoft.com  # block updates\n127.0.0.1 wdcp.microsoft.com. other.example\n# 0.0.0.0 windowsupdate.com\n0.0.0.0 notwindowsupdate.com v10.events.data.microsoft.com\n";
+        let hosts =
+            "0.0.0.0 fe2.update.microsoft.com  # block updates\n127.0.0.1 wdcp.microsoft.com. other.example\n# 0.0.0.0 windowsupdate.com\n0.0.0.0 notwindowsupdate.com v10.events.data.microsoft.com\n";
         assert_eq!(blocked_hosts(hosts), ["fe2.update.microsoft.com", "wdcp.microsoft.com"]);
         assert!(blocked_hosts(DOCKER_HOSTS).is_empty());
         assert_eq!(more_ids(&Reg::new(), hosts, true), ["hosts"]);
@@ -824,7 +866,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("hosts");
         std::fs::write(&f, "# comment\r\n192.168.1.5 host.docker.internal\r\n0.0.0.0 fe2.update.microsoft.com # blocked\r\n127.0.0.1 localhost\r\n").unwrap();
-        let script = hosts_fix(&blocked_hosts(&std::fs::read_to_string(&f).unwrap())).replace("Join-Path $env:SystemRoot 'System32\\drivers\\etc\\hosts'", &q(&f.display().to_string())).replace("ipconfig /flushdns | Out-Null\n", "");
+        let script = hosts_fix(&blocked_hosts(&std::fs::read_to_string(&f).unwrap()))
+            .replace("Join-Path $env:SystemRoot 'System32\\drivers\\etc\\hosts'", &q(&f.display().to_string()))
+            .replace("ipconfig /flushdns | Out-Null\n", "");
         let text = crate::fix::run_wrapped(&script);
         assert!(text.starts_with("OK"), "{text}\n{script}");
         let now = std::fs::read_to_string(&f).unwrap();

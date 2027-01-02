@@ -17,7 +17,8 @@ pub enum Category {
 
 impl Category {
     /// The Tweaks tab's categories.
-    pub const ALL: [Category; 8] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Security, Category::Gaming, Category::Power, Category::Recovery, Category::Preferences];
+    pub const ALL: [Category; 8] =
+        [Category::Responsiveness, Category::Background, Category::Privacy, Category::Security, Category::Gaming, Category::Power, Category::Recovery, Category::Preferences];
     /// Shown on the Apps page instead, with the apps Windows comes with.
     pub const BLOAT: [Category; 2] = [Category::Ads, Category::Ai];
 
@@ -1360,7 +1361,11 @@ fn asr_script(id: &str, action: Option<u32>) -> String {
     let id = q(&id.to_ascii_lowercase());
     let shown = |a: u32| ASR_NAMES.iter().find(|(n, _)| *n == a).map(|(_, s)| s.to_string()).unwrap_or_else(|| a.to_string());
     let (set, want, done) = match action {
-        Some(a) => (format!("Add-MpPreference -AttackSurfaceReductionRules_Ids {id} -AttackSurfaceReductionRules_Actions {a}"), format!("$i -ge 0 -and $acts[$i] -eq {a}"), format!("Rule set to {}", shown(a))),
+        Some(a) => (
+            format!("Add-MpPreference -AttackSurfaceReductionRules_Ids {id} -AttackSurfaceReductionRules_Actions {a}"),
+            format!("$i -ge 0 -and $acts[$i] -eq {a}"),
+            format!("Rule set to {}", shown(a)),
+        ),
         None => (format!("Remove-MpPreference -AttackSurfaceReductionRules_Ids {id}"), "$i -lt 0".to_string(), "Rule back to not configured".to_string()),
     };
     format!(
@@ -1610,7 +1615,9 @@ pub fn check_toml(t: &Tweak) -> String {
     }
     // Not offered for Watch (see `watchable`), but a check is still a valid one.
     match &t.extra {
-        Some(Extra::Asr(id)) => return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{id}\"\nexpected = 1\n", t.id, t.name, ASR_KEYS[1]),
+        Some(Extra::Asr(id)) => {
+            return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{id}\"\nexpected = 1\n", t.id, t.name, ASR_KEYS[1])
+        }
         Some(Extra::Tasks(list)) => {
             let name = list.first().and_then(|x| x.rsplit('\\').next()).unwrap_or_default();
             return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"task_disabled\"\ntask = '{name}'\n", t.id, t.name);
@@ -1804,11 +1811,15 @@ mod tests {
         let audit = extra_saved(&Extra::Asr("x"), |_| Some(2), |_| None);
         assert!(undo_script(&audit).contains("-AttackSurfaceReductionRules_Actions 2"));
         assert!(asr_script("x", Some(1)).contains("-AttackSurfaceReductionRules_Actions 1"));
-        let tasks = extra_saved(&Extra::Tasks(&[r"\A\On", r"\A\Off", r"\A\Gone"]), |_| None, |t| match t {
-            r"\A\On" => Some(true),
-            r"\A\Off" => Some(false),
-            _ => None,
-        });
+        let tasks = extra_saved(
+            &Extra::Tasks(&[r"\A\On", r"\A\Off", r"\A\Gone"]),
+            |_| None,
+            |t| match t {
+                r"\A\On" => Some(true),
+                r"\A\Off" => Some(false),
+                _ => None,
+            },
+        );
         let s = undo_script(&tasks);
         assert!(s.contains("Enable-ScheduledTask -TaskPath '\\A\\' -TaskName 'On'"), "{s}");
         assert!(s.contains("Disable-ScheduledTask -TaskPath '\\A\\' -TaskName 'Off'"), "{s}");

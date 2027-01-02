@@ -46,7 +46,11 @@ fn years() -> String {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let year = yoe + era * 400 + if mp >= 10 { 1 } else { 0 };
-    if year > 2026 { format!("2026-{year}") } else { "2026".into() }
+    if year > 2026 {
+        format!("2026-{year}")
+    } else {
+        "2026".into()
+    }
 }
 
 /// Builds the icon and version details into the exe, so Start, search and Properties show them.

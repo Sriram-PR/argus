@@ -145,25 +145,61 @@ impl std::fmt::Display for Expected {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
-    Registry { path: String, value: String, expected: Expected },
-    RegistryAbsent { path: String, value: String },
-    StartupRun { hive: String, value: String },
-    StartupFolder { scope: String, file: String },
+    Registry {
+        path: String,
+        value: String,
+        expected: Expected,
+    },
+    RegistryAbsent {
+        path: String,
+        value: String,
+    },
+    StartupRun {
+        hive: String,
+        value: String,
+    },
+    StartupFolder {
+        scope: String,
+        file: String,
+    },
     /// `path` is the task's folder, like `\Acme\`; without it every task of that name counts.
     TaskDisabled {
         task: String,
         #[serde(default)]
         path: Option<String>,
     },
-    TasksAbsent { task: String },
-    Service { service: String, start: String },
-    DeliveryOptimization { expected: String },
-    KnownFolder { value: String, expected: String },
-    JsonFlag { file: String, pointer: String, expected: Expected },
-    StoreAppsAbsent { pattern: String },
-    ProgramsAbsent { pattern: String },
-    ProcessAbsent { process: String },
-    DiskFree { drive: String, min_gb: u64 },
+    TasksAbsent {
+        task: String,
+    },
+    Service {
+        service: String,
+        start: String,
+    },
+    DeliveryOptimization {
+        expected: String,
+    },
+    KnownFolder {
+        value: String,
+        expected: String,
+    },
+    JsonFlag {
+        file: String,
+        pointer: String,
+        expected: Expected,
+    },
+    StoreAppsAbsent {
+        pattern: String,
+    },
+    ProgramsAbsent {
+        pattern: String,
+    },
+    ProcessAbsent {
+        process: String,
+    },
+    DiskFree {
+        drive: String,
+        min_gb: u64,
+    },
 }
 
 impl Kind {
