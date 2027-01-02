@@ -15,6 +15,40 @@ pub struct Sizes {
     pub windows_old: Option<u64>,
     /// Error reports Windows has already sent or queued, in its report folders.
     pub error_reports: u64,
+    /// What a Windows Update reset set aside (argus's or Microsoft's manual steps), with their total size.
+    pub update_leftovers: (Vec<PathBuf>, u64),
+}
+
+/// The folders and queue files a Windows Update reset renamed with .bak: `DataStore.bak…` and `Download.bak…` in
+/// SoftwareDistribution, `catroot2.bak…` in System32 and `qmgr*.dat.bak…` in the download queue folder.
+/// Only names that start that way are listed, so nothing Windows uses is.
+pub fn update_leftovers() -> Vec<PathBuf> {
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let places: [(PathBuf, &[&str]); 3] = [
+        (windows_dir().join("SoftwareDistribution"), &["datastore.bak", "download.bak"]),
+        (windows_dir().join("System32"), &["catroot2.bak"]),
+        (PathBuf::from(pd).join(r"Microsoft\Network\Downloader"), &["qmgr"]),
+    ];
+    let mut found = vec![];
+    for (dir, starts) in places {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let qmgr = name.starts_with("qmgr") && name.contains(".dat.bak");
+            if qmgr || starts.iter().any(|s| *s != "qmgr" && name.starts_with(s)) {
+                found.push(e.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Moves each to the Recycle Bin. They're in Windows' own folders, so this runs as admin.
+pub fn update_leftovers_script(paths: &[PathBuf]) -> String {
+    let list = paths.iter().map(|p| crate::fix::q(&p.display().to_string())).collect::<Vec<_>>().join(", ");
+    format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic\n$moved = 0\nforeach ($p in @({list})) {{\n    if (Test-Path -LiteralPath $p -PathType Container) {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin'); $moved++ }}\n    elseif (Test-Path -LiteralPath $p) {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin'); $moved++ }}\n}}\nWrite-Output \"moved $moved to the Recycle Bin\""
+    )
 }
 
 /// Where Windows Error Reporting keeps reports it has sent (ReportArchive) or is waiting to send (ReportQueue).
@@ -127,6 +161,11 @@ pub fn sizes() -> Sizes {
         dumps: dumps(),
         windows_old: windows_old(),
         error_reports: report_dirs().iter().map(|d| crate::leftovers::size_of(d)).sum(),
+        update_leftovers: {
+            let l = update_leftovers();
+            let size = l.iter().map(|p| if p.is_dir() { crate::leftovers::size_of(p) } else { p.metadata().map(|m| m.len()).unwrap_or(0) }).sum();
+            (l, size)
+        },
     }
 }
 
@@ -162,6 +201,14 @@ pub fn system_script() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_leftovers_script_only_recycles() {
+        let s = super::update_leftovers_script(&[std::path::PathBuf::from(r"C:\Windows\System32\catroot2.bak-20270103-010203")]);
+        assert!(s.contains("catroot2.bak-20270103-010203") && s.contains("SendToRecycleBin") && !s.contains("Remove-Item"), "{s}");
+        let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e.Count) {{ throw ($e | Out-String) }}", crate::fix::q(&s));
+        assert!(crate::fix::run_wrapped(&check).starts_with("OK"));
+    }
+
     fn q(p: &std::path::Path) -> String {
         format!("'{}'", p.display().to_string().replace('\'', "''"))
     }

@@ -1119,7 +1119,9 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.say(match &r {
-                            Ok(out) if id == "temp-dumps" || id == "temp-reports" => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("moved")).unwrap_or("done")),
+                            Ok(out) if id == "temp-dumps" || id == "temp-reports" || id == "temp-update-bak" => {
+                                format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("moved")).unwrap_or("done"))
+                            }
                             Ok(out) => format!("{name}: {}. Files in use or changed in the last day were kept.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
                             Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
@@ -2588,6 +2590,27 @@ impl App {
                                     } else if !busy && bordered_button(ui, "Move to Recycle Bin").clicked() {
                                         let mut p = script("temp-reports", "Move error reports to the Recycle Bin", temp::reports_script(), false, 5);
                                         p.plan.summary = format!("Moves the error reports Windows has already sent or queued ({}) to the Recycle Bin. New ones appear when apps crash again; argus's crash findings come from the event log, not these.", mb(t.error_reports));
+                                        want = Some(p);
+                                    }
+                                });
+                            });
+                        }
+                        if !t.update_leftovers.0.is_empty() {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Old Windows Update folders").color(fg()))
+                                    .on_hover_text(t.update_leftovers.0.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
+                                ui.label(RichText::new(mb(t.update_leftovers.1)).color(dim()).size(12.5));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if self.is_running("temp-update-bak") {
+                                        busy_note(ui, "moving…");
+                                    } else if !busy && bordered_button(ui, "Move to Recycle Bin").clicked() {
+                                        let mut p = script("temp-update-bak", "Move old Windows Update folders to the Recycle Bin", temp::update_leftovers_script(&t.update_leftovers.0), true, 5);
+                                        p.plan.summary = format!(
+                                            "Moves what a Windows Update reset set aside ({}, {}) to the Recycle Bin. Windows already made fresh ones and doesn't use these. Only do this once updates work again.",
+                                            t.update_leftovers.0.len(),
+                                            mb(t.update_leftovers.1)
+                                        );
                                         want = Some(p);
                                     }
                                 });
