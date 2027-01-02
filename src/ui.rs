@@ -3296,10 +3296,13 @@ impl App {
                                 });
                             });
                             let label = if e.enabled { "Turn off" } else { "Turn on" };
-                            if running_ids.contains(&format!("startup-{}", startup::slug(&e.name))) {
+                            if let startup::Place::Once(_) = e.place {
+                                ui.label(RichText::new("runs once").color(dim())).on_hover_text("Windows runs it at the next sign-in and then removes it, usually an installer finishing its work");
+                            } else if running_ids.contains(&format!("startup-{}", startup::slug(&e.name))) {
                                 busy_note(ui, if e.enabled { "turning off…" } else { "turning on…" });
                             }
-                            if !busy && text_button(ui, label).clicked() {
+                            let once = matches!(e.place, startup::Place::Once(_));
+                            if !once && !busy && text_button(ui, label).clicked() {
                                 *want = Some(Pending {
                                     id: format!("startup-{}", startup::slug(&e.name)),
                                     name: format!("{} {} at startup", if e.enabled { "Turn off" } else { "Turn on" }, e.name),

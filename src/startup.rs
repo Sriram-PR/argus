@@ -7,6 +7,9 @@ pub enum Place {
     Run(&'static str),
     Folder(&'static str),
     Packaged,
+    /// A RunOnce entry (HKCU or HKLM): Windows runs it at the next sign-in and deletes it, usually an installer
+    /// finishing its work, so it's shown but has no switch.
+    Once(&'static str),
 }
 
 /// Where Windows keeps each Store app's startup task and its on/off state, for this account.
@@ -26,12 +29,13 @@ impl Entry {
             Place::Run(hive) => run_key(hive).1,
             Place::Folder(scope) => startup_folder(scope).1,
             Place::Packaged => format!(r"{APP_MODEL}\SystemAppData\{}", self.command),
+            Place::Once(_) => String::new(),
         }
     }
 
     /// Entries for every account are switched in HKLM, which needs admin.
     pub fn admin(&self) -> bool {
-        matches!(self.place, Place::Run("HKLM" | "HKLM32") | Place::Folder("all"))
+        matches!(self.place, Place::Run("HKLM" | "HKLM32") | Place::Folder("all") | Place::Once("HKLM"))
     }
 
     pub fn for_whom(&self) -> &'static str {
@@ -49,7 +53,7 @@ impl Entry {
     /// Where it starts from, in words: the program for Run entries, the folder for shortcuts.
     pub fn source(&self) -> String {
         match self.place {
-            Place::Run(_) => crate::autoruns::program_path(&self.command),
+            Place::Run(_) | Place::Once(_) => crate::autoruns::program_path(&self.command),
             Place::Folder(_) => "Startup folder".into(),
             Place::Packaged => "Store app".into(),
         }
@@ -91,7 +95,7 @@ impl Entry {
                 t.insert("file".into(), self.name.clone().into());
             }
             // Off is 1, what Settings and Task Manager write when you turn it off.
-            Place::Packaged => {
+            Place::Packaged | Place::Once(_) => {
                 t.insert("kind".into(), "registry".into());
                 t.insert("path".into(), self.approved().into());
                 t.insert("value".into(), "State".into());
@@ -132,6 +136,15 @@ pub fn list() -> Vec<Entry> {
         }
     }
     out.extend(packaged());
+    for (hive, key) in [("HKCU", r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce"), ("HKLM", r"HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce")] {
+        if let Some(k) = open_key(key) {
+            for (name, value) in k.enum_values().flatten() {
+                if !name.is_empty() {
+                    out.push(Entry { name, command: value.to_string(), place: Place::Once(hive), enabled: true });
+                }
+            }
+        }
+    }
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
@@ -209,7 +222,7 @@ pub fn moved(name: &str) -> Option<Entry> {
     if k.len() < 4 {
         return None;
     }
-    list().into_iter().find(|e| match_key(&e.name) == k)
+    list().into_iter().find(|e| !matches!(e.place, Place::Once(_)) && match_key(&e.name) == k)
 }
 
 impl Place {
@@ -219,6 +232,7 @@ impl Place {
             Place::Folder("all") => "the Startup folder for all users".into(),
             Place::Folder(_) => "your Startup folder".into(),
             Place::Packaged => "its Store app settings".into(),
+            Place::Once(h) => format!("the {h} RunOnce key"),
         }
     }
 }
@@ -230,6 +244,9 @@ fn q(s: &str) -> String {
 /// Turns an entry on or off the way Task Manager does: an even first byte under StartupApproved means on,
 /// an odd one off. The program and its startup entry stay where they are.
 pub fn switch_script(e: &Entry, on: bool) -> String {
+    if let Place::Once(_) = e.place {
+        return "throw 'A RunOnce entry runs once at the next sign-in and then removes itself; it has no on/off switch.'".into();
+    }
     if e.place == Place::Packaged {
         return packaged_switch(&e.approved(), &e.name, on);
     }
