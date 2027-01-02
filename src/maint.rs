@@ -266,6 +266,33 @@ try {
     .into()
 }
 
+/// Microsoft's reset of Windows Update's components (Learn: "Reset Windows Update components manually"): stop BITS,
+/// Windows Update and Cryptographic Services, set aside the download queue, the update database and downloads and
+/// catroot2, then start the services again. Windows builds fresh ones; installed updates stay, the history list
+/// in Settings starts empty. Everything is renamed with a dated .bak, not deleted. The optional steps that reset
+/// the services' permissions or network settings are left out. Refuses while a restart is pending or Windows is
+/// servicing, so nothing is pulled from under an update.
+pub fn update_reset_script() -> String {
+    r#"$pending = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') | Where-Object { Test-Path $_ }
+if ($pending) { throw 'Windows is waiting for a restart to finish updating. Restart first, then try again if updates still fail.' }
+if ((Get-Service TrustedInstaller).Status -eq 'Running' -or (Get-Process TiWorker -ErrorAction SilentlyContinue)) { throw 'Windows is installing or tidying up updates right now. Try again when that has finished.' }
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$services = 'bits', 'wuauserv', 'cryptsvc'
+try {
+    foreach ($s in $services) { Stop-Service -Name $s -Force -ErrorAction Stop }
+    foreach ($s in $services) { (Get-Service $s).WaitForStatus('Stopped', '00:00:30') }
+    $queue = Join-Path $env:ALLUSERSPROFILE 'Microsoft\Network\Downloader'
+    Get-ChildItem -LiteralPath $queue -Filter 'qmgr*.dat' -Force -ErrorAction SilentlyContinue | ForEach-Object { Rename-Item -LiteralPath $_.FullName "$($_.Name).bak-$stamp" -ErrorAction Stop }
+    foreach ($d in @((Join-Path $env:SystemRoot 'SoftwareDistribution\DataStore'), (Join-Path $env:SystemRoot 'SoftwareDistribution\Download'), (Join-Path $env:SystemRoot 'System32\catroot2'))) {
+        if (Test-Path -LiteralPath $d) { Rename-Item -LiteralPath $d "$(Split-Path -Leaf $d).bak-$stamp" -ErrorAction Stop }
+    }
+} finally {
+    foreach ($s in 'cryptsvc', 'bits', 'wuauserv') { Start-Service -Name $s -ErrorAction SilentlyContinue }
+}
+"set aside with .bak-$stamp""#
+        .into()
+}
+
 /// What the repair found, in a sentence, from the script's "dism exit N" and "sfc: <message>" lines.
 pub fn repair_result(out: &str) -> String {
     let sfc = out.lines().find_map(|l| l.strip_prefix("sfc: ")).unwrap_or("").trim();
@@ -313,6 +340,27 @@ pub(crate) fn ps_syntax_errors(script: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn update_reset_follows_microsoft_and_deletes_nothing() {
+        let s = update_reset_script();
+        for want in [
+            "RebootRequired",
+            "RebootPending",
+            "TrustedInstaller",
+            "'bits', 'wuauserv', 'cryptsvc'",
+            r"SoftwareDistribution\DataStore",
+            r"SoftwareDistribution\Download",
+            r"System32\catroot2",
+            "qmgr*.dat",
+            "finally",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        assert!(!s.contains("Remove-Item") && !s.contains("sdset") && !s.contains("winsock"), "{s}");
+        let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e.Count) {{ throw ($e | Out-String) }}", crate::fix::q(&s));
+        assert!(crate::fix::run_wrapped(&check).starts_with("OK"));
+    }
     #[test]
     fn pausing_again_never_shortens_a_pause() {
         let now = Time::local(2027, 1, 1, 12, 0, 0);

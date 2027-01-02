@@ -1054,6 +1054,15 @@ impl App {
                             self.app_updates_job = Some(spawn_job(ctx, winget::list));
                         }
                     }
+                    if id == "reset-updates" {
+                        self.say(match &r {
+                            Ok(out) => format!(
+                                "{name}: done, old folders {}. Check for updates in Settings now.",
+                                out.lines().rev().find_map(|l| l.strip_prefix("set aside ")).map(|w| format!("kept {w}")).unwrap_or_else(|| "kept".into())
+                            ),
+                            Err(e) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
+                        });
+                    }
                     if id == "repair-windows" {
                         self.say(match &r {
                             Ok(out) => format!("{name}: {}", maint::repair_result(out)),
@@ -2582,6 +2591,33 @@ impl App {
                 ui.add(
                     egui::Label::new(
                         RichText::new("Use this when Windows behaves oddly, say apps or settings failing to open. It needs admin and the internet, and argus says afterwards whether anything was found and whether Windows needs a restart.").color(dim()).size(12.5),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+
+        let resetting = self.is_running("reset-updates");
+        let (open, act) =
+            section_row(ui, &mut self.open_sections, "reset-updates", "Windows Update", "Resets Windows Update when updates keep failing", dim(), Some(if resetting { "resetting…" } else { "Reset" }));
+        if act && !resetting {
+            want = Some(Pending {
+                id: "reset-updates".into(),
+                name: "Reset Windows Update".into(),
+                kind: "MAINT",
+                plan: fix::Plan {
+                    summary: "Runs Microsoft's reset for Windows Update: stops its services, sets aside its download queue, update database, downloads and catalog folder (renamed with .bak, nothing deleted) and starts the services again, so Windows builds fresh ones. Installed updates stay; the Update history list in Settings starts empty, and updates not yet installed download again. It refuses while Windows is waiting for a restart or installing updates.".into(),
+                    action: fix::Action::Script { script: maint::update_reset_script(), admin: true },
+                },
+                wait_minutes: 5,
+                after: After::RefreshMaint,
+            });
+        }
+        if open {
+            section_body(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Use this only when updates fail again and again or get stuck downloading. Afterwards, check for updates in Settings. It needs admin.").color(dim()).size(12.5),
                     )
                     .wrap(),
                 );
