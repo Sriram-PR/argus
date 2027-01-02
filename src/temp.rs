@@ -13,6 +13,22 @@ pub struct Sizes {
     pub dumps: Vec<Dump>,
     /// The copy of the previous Windows a feature update keeps for going back; None when there isn't one.
     pub windows_old: Option<u64>,
+    /// Error reports Windows has already sent or queued, in its report folders.
+    pub error_reports: u64,
+}
+
+/// Where Windows Error Reporting keeps reports it has sent (ReportArchive) or is waiting to send (ReportQueue).
+pub fn report_dirs() -> Vec<PathBuf> {
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    ["ReportArchive", "ReportQueue"].iter().map(|d| PathBuf::from(&pd).join(r"Microsoft\Windows\WER").join(d)).collect()
+}
+
+/// Moves each report folder to the Recycle Bin; reports Windows keeps for the system, which need admin, are left.
+pub fn reports_script() -> String {
+    let dirs = report_dirs().iter().map(|p| format!("'{}'", p.display().to_string().replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+    format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic\n$moved = 0; $left = 0\nforeach ($d in @({dirs})) {{\n    if (-not (Test-Path -LiteralPath $d)) {{ continue }}\n    foreach ($r in @(Get-ChildItem -LiteralPath $d -Directory -Force -ErrorAction SilentlyContinue)) {{\n        try {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($r.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin'); $moved++ }} catch {{ $left++ }}\n    }}\n}}\nWrite-Output (\"moved $moved reports to the Recycle Bin\" + $(if ($left) {{ \"; $left belong to Windows and were left\" }} else {{ '' }}))"
+    )
 }
 
 pub struct Dump {
@@ -110,6 +126,7 @@ pub fn sizes() -> Sizes {
         updates: readable_size(&windows_dir().join(r"SoftwareDistribution\Download")),
         dumps: dumps(),
         windows_old: windows_old(),
+        error_reports: report_dirs().iter().map(|d| crate::leftovers::size_of(d)).sum(),
     }
 }
 
@@ -187,6 +204,14 @@ mod tests {
         // A dump already gone is skipped, not an error.
         assert_eq!(crate::fix::run_wrapped(&super::dumps_script(&[std::env::temp_dir().join("argus-no-such.dmp")])), "OK\nmoved 0 to the Recycle Bin");
         let _ = super::dumps();
+    }
+
+    #[test]
+    fn error_reports_script_parses_and_names_both_folders() {
+        let s = super::reports_script();
+        assert!(s.contains(r"WER\ReportArchive") && s.contains(r"WER\ReportQueue") && s.contains("'SendToRecycleBin'"), "{s}");
+        let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e.Count) {{ throw ($e | Out-String) }}", crate::fix::q(&s));
+        assert!(crate::fix::run_wrapped(&check).starts_with("OK"));
     }
 
     #[test]

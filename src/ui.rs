@@ -1018,7 +1018,7 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.say(match &r {
-                            Ok(out) if id == "temp-dumps" => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("moved")).unwrap_or("done")),
+                            Ok(out) if id == "temp-dumps" || id == "temp-reports" => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("moved")).unwrap_or("done")),
                             Ok(out) => format!("{name}: {}. Files in use or changed in the last day were kept.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
                             Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
@@ -2466,6 +2466,22 @@ impl App {
                         }
                         if t.dumps.len() > 5 {
                             ui.label(RichText::new(format!("      and {} more", t.dumps.len() - 5)).color(dim()));
+                        }
+                        if t.error_reports > 0 {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Windows error reports").color(fg()));
+                                ui.label(RichText::new(mb(t.error_reports)).color(dim()).size(12.5));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if self.is_running("temp-reports") {
+                                        busy_note(ui, "moving…");
+                                    } else if !busy && bordered_button(ui, "Move to Recycle Bin").clicked() {
+                                        let mut p = script("temp-reports", "Move error reports to the Recycle Bin", temp::reports_script(), false, 5);
+                                        p.plan.summary = format!("Moves the error reports Windows has already sent or queued ({}) to the Recycle Bin. New ones appear when apps crash again; argus's crash findings come from the event log, not these.", mb(t.error_reports));
+                                        want = Some(p);
+                                    }
+                                });
+                            });
                         }
                         if let Some(old) = t.windows_old {
                             ui.add_space(6.0);
