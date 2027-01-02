@@ -6680,9 +6680,9 @@ fn default_window_size() -> [f32; 2] {
 }
 
 /// The window size for a work area of `w` by `h` points.
-/// 60% of the screen each way, but never below the window's smallest size or above the screen.
+/// 60% of the screen's width and 80% of its height, but never below the window's smallest size or above the screen.
 fn fit_window(w: f32, h: f32) -> [f32; 2] {
-    [(w * 0.6).round().max(760.0).min(w), (h * 0.6).round().max(480.0).min(h)]
+    [(w * 0.6).round().max(760.0).min(w), (h * 0.8).round().max(480.0).min(h)]
 }
 
 /// A full-width row that highlights under the pointer; its text buttons stay faint until then.
@@ -7234,8 +7234,8 @@ mod tests {
     }
 
     #[test]
-    fn window_opens_at_60_percent_of_the_screen() {
-        assert_eq!(fit_window(2000.0, 1200.0), [1200.0, 720.0]);
+    fn window_opens_at_60_percent_of_the_width_and_80_of_the_height() {
+        assert_eq!(fit_window(2000.0, 1200.0), [1200.0, 960.0]);
         assert_eq!(fit_window(1000.0, 500.0), [760.0, 480.0], "never below the smallest window");
     }
 
