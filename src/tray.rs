@@ -335,7 +335,7 @@ pub fn run() {
                 Err(e) => {
                     state::log("ERROR", format!("Check run failed: {e}"));
                     if st.settings.notifications {
-                        notify::deliver("argus error", &format!("The checks could not run: {e}"), "log");
+                        notify::deliver("argus error", &format!("The checks could not run: {e}"), "checks");
                     }
                 }
             }
