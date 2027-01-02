@@ -563,6 +563,15 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKU\.DEFAULT\Control Panel\Keyboard", name: "InitialKeyboardIndicators", value: Val::Text("2147483650") }],
     },
     Tweak {
+        id: "utc-clock",
+        category: Category::Preferences,
+        name: "Keep the hardware clock in UTC, for dual boot",
+        detail: "For a PC that also runs Linux or macOS: they keep the PC's hardware clock in UTC while Windows keeps local time, so after switching the clock is off by your time zone's offset. This makes Windows use UTC too.",
+        caution: "Only for dual boot, and set only one side: not this and Linux's local-time setting both. Microsoft calls this setting unsupported; its old problems were on Windows 7 and earlier. Takes effect after a restart; if the clock is off then, sync it under Settings > Time & language > Date & time.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation", name: "RealTimeIsUniversal", value: Val::Dword(1) }],
+    },
+    Tweak {
         id: "battery-turbo",
         category: Category::Power,
         name: "Turn off turbo boost on battery",
@@ -745,7 +754,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HideFileExt" | "HiberbootEnabled" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
-        "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" => Absent,
+        "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
         // Windows writes 2 (don't show) once the option has been used.
         "Hidden" => Is(Val::Dword(2)),
         // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
@@ -1159,6 +1168,7 @@ mod tests {
             ("spotlight-icon", false),
             ("telemetry-service", true),
             ("wpbt", true),
+            ("utc-clock", true),
             ("registry-backup", true),
             ("num-lock", true),
             ("file-extensions", false),
@@ -1388,6 +1398,16 @@ mod tests {
         let _ = firmware_has_wpbt();
         assert_eq!(ps_path(r"HKU\.DEFAULT\Control Panel\Keyboard"), r"Registry::HKEY_USERS\.DEFAULT\Control Panel\Keyboard");
         assert!(crate::checks::reg_read(r"HKU\.DEFAULT\Control Panel\Keyboard", "InitialKeyboardIndicators").is_some(), "HKU is readable");
+    }
+
+    #[test]
+    fn utc_clock_counts_a_qword_as_applied() {
+        // Set as a QWORD by other tools; the same 1 means the same.
+        let (t, key) = TestKey::new("optutc");
+        key.set_raw_value("RealTimeIsUniversal", &RegValue { bytes: 1u64.to_le_bytes().to_vec().into(), vtype: RegType::REG_QWORD }).unwrap();
+        let tw = tweak(vec![Change { path: t.path(""), name: "RealTimeIsUniversal", value: Val::Dword(1) }]);
+        assert_eq!(state(tw), State::On);
+        assert_eq!(find("utc-clock").and_then(timing), Some("Takes effect after a restart; if the clock is off then, sync it under Settings > Time & language > Date & time."));
     }
 
     #[test]
