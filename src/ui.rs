@@ -1341,6 +1341,7 @@ impl App {
         let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
         let mut mute_toggle: Option<(String, bool, String)> = None;
         let mut want_fix: Option<Pending> = None;
+        let mut accept: Option<Check> = None;
 
         let problems: Vec<&Check> = cfg.checks.iter().filter(|c| !self.st.is_muted(&c.id) && self.st.result(&c.id).is_some_and(|r| r.status != Status::Ok)).collect();
         if !problems.is_empty() {
@@ -1361,7 +1362,7 @@ impl App {
                     });
                 }
             });
-            let action_w = 170.0;
+            let action_w = 260.0;
             for c in problems {
                 let r = self.st.result(&c.id).unwrap();
                 let text_w = (ui.available_width() - action_w - ui.spacing().item_spacing.x).max(200.0);
@@ -1388,6 +1389,13 @@ impl App {
                             mute_toggle = Some((c.id.clone(), true, c.name.clone()));
                         }
                         ui.add_space(8.0);
+                        let comparable = matches!(c.kind, config::Kind::Registry { .. } | config::Kind::Service { .. } | config::Kind::KnownFolder { .. } | config::Kind::JsonFlag { .. });
+                        if r.status == Status::Changed && comparable {
+                            if text_button(ui, "Accept").on_hover_text("You changed it on purpose: the check expects the setting as it is now").clicked() {
+                                accept = Some(c.clone());
+                            }
+                            ui.add_space(8.0);
+                        }
                         if r.status == Status::Changed {
                             if let Some(plan) = fix::plan(c, r) {
                                 if ui.add_enabled(!busy, flat_button("Fix", true)).on_hover_text(&plan.summary).clicked() {
@@ -1400,6 +1408,30 @@ impl App {
                 ui.add_space(10.0);
             }
             ui.add_space(8.0);
+        }
+
+        if let Some(c) = accept {
+            let msg = match checks::current_expected(&c.kind) {
+                None => format!("Couldn't read {} now, so the check is unchanged.", c.name),
+                Some((key, value)) => match config::backup_current().and_then(|_| config::set_check_field(&c.id, key, &value)) {
+                    Ok(()) => {
+                        let _ = state::update(|s| {
+                            if let Some(r) = s.results.iter_mut().find(|r| r.id == c.id) {
+                                r.status = Status::Ok;
+                                r.detail = "as expected".into();
+                                r.items.clear();
+                                r.since = Time::now();
+                            }
+                        });
+                        self.reload_state();
+                        self.cfg = config::load();
+                        state::log("INFO", format!("Accepted the new value of {}: {value}", c.name));
+                        format!("{} now expects {value}.", c.name)
+                    }
+                    Err(e) => format!("Couldn't update the check: {e}"),
+                },
+            };
+            self.say(msg);
         }
 
         ui.horizontal(|ui| {

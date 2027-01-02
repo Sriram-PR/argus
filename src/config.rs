@@ -423,6 +423,32 @@ fn block_in(text: &str, id: &str) -> Option<String> {
     Some(lines[start..end].join("\n").trim_end().to_string())
 }
 
+/// Sets one field of the `[[check]]` with this id, leaving the rest of the file as written.
+pub fn set_check_field(id: &str, key: &str, value: &toml::Value) -> Result<(), String> {
+    let path = checks_file();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let out = with_field(&text, id, key, value).ok_or_else(|| format!("{id} has no {key} in checks.toml"))?;
+    parse(&out)?;
+    std::fs::write(&path, out).map_err(|e| e.to_string())
+}
+
+fn with_field(text: &str, id: &str, key: &str, value: &toml::Value) -> Option<String> {
+    let target = format!("id = \"{id}\"");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let start = (0..lines.len()).find(|&i| {
+        lines[i].trim() == "[[check]]" && {
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+            lines[i..end].iter().any(|l| l.trim() == target)
+        }
+    })?;
+    let end = (start + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+    let line = (start..end).find(|&i| lines[i].trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('=')))?;
+    lines[line] = format!("{key} = {value}");
+    let mut s = lines.join("\n");
+    s.push('\n');
+    Some(s)
+}
+
 /// Removes the `[[check]]` with this id from checks.toml, leaving the rest of the file as written.
 pub fn remove_check(id: &str) -> Result<bool, String> {
     let path = checks_file();
@@ -502,6 +528,22 @@ pub fn parse(text: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_set_in_its_own_check_only() {
+        let text = "# mine\n[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"V\"\nexpected = 0  # was off\n\n[[check]]\nid = \"b\"\nname = \"B\"\nkind = \"service\"\nservice = \"S\"\nstart = \"Disabled\"\nstart_note_x = 1\n";
+        let out = with_field(text, "a", "expected", &toml::Value::Integer(1)).unwrap();
+        let cfg = parse(&out).unwrap();
+        assert!(matches!(&cfg.checks[0].kind, Kind::Registry { expected: Expected::Int(1), path, .. } if path == r"HKCU\X"));
+        assert!(out.starts_with("# mine\n") && out.contains("name = \"B\""));
+        let out = with_field(&out, "b", "start", &toml::Value::String("Manual".into())).unwrap();
+        assert!(out.contains("start = \"Manual\"\nstart_note_x = 1"), "{out}");
+        let path = toml::Value::String(r#"C:\Users\it's "x""#.into());
+        let out = with_field(text, "a", "expected", &path).unwrap();
+        assert!(matches!(&parse(&out).unwrap().checks[0].kind, Kind::Registry { expected: Expected::Text(t), .. } if t == r#"C:\Users\it's "x""#), "{out}");
+        assert!(with_field(text, "a", "start", &toml::Value::Integer(1)).is_none(), "a field the check doesn't have");
+        assert!(with_field(text, "c", "expected", &toml::Value::Integer(1)).is_none());
+    }
 
     #[test]
     fn watch_line_is_read_in_any_quoting() {

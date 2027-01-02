@@ -183,6 +183,33 @@ pub fn service_list() -> Result<Vec<ServiceInfo>, String> {
     Ok(list.into_iter().filter(|s| crate::autoruns::base_service_name(&s.name) == s.name).collect())
 }
 
+/// The field a check compares against and the value the setting has now, for accepting a change made on purpose.
+/// None for kinds with nothing to compare, or when the setting can't be read.
+pub fn current_expected(kind: &Kind) -> Option<(&'static str, toml::Value)> {
+    match kind {
+        Kind::Registry { path, value, .. } => match reg_read(path, value)? {
+            RegVal::Int(n) => Some(("expected", n.into())),
+            RegVal::Text(t) => Some(("expected", t.into())),
+            RegVal::Bin(_) => None,
+        },
+        Kind::Service { service, .. } => service_start(service).filter(|s| s != "Unknown").map(|s| ("start", s.into())),
+        Kind::KnownFolder { value, .. } => match reg_read(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", value)? {
+            RegVal::Text(t) => Some(("expected", t.into())),
+            _ => None,
+        },
+        Kind::JsonFlag { file, pointer, .. } => {
+            let text = std::fs::read_to_string(expand_env(file)).ok()?;
+            match serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()?.pointer(pointer)? {
+                serde_json::Value::Bool(b) => Some(("expected", (*b).into())),
+                serde_json::Value::Number(n) => Some(("expected", n.as_i64()?.into())),
+                serde_json::Value::String(t) => Some(("expected", t.clone().into())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn service_start(name: &str) -> Option<String> {
     let path = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
     open_key(&path)?;
@@ -1516,6 +1543,11 @@ mod tests {
         assert!(matches!(reg_read(&path, "Dword"), Some(RegVal::Int(1))));
         assert!(matches!(reg_read(&format!(r"HKEY_CURRENT_USER\{}", key.0), "Qword"), Some(RegVal::Int(0x100_0000_0000))));
         assert!(matches!(reg_read(&format!(r"HKCU:\{}", key.0), "Text"), Some(RegVal::Text(t)) if t == "Hello"));
+        let kind = |value: &str| Kind::Registry { path: path.clone(), value: value.into(), expected: Expected::Int(0) };
+        assert_eq!(current_expected(&kind("Dword")), Some(("expected", toml::Value::Integer(1))));
+        assert_eq!(current_expected(&kind("Text")), Some(("expected", toml::Value::String("Hello".into()))));
+        assert_eq!(current_expected(&kind("Off")), None, "binary values can't be expected");
+        assert_eq!(current_expected(&kind("Missing")), None);
         assert!(reg_read(&path, "Missing").is_none());
         assert!(reg_read(&format!(r"HKXX\{}", key.0), "Dword").is_none());
         // StartupApproved: an odd first byte means turned off; no entry means on.

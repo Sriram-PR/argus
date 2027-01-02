@@ -6,7 +6,7 @@ argus couldn't read what the check looks at. Usually the thing is gone: a startu
 
 ## A check keeps saying "changed" after I changed the setting on purpose
 
-The check still expects the old value. Edit it in `checks.toml` and reload (Settings → Checks → Your checks → Reload), or mute it.
+The check still expects the old value. Press **Accept** on it under **Needs attention** in Checks, and it expects the new value from then on. Checks that have no value to compare, such as a startup entry or a removed app, have no Accept: mute or remove them instead.
 
 ## "Automatic checks off (tray app closed)"
 

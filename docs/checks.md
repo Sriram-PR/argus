@@ -102,4 +102,4 @@ It's a regex on the package name, so a short part like `BingNews` matches any na
 
 ## When a setting changes on purpose
 
-If you change a watched setting yourself, update its check (or mute it from Checks). Otherwise argus keeps reporting it as changed.
+If you change a watched setting yourself, press **Accept** on it under **Needs attention** in Checks: the check then expects the setting as it is now (checks.toml is backed up first). Accept is there for registry values, services, known folders and settings-file values; for other checks, mute or remove them. Otherwise argus keeps reporting it as changed.
