@@ -6,6 +6,7 @@ pub enum Category {
     Responsiveness,
     Background,
     Privacy,
+    Security,
     Gaming,
     Power,
     Recovery,
@@ -16,7 +17,7 @@ pub enum Category {
 
 impl Category {
     /// The Tweaks tab's categories.
-    pub const ALL: [Category; 7] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Gaming, Category::Power, Category::Recovery, Category::Preferences];
+    pub const ALL: [Category; 8] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Security, Category::Gaming, Category::Power, Category::Recovery, Category::Preferences];
     /// Shown on the Apps page instead, with the apps Windows comes with.
     pub const BLOAT: [Category; 2] = [Category::Ads, Category::Ai];
 
@@ -25,6 +26,7 @@ impl Category {
             Category::Responsiveness => "Responsiveness",
             Category::Background => "Background",
             Category::Privacy => "Privacy",
+            Category::Security => "Security",
             Category::Gaming => "Gaming",
             Category::Power => "Power",
             Category::Recovery => "Recovery",
@@ -278,6 +280,46 @@ pub const TWEAKS: &[Tweak] = &[
         power: None,
         extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata", name: "PreventDeviceMetadataFromNetwork", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "asr-drivers",
+        category: Category::Security,
+        name: "Block vulnerable drivers from being installed",
+        detail: "Turns on Microsoft Defender's rule that stops apps writing signed drivers with known security holes to disk, a way attackers get into Windows' kernel. Drivers already installed still load.",
+        caution: "Older fan, RGB and hardware monitoring tools that install the WinRing0 driver may fail to install; Defender already flags that driver on its own. Needs Microsoft Defender as the active antivirus with real-time protection on. Defender shows nothing for these rules under Windows Security; Undo here takes it off again.",
+        power: None,
+        extra: Some(Extra::Asr("56a863a9-875e-4185-98a7-b882c64b5ce5")),
+        changes: &[],
+    },
+    Tweak {
+        id: "asr-wmi",
+        category: Category::Security,
+        name: "Block programs hiding in WMI to run again",
+        detail: "Turns on Microsoft Defender's rule that stops programs setting up WMI event subscriptions, a hidden way malware makes itself run again after it's removed or the PC restarts.",
+        caution: "Microsoft lists no home apps this affects; Configuration Manager, used by workplaces, is the known one. Needs Microsoft Defender as the active antivirus with real-time protection on. Defender shows nothing for these rules under Windows Security; Undo here takes it off again.",
+        power: None,
+        extra: Some(Extra::Asr("e6db77e5-3df2-4cf1-b95a-636979351e5b")),
+        changes: &[],
+    },
+    Tweak {
+        id: "asr-email",
+        category: Category::Security,
+        name: "Block programs and scripts from email",
+        detail: "Turns on Microsoft Defender's rule that stops programs (.exe, .dll, .scr) and scripts (.ps1, .vbs, .js) opened from Outlook or from webmail in a browser from running.",
+        caution: "Blocks happen without a notification unless Defender's cloud protection level is set to High or above. Needs Microsoft Defender as the active antivirus with real-time protection on. Defender shows nothing for these rules under Windows Security; Undo here takes it off again.",
+        power: None,
+        extra: Some(Extra::Asr("be9ba2d9-53ea-4cdc-84e5-9b1eeee46550")),
+        changes: &[],
+    },
+    Tweak {
+        id: "asr-scripts",
+        category: Category::Security,
+        name: "Block scripts from starting what they download",
+        detail: "Turns on Microsoft Defender's rule that stops JavaScript and VBScript files from launching programs they downloaded, a common way malware gets in.",
+        caution: "A few old installers work this way and would be stopped. Blocks happen without a notification unless Defender's cloud protection level is set to High or above. Needs Microsoft Defender as the active antivirus with real-time protection on. Defender shows nothing for these rules under Windows Security; Undo here takes it off again.",
+        power: None,
+        extra: Some(Extra::Asr("d3e037e1-3eb8-44c8-a917-57927947596d")),
+        changes: &[],
     },
     Tweak {
         id: "edge-background",
