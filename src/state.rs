@@ -152,7 +152,7 @@ pub struct AppState {
     pub setup_done: bool,
     /// Each disk's last health status, so a change can be reported.
     pub disk_health: std::collections::BTreeMap<String, String>,
-    /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
+    /// Values as they were before argus first applied each tweak, by tweak id; Undo restores them.
     pub tweak_undo: std::collections::BTreeMap<String, Vec<crate::optimize::Saved>>,
     /// When each tweak's values in `tweak_undo` were saved.
     pub tweak_saved_at: std::collections::BTreeMap<String, Time>,

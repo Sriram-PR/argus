@@ -6663,7 +6663,7 @@ fn section_body(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(14.0);
 }
 
-/// Most of the screen's usable area, in egui points; never below 1200x820 unless the screen is smaller.
+/// The first-open size from the screen's usable area, in egui points (see fit_window); 1200x820 if the work area can't be read.
 fn default_window_size() -> [f32; 2] {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
