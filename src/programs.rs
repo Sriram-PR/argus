@@ -319,8 +319,9 @@ mod tests {
     #[test]
     fn stops_waiting_once_the_entry_is_gone_even_if_something_stays_open() {
         let t = std::time::Instant::now();
-        let body = "Start-Process powershell.exe -NoNewWindow -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 25'\nexit 0";
+        // The child outlives the check by far, so finishing well before it proves argus didn't wait for it, even on a busy PC.
+        let body = "Start-Process powershell.exe -NoNewWindow -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 60'\nexit 0";
         assert_eq!(run_fake("open", body, true), "OK\nremoved App");
-        assert!(t.elapsed().as_secs() < 20, "took {:?}", t.elapsed());
+        assert!(t.elapsed().as_secs() < 45, "took {:?}", t.elapsed());
     }
 }
