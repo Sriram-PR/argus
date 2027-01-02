@@ -169,7 +169,11 @@ function Out($t, $tag, $detail) { "{0}`t{1}`t{2}" -f ([datetime]$t).ToUniversalT
 # 2 = at the keyboard, 7 = unlock, 11 = at the keyboard with cached credentials.
 $types = '2', '7', '11'
 $n = 0
-foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4624, 4625; StartTime = $since } -ErrorAction SilentlyContinue)) {
+# Filtered by the event log service itself: Windows logs thousands of service and network sign-ins a day,
+# and unpacking each one only to skip it is what made this slow.
+$ms = [int64]((Get-Date) - $since).TotalMilliseconds
+$xpath = "*[System[(EventID=4624 or EventID=4625) and TimeCreated[timediff(@SystemTime) <= $ms]]] and *[EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='11']]"
+foreach ($e in @(Get-WinEvent -LogName Security -FilterXPath $xpath -ErrorAction SilentlyContinue)) {
   $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
   if ($types -notcontains $d['LogonType']) { continue }
   # Windows' own window manager and font host sign in too; they aren't people.
@@ -197,6 +201,16 @@ mod tests {
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_security_query_is_one_the_event_log_accepts() {
+        // The Security log needs admin, so the same query runs against the System log, where it finds nothing;
+        // a malformed query fails with "invalid" instead of "no events".
+        let script = admin_script(1).replace("-LogName Security", "-LogName System").replace("-FilterXPath $xpath -ErrorAction SilentlyContinue", "-FilterXPath $xpath -ErrorAction Stop");
+        let text = crate::fix::run_wrapped(&script);
+        assert!(text.contains("No events were found") || text.contains("Read 0 sign-in events"), "{text}");
+        assert!(!text.to_lowercase().contains("invalid"), "{text}");
     }
 
     #[test]
