@@ -633,6 +633,22 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: ADVANCED, name: "Start_TrackProgs", value: Val::Dword(0) }],
     },
     Tweak {
+        id: "usage-tasks",
+        category: Category::Privacy,
+        name: "Turn off usage data and feedback survey tasks",
+        detail: "Turns off five scheduled tasks: the Customer Experience Improvement Program's Consolidator and UsbCeip, Autochk's Proxy, which sends disk check data, and the two Feedback tasks that fetch survey prompts. Tasks Windows Update relies on are left alone.",
+        caution: "Windows updates can turn them back on. A task that isn't on this PC is skipped.",
+        power: None,
+        extra: Some(Extra::Tasks(&[
+            r"\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
+            r"\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
+            r"\Microsoft\Windows\Autochk\Proxy",
+            r"\Microsoft\Windows\Feedback\Siuf\DmClient",
+            r"\Microsoft\Windows\Feedback\Siuf\DmClientOnScenarioDownload",
+        ])),
+        changes: &[],
+    },
+    Tweak {
         id: "typing-dictionary",
         category: Category::Privacy,
         name: "Turn off the custom inking and typing dictionary",
