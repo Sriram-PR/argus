@@ -1588,7 +1588,11 @@ impl App {
 
         ui.add_space(28.0);
         ui.horizontal(|ui| {
-            heading_info(ui, "Check runs", "One tick per check run in the last 7 days. Tall and in the warning colour when a run found a problem; hover a tick for its time.");
+            heading_info(
+                ui,
+                "Check runs",
+                "One tick per hour of the last 7 days: short and faint when no check ran, tall and in the warning colour when a check found a problem. Hover a tick for its hour.",
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new("last 7 days").size(12.0).color(faint()));
             });
