@@ -83,4 +83,4 @@ argus changes nothing until you confirm, and it shows each script first. Read it
 
 ## License
 
-Copyright 2026 Sriram-PR. Licensed under the [Apache License 2.0](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). argus is built with about 160 open-source Rust libraries, all under permissive licences; the app lists the main ones under Settings → Credits & licences.
+Copyright 2026–2027 Sriram-PR. Licensed under the [Apache License 2.0](LICENSE). The bundled IBM Plex fonts are under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). argus is built with about 160 open-source Rust libraries, all under permissive licences; the app lists the main ones under Settings → Credits & licences.

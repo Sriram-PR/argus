@@ -16,7 +16,7 @@ BEGIN
       VALUE "FileVersion", "__VERSION__"
       VALUE "ProductVersion", "__VERSION__"
       VALUE "OriginalFilename", "argus.exe"
-      VALUE "LegalCopyright", "Copyright 2026 Sriram-PR, Apache License 2.0"
+      VALUE "LegalCopyright", "Copyright __YEARS__ Sriram-PR, Apache License 2.0"
     END
   END
   BLOCK "VarFileInfo"

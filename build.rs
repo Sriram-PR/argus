@@ -35,6 +35,20 @@ fn parse(describe: &str) -> Option<(String, u32, String)> {
     Some((version, ahead, hash))
 }
 
+/// "2026" in the year argus was first published, "2026-2027" and so on after, by the build's own year.
+fn years() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // Days to a civil year, from Howard Hinnant's algorithm; no date library is available to a build script here.
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let year = yoe + era * 400 + if mp >= 10 { 1 } else { 0 };
+    if year > 2026 { format!("2026-{year}") } else { "2026".into() }
+}
+
 /// Builds the icon and version details into the exe, so Start, search and Properties show them.
 fn resources(version: &str) {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
@@ -45,7 +59,8 @@ fn resources(version: &str) {
         .replace("__VERSION__", version)
         .replace("__V1__", &nums[0])
         .replace("__V2__", &nums[1])
-        .replace("__V3__", &nums[2]);
+        .replace("__V3__", &nums[2])
+        .replace("__YEARS__", &years());
     let out = format!("{}/argus.rc", std::env::var("OUT_DIR").unwrap_or_default());
     std::fs::write(&out, rc).expect("write argus.rc");
     embed_resource::compile(&out, embed_resource::NONE).manifest_required().expect("compile resources");
