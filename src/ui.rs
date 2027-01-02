@@ -309,6 +309,7 @@ enum AddKind {
     UpdateSharing,
     TaskGone,
     Folder,
+    Json,
 }
 
 /// Delivery Optimization's download modes as Get-DOConfig names them, with what each means.
@@ -355,6 +356,16 @@ struct AddCheck {
     /// The folder's name under User Shell Folders, and where it is now.
     folder: String,
     folder_at: Option<String>,
+    json_file: String,
+    json_pointer: String,
+    /// The value at the pointer now, read when the file or pointer changes; None if it can't be read.
+    json_now: Option<toml::Value>,
+}
+
+/// What an app's JSON settings file has at a pointer, as a check would expect it: true/false, a whole number or text.
+fn json_now(file: &str, pointer: &str) -> Option<toml::Value> {
+    let kind = config::Kind::JsonFlag { file: file.trim().into(), pointer: pointer.trim().into(), expected: config::Expected::Bool(true) };
+    checks::current_expected(&kind).map(|(_, v)| v)
 }
 
 /// A check being edited: its id stays, so its mute and history stay with it.
@@ -387,6 +398,7 @@ fn add_name(a: &AddCheck) -> String {
         AddKind::Process if !a.process.trim().is_empty() => format!("{} isn't running", process_name(&a.process)),
         AddKind::UpdateSharing => DO_MODES.iter().find(|m| m.0 == a.do_mode).map(|m| format!("Updates come from {}", m.1.to_lowercase())).unwrap_or_default(),
         AddKind::TaskGone if !a.gone_task.trim().is_empty() => format!("No {} task", a.gone_task.trim()),
+        AddKind::Json => a.json_now.as_ref().map(|v| format!("{} stays {v}", a.json_pointer.trim())).unwrap_or_default(),
         AddKind::Folder => match (FOLDERS.iter().find(|f| f.1 == a.folder), &a.folder_at) {
             (Some(f), Some(at)) => format!("{} stays at {at}", f.0),
             _ => String::new(),
@@ -483,6 +495,12 @@ fn add_table(a: &AddCheck) -> Option<toml::Table> {
             }
             set("kind", "tasks_absent".into());
             set("task", task.into());
+        }
+        AddKind::Json => {
+            set("kind", "json_flag".into());
+            set("file", a.json_file.trim().into());
+            set("pointer", a.json_pointer.trim().into());
+            set("expected", a.json_now.clone()?);
         }
         AddKind::Folder => {
             FOLDERS.iter().find(|f| f.1 == a.folder)?;
@@ -5275,6 +5293,7 @@ impl App {
                 ("Update sharing", AddKind::UpdateSharing),
                 ("Task gone", AddKind::TaskGone),
                 ("Folder", AddKind::Folder),
+                ("App setting", AddKind::Json),
             ];
             if let Some(m) = segmented(ui, &kinds, Some(a.mode)) {
                 if m != a.mode {
@@ -5483,6 +5502,27 @@ impl App {
                         )
                         .wrap(),
                     );
+                }
+                AddKind::Json => {
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        label(ui, "Settings file");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut a.json_file).hint_text(r"%LOCALAPPDATA%\App\settings.json").desired_width(480.0)).changed();
+                    });
+                    ui.horizontal(|ui| {
+                        label(ui, "Setting");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut a.json_pointer).hint_text("/section/name").desired_width(300.0)).changed();
+                    });
+                    if changed {
+                        a.json_now = json_now(&a.json_file, &a.json_pointer);
+                        a.name = add_name(&a);
+                    }
+                    let note = match (&a.json_now, a.json_file.trim().is_empty() || a.json_pointer.trim().is_empty()) {
+                        (_, true) => ("For apps that keep their settings in a JSON file. The setting is a path into it, like /enabled/Peek. %VARIABLES% work in the file name.".to_string(), dim()),
+                        (Some(v), _) => (format!("It's {v} now. argus tells you if the app changes it, say after an update."), fg()),
+                        (None, _) => ("Nothing readable there: check the file and the path. Only true/false, whole numbers and text can be watched.".to_string(), signal()),
+                    };
+                    ui.add(egui::Label::new(RichText::new(note.0).color(note.1).size(12.5)).wrap());
                 }
                 AddKind::Folder => {
                     ui.horizontal(|ui| {
@@ -7513,6 +7553,21 @@ mod tests {
         assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Int(4294967295), .. }));
         a.expected = "On".into();
         assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Text(ref t), .. } if t == "On"));
+
+        let dir = std::env::temp_dir().join(format!("argus-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, r#"{"enabled":{"Peek":false},"size":3}"#).unwrap();
+        let mut a = base();
+        a.mode = AddKind::Json;
+        a.json_file = file.display().to_string();
+        a.json_pointer = "/enabled/Peek".into();
+        a.json_now = json_now(&a.json_file, &a.json_pointer);
+        a.name = add_name(&a);
+        assert_eq!(a.name, "/enabled/Peek stays false");
+        assert!(matches!(parsed(&a).kind, config::Kind::JsonFlag { expected: config::Expected::Bool(false), ref pointer, .. } if pointer == "/enabled/Peek"));
+        assert!(json_now(&a.json_file, "/missing").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
 
         let mut a = base();
         a.mode = AddKind::Task;
