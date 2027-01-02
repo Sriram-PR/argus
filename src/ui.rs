@@ -5252,7 +5252,14 @@ impl App {
                 toggle(ui, &mut notify);
                 ui.label(RichText::new("Notifications when something changes").color(fg()));
             });
-            ui.add_space(20.0);
+            ui.add_space(16.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("argus is provided as is, without warranty; you use it at your own risk. Read each script before you confirm it. Details in Settings > Credits & licences.").color(dim()).size(12.5),
+                )
+                .wrap(),
+            );
+            ui.add_space(14.0);
             button_row(ui, |ui| {
                 if ui.add(flat_button("Start", true)).clicked() {
                     start = true;
