@@ -60,7 +60,7 @@ Use single quotes for paths (`'HKLM\SOFTWARE\...'`) so backslashes aren't treate
 | `registry_absent` | `path`, `value` | the value doesn't exist | deletes the value (admin for `HKLM`) |
 | `startup_run` | `hive` (`HKCU`, `HKLM` or `HKLM32`), `value` | the Run-key entry exists and is turned off in Startup apps | turns it off the way Task Manager does; it stays installed |
 | `startup_folder` | `scope` (`user` or `all`), `file` | the Startup-folder shortcut exists and is turned off | turns it off |
-| `task_disabled` | `task` (`*` allowed) | a matching scheduled task exists and is disabled | disables the task without deleting it (admin) |
+| `task_disabled` | `task` (`*` allowed), optionally `path`, the task's folder like `'\Acme\'` | a matching scheduled task exists and is disabled | disables the task without deleting it (admin) |
 | `tasks_absent` | `task` (`*` allowed) | no scheduled task matches | none |
 | `service` | `service`, `start` (`Automatic`, `Manual`, `Disabled`) | the service has that start type | sets the start type (admin); doesn't start or stop it |
 | `delivery_optimization` | `expected` (for example `CdnOnly`) | Delivery Optimization is in that mode | opens its Settings page |
