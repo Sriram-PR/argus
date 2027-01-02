@@ -322,6 +322,26 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[],
     },
     Tweak {
+        id: "autorun",
+        category: Category::Security,
+        name: "Turn off AutoRun",
+        detail: "Windows never runs the program a CD or DVD names in its autorun file when you insert it. Windows already ignores those files on USB drives. AutoPlay, which asks what to do with a new drive, stays as you set it.",
+        caution: "Applies to every account on this PC. Takes effect after Explorer restarts or you sign in again.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", name: "NoAutorun", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "remote-assistance",
+        category: Category::Security,
+        name: "Turn off Remote Assistance",
+        detail: "Nobody can be invited to see or control this PC through Windows Remote Assistance. The same as unticking Allow Remote Assistance connections in System Properties. Quick Assist is separate and keeps working.",
+        caution: "",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Remote Assistance", name: "fAllowToGetHelp", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "edge-background",
         category: Category::Background,
         name: "Stop Edge running in the background",
@@ -934,10 +954,10 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HarvestContacts" => ON,
         // Connected User Experiences and Telemetry starts automatically.
         "Start" => Is(Val::Dword(2)),
-        "HideFileExt" | "HiberbootEnabled" => ON,
+        "HideFileExt" | "HiberbootEnabled" | "fAllowToGetHelp" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
-        "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
+        "NoAutorun" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
         // Windows writes 2 (don't show) once the option has been used.
         "Hidden" => Is(Val::Dword(2)),
         // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
