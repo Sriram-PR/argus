@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, dns, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, uninstall, update, winget};
+use crate::{activity, apps, awake, checks, dns, features, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, uninstall, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -525,7 +525,10 @@ pub struct App {
     dns: Option<Result<Vec<dns::Adapter>, String>>,
     dns_job: Job<Vec<dns::Adapter>>,
     task_list_job: Job<Vec<tasks::Task>>,
+    features: Option<Result<Vec<features::Feature>, String>>,
+    features_job: Job<Vec<features::Feature>>,
     show_windows_tasks: bool,
+    show_all_features: bool,
     temp_sizes: Option<temp::Sizes>,
     temp_job: Job<temp::Sizes>,
     remove_pick: std::collections::BTreeSet<&'static str>,
@@ -637,7 +640,10 @@ impl App {
             dns: None,
             dns_job: None,
             task_list_job: None,
+            features: None,
+            features_job: None,
             show_windows_tasks: false,
+            show_all_features: false,
             temp_sizes: None,
             temp_job: None,
             remove_pick: Default::default(),
@@ -998,6 +1004,7 @@ impl App {
                     // The tweak's own "Takes effect ..." sentence, so the result says when as well as that it's done.
                     let when =
                         id.strip_prefix("tweak-apply-").or_else(|| id.strip_prefix("tweak-undo-")).and_then(optimize::find).and_then(optimize::timing).map(|w| format!(" {w}")).unwrap_or_default();
+                    let when = if id.starts_with("feature-") && r.as_ref().is_ok_and(|o| o.lines().any(|l| l == features::RESTART)) { format!("{when} Restart Windows to finish.") } else { when };
                     self.say(match r {
                         Ok(out) => match out.lines().find(|l| l.starts_with(optimize::NO_RESTORE_POINT)) {
                             Some(l) => format!("{name}: done, but {}.{when}{watching}", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
@@ -1010,6 +1017,9 @@ impl App {
                     self.startup = None;
                     if id.starts_with("task-") {
                         self.scan_tasks(ctx);
+                    }
+                    if id.starts_with("feature-") {
+                        self.features = None;
                     }
                 }
                 After::Activity => match r {
@@ -1174,6 +1184,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.dns_job = None;
                 self.dns = Some(r);
+            }
+        }
+        if let Some(rx) = &self.features_job {
+            if let Ok(r) = rx.try_recv() {
+                self.features_job = None;
+                self.features = Some(r);
             }
         }
         if let Some(rx) = &self.task_list_job {
@@ -3742,10 +3758,102 @@ impl App {
         }
     }
 
+    /// Windows' optional features with on/off, flagging ones worth turning off and warning before ones apps need.
+    fn features_section(&mut self, ui: &mut egui::Ui, want: &mut Option<Pending>) {
+        let summary = match &self.features {
+            None => String::new(),
+            Some(Err(_)) => "couldn't list them".to_string(),
+            Some(Ok(l)) => {
+                let risky = l.iter().filter(|f| f.on && features::risky(&f.name).is_some()).count();
+                format!("{} on  ·  {} off{}", l.iter().filter(|f| f.on).count(), l.iter().filter(|f| !f.on).count(), if risky > 0 { format!("  ·  {risky} worth turning off") } else { String::new() })
+            }
+        };
+        let flagged = matches!(&self.features, Some(Ok(l)) if l.iter().any(|f| f.on && features::risky(&f.name).is_some()));
+        let (open, _) = section_row(ui, &mut self.open_sections, "features", "Windows features", &summary, if flagged { signal() } else { dim() }, None);
+        if !open {
+            return;
+        }
+        if self.features.is_none() && self.features_job.is_none() {
+            self.features_job = Some(spawn_job(ui.ctx(), features::list));
+        }
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let running_ids: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
+        section_body(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new("The same list as Turn Windows features on or off. Switching needs admin, and some changes finish after a restart. Nothing is removed.").color(dim()).size(12.5),
+                )
+                .wrap(),
+            );
+            let mut all = self.show_all_features;
+            ui.checkbox(&mut all, "Show the ones that are off");
+            self.show_all_features = all;
+            ui.add_space(6.0);
+            let list = match &self.features {
+                None => {
+                    busy_note(ui, "listing features…");
+                    return;
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Couldn't list the Windows features: {e}")).color(signal()));
+                    return;
+                }
+                Some(Ok(l)) => l,
+            };
+            for f in list.iter().filter(|f| all || f.on) {
+                let w = ui.available_width();
+                let name_w = (w * 0.34).clamp(160.0, 340.0);
+                let title = if f.caption.is_empty() { f.name.as_str() } else { f.caption.as_str() };
+                let risky = features::risky(&f.name).filter(|_| f.on);
+                let id = format!("feature-{}", f.name);
+                list_row(ui, |row| {
+                    fixed(row, name_w, |ui| {
+                        ui.add(egui::Label::new(RichText::new(title).color(fg())).truncate()).on_hover_text(title);
+                    });
+                    fixed(row, (w - name_w - 330.0).max(80.0), |ui| {
+                        let (text, color) = match risky {
+                            Some(why) => (why, signal()),
+                            None => (f.name.as_str(), dim()),
+                        };
+                        ui.add(egui::Label::new(RichText::new(text).color(color)).truncate()).on_hover_text(text);
+                    });
+                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        fixed(ui, 30.0, |ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(if f.on { "on" } else { "off" }).color(if f.on { fg() } else { dim() }));
+                            });
+                        });
+                        if running_ids.contains(&id) {
+                            busy_note(ui, if f.on { "turning off…" } else { "turning on…" });
+                        } else if !busy && text_button(ui, if f.on { "Turn off" } else { "Turn on" }).clicked() {
+                            let warn = features::needed_by(&f.name).filter(|_| f.on).map(|n| format!(" {n}")).unwrap_or_default();
+                            *want = Some(Pending {
+                                id: id.clone(),
+                                name: format!("Turn {} {title}", if f.on { "off" } else { "on" }),
+                                kind: "MAINT",
+                                plan: fix::Plan {
+                                    summary: format!(
+                                        "Turns {title} {} as Turn Windows features on or off does. It can be turned {} again the same way.{warn} Some changes finish after a restart.",
+                                        if f.on { "off" } else { "on" },
+                                        if f.on { "on" } else { "off" }
+                                    ),
+                                    action: fix::Action::Script { script: features::switch_script(&f.name, !f.on), admin: true },
+                                },
+                                wait_minutes: 10,
+                                after: After::Optimize,
+                            });
+                        }
+                    });
+                });
+            }
+        });
+    }
+
     fn apps_page(&mut self, ui: &mut egui::Ui) {
         let mut want: Option<Pending> = None;
         self.startup_section(ui, &mut want);
         self.tasks_section(ui, &mut want);
+        self.features_section(ui, &mut want);
         if want.is_some() {
             self.pending = want;
         }

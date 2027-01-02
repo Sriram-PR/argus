@@ -13,6 +13,7 @@ mod checks;
 mod config;
 mod cpu;
 mod dns;
+mod features;
 mod fix;
 mod game;
 mod gpu;
