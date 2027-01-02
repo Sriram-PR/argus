@@ -249,6 +249,25 @@ pub fn backups() -> Vec<Backup> {
     backups_in(&backups_dir())
 }
 
+/// When a backup was made, from the `-YYYYMMDD-HHMMSS` in its name. A copy keeps the modified time of what it
+/// copied, so that time is only a fallback. A second backup in the same second ends in `-2`, `-3`, ...
+fn name_time(path: &std::path::Path) -> Option<Time> {
+    let mut stem = path.file_stem()?.to_str()?;
+    if let Some((rest, n)) = stem.rsplit_once('-') {
+        if n.len() < 4 && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+            stem = rest;
+        }
+    }
+    let (date, time) = stem.rsplit_once('-')?;
+    let date = date.rsplit('-').next()?;
+    if date.len() != 8 || time.len() != 6 || !date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = |s: &str| s.parse::<i16>().ok();
+    let (y, mo, d, h, mi, se) = (n(&date[..4])?, n(&date[4..6])?, n(&date[6..])?, n(&time[..2])?, n(&time[2..4])?, n(&time[4..])?);
+    Time::try_local(y, i8::try_from(mo).ok()?, i8::try_from(d).ok()?, i8::try_from(h).ok()?, i8::try_from(mi).ok()?, i8::try_from(se).ok()?)
+}
+
 fn backups_in(dir: &std::path::Path) -> Vec<Backup> {
     let mut list: Vec<Backup> = std::fs::read_dir(dir)
         .into_iter()
@@ -256,13 +275,134 @@ fn backups_in(dir: &std::path::Path) -> Vec<Backup> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
         .filter_map(|e| {
-            let when = Time::from_system(e.metadata().ok()?.modified().ok()?)?;
+            let when = name_time(&e.path()).or_else(|| Time::from_system(e.metadata().ok()?.modified().ok()?))?;
             let checks = std::fs::read_to_string(e.path()).ok().and_then(|t| parse(&t).ok()).map(|c| c.checks.len());
             Some(Backup { path: e.path(), when, checks })
         })
         .collect();
     list.sort_by_key(|b| std::cmp::Reverse(b.when));
     list
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StoredKind {
+    /// A copy of checks.toml, in backups\.
+    Checks,
+    /// A folder Settings → Tweak backups → Export wrote, in tweak-backups\.
+    TweakExport,
+    /// What a removal took, for Put back, in removed\.
+    Removal,
+}
+
+/// Something argus keeps as a backup, listed so old ones can be cleaned up.
+#[derive(Clone)]
+pub struct Stored {
+    pub path: PathBuf,
+    pub kind: StoredKind,
+    pub when: Time,
+    pub bytes: u64,
+    /// For a copy of checks.toml: how many checks it has, None if it can't be read.
+    pub checks: Option<usize>,
+}
+
+fn size_of(path: &std::path::Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| size_of(&e.path())).sum(),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
+/// Whether a removal backup can still be put back: Put back renames its removed.json once it has.
+pub fn can_put_back(s: &Stored) -> bool {
+    s.kind == StoredKind::Removal && s.path.join("removed.json").exists()
+}
+
+/// Every backup argus keeps, newest first within each kind.
+pub fn stored_backups() -> Vec<Stored> {
+    stored_in(&data_dir())
+}
+
+fn stored_in(data: &std::path::Path) -> Vec<Stored> {
+    let mut out: Vec<Stored> =
+        backups_in(&data.join("backups")).into_iter().map(|b| Stored { bytes: size_of(&b.path), path: b.path, kind: StoredKind::Checks, when: b.when, checks: b.checks }).collect();
+    for (dir, kind) in [("tweak-backups", StoredKind::TweakExport), ("removed", StoredKind::Removal)] {
+        let mut folders: Vec<Stored> = std::fs::read_dir(data.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| {
+                Some(Stored { when: name_time(&e.path()).or_else(|| Time::from_system(e.metadata().ok()?.modified().ok()?))?, bytes: size_of(&e.path()), path: e.path(), kind, checks: None })
+            })
+            .collect();
+        folders.sort_by_key(|s| std::cmp::Reverse(s.when));
+        out.extend(folders);
+    }
+    out
+}
+
+/// The copies of checks.toml beyond the newest `keep`, for ticking in one go.
+pub fn older_checks_copies(list: &[Stored], keep: usize) -> Vec<PathBuf> {
+    list.iter().filter(|s| s.kind == StoredKind::Checks).skip(keep).map(|s| s.path.clone()).collect()
+}
+
+/// What `recycle` returns when you said No at Windows' own prompt.
+pub const CANCELLED: &str = "cancelled";
+
+/// Moves files and folders to the Recycle Bin, so a cleanup can be undone from there. Windows asks before
+/// anything that can't go there, say with the Recycle Bin turned off, is deleted for good.
+pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
+    recycle_with(paths, true)
+}
+
+/// `windows_asks`: leave Windows' own prompts on. Sources disagree on whether its "permanently delete?" warning
+/// survives the no-prompts flag, so only tests, on a folder known to recycle, turn them off.
+fn recycle_with(paths: &[PathBuf], windows_asks: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    // The Recycle Bin only takes full paths; anything else would be deleted for good.
+    if let Some(p) = paths.iter().find(|p| !p.is_absolute()) {
+        return Err(format!("not a full path, so it can't go to the Recycle Bin: {}", p.display()));
+    }
+    // Something already gone, say deleted by hand, is nothing to do.
+    let paths: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // A list of paths, each ending in a null, the whole list ending in another.
+    let mut from: Vec<u16> = vec![];
+    for p in &paths {
+        from.extend(p.as_os_str().encode_wide_lossy());
+        from.push(0);
+    }
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        fFlags: (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI | if windows_asks { 0 } else { FOF_NOCONFIRMATION }) as u16,
+        ..Default::default()
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    let left: Vec<String> = paths.iter().filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
+    if op.fAnyOperationsAborted != 0 && !left.is_empty() {
+        return Err(CANCELLED.into());
+    }
+    match (code, left.is_empty()) {
+        (0, true) => Ok(()),
+        (_, true) => Err(format!("Windows reported error {code}, though everything is gone")),
+        _ => Err(format!("still there: {}", left.join(", "))),
+    }
+}
+
+trait EncodeWide {
+    fn encode_wide_lossy(&self) -> Vec<u16>;
+}
+
+impl EncodeWide for std::ffi::OsStr {
+    fn encode_wide_lossy(&self) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        self.encode_wide().collect()
+    }
 }
 
 /// Puts a backup back as checks.toml, first backing up the current file so this can be undone too.
@@ -564,6 +704,45 @@ pub fn parse(text: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_backups_are_listed_by_kind_and_recycled() {
+        let root = std::env::temp_dir().join(format!("argus-test-{}-stored", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (backups, exports, removed) = (root.join("backups"), root.join("tweak-backups").join("20270102-101010"), root.join("removed").join("Acme-20270102-101010"));
+        for d in [&backups, &exports, &removed] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Written newest first, so only the names can put them in order.
+        for n in (1..=7).rev() {
+            std::fs::write(backups.join(format!("checks-2027010{n}-000000.toml")), format!("[[check]]\nid = \"c{n}\"\nname = \"C\"\nkind = \"process_absent\"\nprocess = \"x\"\n")).unwrap();
+        }
+        std::fs::write(exports.join("values.reg"), "x".repeat(100)).unwrap();
+        std::fs::write(removed.join("removed.json"), "[]").unwrap();
+        let list = stored_in(&root);
+        assert_eq!(list[0].when.format("%Y-%m-%d %H:%M"), "2027-01-07 00:00", "dated by name, newest first");
+        for bad in ["checks-2027013-000000.toml", "Acme-20271340-000000", "checks-20270231-000000.toml", "checks-20270101-250000.toml", "checks.toml"] {
+            assert!(name_time(std::path::Path::new(bad)).is_none(), "{bad}");
+        }
+        assert_eq!(name_time(std::path::Path::new(r"removed\Some-App-20270102-101112")).map(|t| t.format("%H:%M:%S")).as_deref(), Some("10:11:12"));
+        assert_eq!(list.iter().filter(|s| s.kind == StoredKind::Checks).count(), 7);
+        assert!(list.iter().any(|s| s.kind == StoredKind::TweakExport && s.bytes == 100));
+        assert!(list.iter().any(|s| s.kind == StoredKind::Removal && s.path == removed));
+        let old = older_checks_copies(&list, 5);
+        assert_eq!(old.len(), 2);
+        assert!(old.iter().all(|p| p.to_string_lossy().contains("checks-2027010") && !p.to_string_lossy().contains("20270107")), "the newest are kept: {old:?}");
+        let mut gone = old.clone();
+        gone.push(exports.clone());
+        recycle_with(&gone, false).unwrap();
+        assert!(gone.iter().all(|p| !p.exists()));
+        let after = stored_in(&root);
+        assert_eq!(after.iter().filter(|s| s.kind == StoredKind::Checks).count(), 5);
+        assert!(!after.iter().any(|s| s.kind == StoredKind::TweakExport));
+        assert_eq!(recycle_with(&[root.join("not-there")], false), Ok(()), "something already gone is nothing to do");
+        assert!(recycle_with(&[PathBuf::from("relative.toml")], false).is_err(), "a relative path would be deleted for good");
+        assert_eq!(name_time(std::path::Path::new("checks-20270102-101112-2.toml")).map(|t| t.format("%H:%M:%S")).as_deref(), Some("10:11:12"), "a second backup in the same second");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn edited_targets_keep_their_type() {

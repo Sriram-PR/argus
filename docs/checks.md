@@ -22,7 +22,7 @@ On the Checks page, a check shows **ok**, **changed** when its setting differs f
 
 ## Backups
 
-Before a preset, a restore, an import, Accept, Edit or Remove changes your checks, argus copies `checks.toml` to `backups\checks-<date>-<time>.toml` in the data folder. **Settings → Backups → Restore** lists those copies by date with how many checks each has, and puts the one you pick back, again backing up the current file first. Presets are fixed sets built into argus; a backup is your own set as it was.
+Before a preset, a restore, an import, Accept, Edit or Remove changes your checks, argus copies `checks.toml` to `backups\checks-<date>-<time>.toml` in the data folder. **Settings → Backups → Restore** lists those copies by date with how many checks each has, and puts the one you pick back, again backing up the current file first. Presets are fixed sets built into argus; a backup is your own set as it was. **Settings → Backups → Clean up** lists every backup argus keeps (copies of your checks, tweak exports and the backups removals make for Put back) with its date and size; tick the ones you don't need, or use **Tick all but the newest 5 copies of your checks**, and they go to the Recycle Bin (Windows may ask you to confirm). A removal backup you clean up can't be put back any more.
 
 ## The checks.toml file
 

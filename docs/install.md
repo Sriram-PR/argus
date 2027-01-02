@@ -36,6 +36,8 @@ Everything argus keeps is in `%LOCALAPPDATA%\argus` (`C:\Users\<you>\AppData\Loc
 | `app-state.bad-*.json` | only if `app-state.json` couldn't be read: the unreadable copy, kept aside |
 | `keytest.log` | only after running `argus.exe --keytest` |
 
+Settings → Backups → Clean up moves old backups from `backups\`, `tweak-backups\` and `removed\` to the Recycle Bin.
+
 ## Updating
 
 Once a day the tray app looks for a newer release, and **Check** on the **Settings → Updates** line looks on demand. Only releases tagged `vX.Y.Z` that carry both `argus.exe` and `argus.exe.sha256` count. When one is found you get a notification; nothing installs until you press **Update** and confirm.

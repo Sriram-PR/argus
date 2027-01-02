@@ -30,8 +30,14 @@ impl Time {
     /// A moment on this PC's clock.
     #[cfg(test)]
     pub fn local(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Self {
-        let z = jiff::civil::date(year, month, day).at(hour, minute, second, 0).to_zoned_datetime(TimeZone::system()).expect("a valid local time");
-        Time(z.timestamp())
+        Self::try_local(year, month, day, hour, minute, second).expect("a valid local time")
+    }
+
+    /// A moment on this PC's clock, or None for a date that doesn't exist, such as 31 February.
+    pub fn try_local(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Option<Self> {
+        let d = jiff::civil::Date::new(year, month, day).ok()?;
+        let t = jiff::civil::Time::new(hour, minute, second, 0).ok()?;
+        d.to_datetime(t).to_zoned_datetime(TimeZone::system()).ok().map(|z| Time(z.timestamp()))
     }
 
     fn zoned(&self) -> jiff::ZonedDateTime {

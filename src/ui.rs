@@ -533,6 +533,8 @@ pub struct App {
     import_confirm: Option<(String, setup::Setup)>,
     backup_picker: bool,
     tweak_backups: bool,
+    /// The Clean up dialog: every backup argus keeps, and the ones ticked to go.
+    cleanup: Option<(Vec<config::Stored>, std::collections::HashSet<std::path::PathBuf>)>,
     remove_confirm: Option<(String, String)>,
     welcome: (&'static str, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
@@ -631,6 +633,7 @@ impl App {
             import_confirm: None,
             backup_picker: false,
             tweak_backups: false,
+            cleanup: None,
             remove_confirm: None,
             welcome: ("common", true, true),
             tweak_states: None,
@@ -2688,21 +2691,39 @@ impl App {
                         }
                     },
                 );
-                let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
-                if backup_count > 0 {
-                    setting_row(
-                        ui,
-                        "Backups",
-                        &format!(
-                            "{backup_count} saved cop{} of your checks, made before a preset, a restore, an import, Accept, Edit or Remove changed them.",
-                            if backup_count == 1 { "y" } else { "ies" }
-                        ),
-                        |ui| {
+                // Counted the way Clean up lists them: copies of checks.toml, and folders for the other two.
+                let count = |dir: std::path::PathBuf, toml: bool| {
+                    std::fs::read_dir(dir)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|e| if toml { e.path().extension().is_some_and(|x| x == "toml") } else { e.file_type().is_ok_and(|t| t.is_dir()) })
+                        .count()
+                };
+                let backup_count = count(config::backups_dir(), true);
+                let (exports, removals) = (count(config::data_dir().join("tweak-backups"), false), count(config::data_dir().join("removed"), false));
+                if backup_count + exports + removals > 0 {
+                    let mut parts = vec![format!(
+                        "{backup_count} cop{} of your checks, made before a preset, a restore, an import, Accept, Edit or Remove changed them",
+                        if backup_count == 1 { "y" } else { "ies" }
+                    )];
+                    if exports > 0 {
+                        parts.push(format!("{exports} tweak export{}", if exports == 1 { "" } else { "s" }));
+                    }
+                    if removals > 0 {
+                        parts.push(format!("{removals} removal backup{}", if removals == 1 { "" } else { "s" }));
+                    }
+                    setting_row(ui, "Backups", &format!("{}.", parts.join("; ")), |ui| {
+                        if bordered_button(ui, "Clean up").on_hover_text("Choose old backups to move to the Recycle Bin").clicked() {
+                            self.cleanup = Some((self.cleanable(), Default::default()));
+                        }
+                        if backup_count > 0 {
+                            ui.add_space(14.0);
                             if bordered_button(ui, "Restore").clicked() {
                                 self.backup_picker = true;
                             }
-                        },
-                    );
+                        }
+                    });
                 }
                 let saved_n = self.st.tweak_undo.len();
                 if saved_n > 0 {
@@ -4086,6 +4107,116 @@ impl App {
         }
     }
 
+    /// The backups Clean up may offer: not the folder a removal that's still running is writing to.
+    fn cleanable(&self) -> Vec<config::Stored> {
+        config::stored_backups().into_iter().filter(|s| self.traces_removing.as_ref().is_none_or(|(dir, _)| *dir != s.path)).collect()
+    }
+
+    /// Every backup argus keeps, to tick old ones and move them to the Recycle Bin.
+    fn cleanup_dialog(&mut self, ctx: &egui::Context) {
+        let Some((list, mut picked)) = self.cleanup.take() else { return };
+        let (mut recycle, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("cleanup-backups")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.label(RichText::new("Clean up backups").font(semibold(16.0)).color(fg()));
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Tick the ones you no longer need. They go to the Recycle Bin, so you can still get them back from there; Windows may ask you to confirm.").color(dim()),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            let older = config::older_checks_copies(&list, 5);
+            if !older.is_empty() && text_button(ui, &format!("Tick all but the newest 5 copies of your checks ({})", older.len())).clicked() {
+                picked.extend(older);
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (kind, title) in
+                    [(config::StoredKind::Checks, "Copies of your checks"), (config::StoredKind::TweakExport, "Tweak exports"), (config::StoredKind::Removal, "Removal backups (for Put back)")]
+                {
+                    let items: Vec<&config::Stored> = list.iter().filter(|s| s.kind == kind).collect();
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(title).font(semibold(14.0)).color(fg()));
+                    if items.is_empty() {
+                        ui.label(RichText::new("None.").color(dim()).size(12.5));
+                    }
+                    for s in items {
+                        ui.horizontal(|ui| {
+                            let mut on = picked.contains(&s.path);
+                            if ui.checkbox(&mut on, "").changed() {
+                                if on {
+                                    picked.insert(s.path.clone());
+                                } else {
+                                    picked.remove(&s.path);
+                                }
+                            }
+                            fixed(ui, 170.0, |ui| {
+                                ui.label(RichText::new(s.when.format("%d %b %Y %H:%M")).color(fg()));
+                            });
+                            let what = match (kind, s.checks) {
+                                (config::StoredKind::Checks, Some(n)) => format!("{n} check{}", if n == 1 { "" } else { "s" }),
+                                (config::StoredKind::Checks, None) => "can't be read as checks".into(),
+                                _ => s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                            };
+                            ui.label(RichText::new(format!("{what}  ·  {}", leftovers::human_size(s.bytes))).color(dim()));
+                        });
+                    }
+                }
+            });
+            let removals = list.iter().filter(|s| config::can_put_back(s) && picked.contains(&s.path)).count();
+            if removals > 0 {
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{removals} removal backup{} ticked: once gone, Put back and its restore.ps1 can't bring back what that removal took (what it sent to the Recycle Bin stays there).",
+                            if removals == 1 { " is" } else { "s are" }
+                        ))
+                        .color(signal()),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(14.0);
+            button_row(ui, |ui| {
+                let n = picked.len();
+                if ui.add_enabled(n > 0, flat_button(&format!("Move {n} to the Recycle Bin"), true)).clicked() {
+                    recycle = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Close", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if recycle {
+            let paths: Vec<std::path::PathBuf> = picked.iter().cloned().collect();
+            let n = paths.len();
+            let result = config::recycle(&paths);
+            // Put back for the last removal reads its folder, so it goes along with the folder, once that's gone.
+            if self.traces_removed.as_ref().is_some_and(|(dir, _)| paths.contains(dir) && !dir.exists()) {
+                self.traces_removed = None;
+            }
+            let msg = match result {
+                Err(e) if e == config::CANCELLED => "Cancelled in Windows' prompt; anything not yet moved is still there.".to_string(),
+                Ok(()) => {
+                    state::log("INFO", format!("Moved {n} backup{} to the Recycle Bin", if n == 1 { "" } else { "s" }));
+                    format!("Moved {n} backup{} to the Recycle Bin.", if n == 1 { "" } else { "s" })
+                }
+                Err(e) => format!("Couldn't move them all: {e}"),
+            };
+            self.say(msg);
+            self.cleanup = Some((self.cleanable(), Default::default()));
+            return;
+        }
+        if !close {
+            self.cleanup = Some((list, picked));
+        }
+    }
+
     /// Lists the saved copies of checks.toml; picking one puts it back.
     fn backup_dialog(&mut self, ctx: &egui::Context) {
         if !self.backup_picker {
@@ -5216,6 +5347,7 @@ impl eframe::App for App {
         self.import_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.tweak_backups_dialog(&ctx);
+        self.cleanup_dialog(&ctx);
         self.add_check_dialog(&ctx);
         self.edit_check_dialog(&ctx);
         self.remove_dialog(&ctx);
