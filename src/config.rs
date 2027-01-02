@@ -694,7 +694,36 @@ pub fn set_check_field(id: &str, key: &str, value: &toml::Value) -> Result<(), S
     std::fs::write(&path, out).map_err(|e| e.to_string())
 }
 
+/// Takes `key` out of the check with this id, say a Fix script emptied in Edit. Nothing to take out is fine.
+pub fn remove_check_field(id: &str, key: &str) -> Result<(), String> {
+    let path = checks_file();
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let out = with_field_as(&text, id, key, None).ok_or_else(|| format!("{id} is no longer among your checks"))?;
+    parse(&out)?;
+    std::fs::write(&path, out).map_err(|e| e.to_string())
+}
+
 fn with_field(text: &str, id: &str, key: &str, value: &toml::Value) -> Option<String> {
+    with_field_as(text, id, key, Some(value))
+}
+
+/// Where a `key = ...` line sits in lines `start..end`, through the closing line when its value is a
+/// multi-line string (''' or \"\"\"), as a Fix script from a preset is.
+fn field_lines(lines: &[String], start: usize, end: usize, key: &str) -> Option<(usize, usize)> {
+    let first = (start..end).find(|&i| lines[i].trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('=')))?;
+    let value = lines[first].split_once('=').map(|(_, v)| v.trim_start()).unwrap_or("");
+    for quote in ["'''", "\"\"\""] {
+        if let Some(rest) = value.strip_prefix(quote) {
+            if !rest.contains(quote) {
+                let last = (first + 1..end).find(|&j| lines[j].contains(quote))?;
+                return Some((first, last));
+            }
+        }
+    }
+    Some((first, first))
+}
+
+fn with_field_as(text: &str, id: &str, key: &str, value: Option<&toml::Value>) -> Option<String> {
     let target = format!("id = \"{id}\"");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let start = (0..lines.len()).find(|&i| {
@@ -704,13 +733,18 @@ fn with_field(text: &str, id: &str, key: &str, value: &toml::Value) -> Option<St
         }
     })?;
     let end = (start + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
-    let set = format!("{key} = {value}");
-    match (start..end).find(|&i| lines[i].trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='))) {
-        Some(line) => lines[line] = set,
-        None => {
-            let id_line = (start..end).find(|&i| lines[i].trim() == target)?;
-            lines.insert(id_line + 1, set);
+    match (field_lines(&lines, start, end, key), value) {
+        (Some((a, b)), Some(v)) => {
+            lines.splice(a..=b, [format!("{key} = {v}")]);
         }
+        (Some((a, b)), None) => {
+            lines.drain(a..=b);
+        }
+        (None, Some(v)) => {
+            let id_line = (start..end).find(|&i| lines[i].trim() == target)?;
+            lines.insert(id_line + 1, format!("{key} = {v}"));
+        }
+        (None, None) => {}
     }
     let mut s = lines.join("\n");
     s.push('\n');
@@ -1097,6 +1131,20 @@ mod tests {
         assert_eq!(merged_pattern(r" ^A\.B$ | | C ", &[name_pattern("A.B"), "C".into(), name_pattern("D+")]), r"^A\.B$|C|^D\+$");
         assert_eq!(merged_pattern(r"^A\.B$", &[name_pattern("a.b")]), r"^A\.B$", "the same app in another case isn't added twice");
         assert_eq!(merged_pattern(r"a\.b", &[name_pattern("A.B")]), r"^A\.B$", "an old unanchored part is upgraded whatever its case");
+    }
+
+    #[test]
+    fn a_multiline_fix_is_replaced_and_removed_whole() {
+        let text = "[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"process_absent\"\nprocess = \"x\"\nfix = '''\nStop-Process x\nWrite-Output done\n'''\nfix_admin = false\n\n[[check]]\nid = \"b\"\nname = \"B\"\nkind = \"process_absent\"\nprocess = \"y\"\n";
+        let set = with_field(text, "a", "fix", &toml::Value::String("one\ntwo".into())).unwrap();
+        let c = parse(&set).unwrap();
+        assert_eq!(c.checks[0].fix.as_deref(), Some("one\ntwo"));
+        assert_eq!(c.checks[0].fix_admin, Some(false));
+        assert!(!set.contains("Stop-Process"), "{set}");
+        let gone = with_field_as(&set, "a", "fix", None).unwrap();
+        let c = parse(&gone).unwrap();
+        assert!(c.checks[0].fix.is_none() && c.checks[1].id == "b", "{gone}");
+        assert_eq!(with_field_as(&gone, "b", "fix", None).unwrap(), gone, "nothing to remove");
     }
 
     #[test]

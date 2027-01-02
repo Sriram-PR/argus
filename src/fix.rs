@@ -69,11 +69,11 @@ fn disable_approved(approved: &str, name: &str) -> String {
 }
 
 pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
-    if let Some(custom) = &check.fix {
+    if let Some(custom) = check.fix.as_ref().filter(|f| !f.trim().is_empty()) {
         if custom.trim().eq_ignore_ascii_case("none") {
             return None;
         }
-        return Some(Plan { summary: "Runs the fix written in checks.toml for this check.".into(), action: Action::Script { script: custom.clone(), admin: check.fix_admin.unwrap_or(true) } });
+        return Some(Plan { summary: "Runs the fix script written for this check.".into(), action: Action::Script { script: custom.clone(), admin: check.fix_admin.unwrap_or(true) } });
     }
     let script = |s: String, admin: bool| Action::Script { script: s, admin: check.fix_admin.unwrap_or(admin) };
     let p = match &check.kind {

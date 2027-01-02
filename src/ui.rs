@@ -365,6 +365,9 @@ struct EditCheck {
     group: String,
     note: String,
     target: String,
+    /// The check's own Fix script; empty uses argus's fix for its kind.
+    fix: String,
+    fix_admin: bool,
     error: Option<String>,
 }
 
@@ -1902,6 +1905,8 @@ impl App {
                                 group: c.group.clone(),
                                 note: c.note.clone(),
                                 target: c.kind.target().map(|(_, v)| v).unwrap_or_default(),
+                                fix: c.fix.clone().unwrap_or_default(),
+                                fix_admin: c.fix_admin.unwrap_or(true),
                                 error: None,
                             });
                         }
@@ -5694,6 +5699,16 @@ impl App {
                 k if k.target().is_some() => field(ui, "Should be", &mut e.target),
                 _ => {}
             }
+            ui.horizontal_top(|ui| {
+                fixed(ui, 90.0, |ui| {
+                    ui.label(RichText::new("Fix script").color(dim()));
+                });
+                ui.vertical(|ui| {
+                    ui.add(egui::TextEdit::multiline(&mut e.fix).code_editor().desired_rows(4).desired_width(480.0).hint_text("PowerShell, run when you press Fix"));
+                    ui.label(RichText::new("Empty uses argus's own fix for this kind of check; none hides Fix. It's shown to you before it runs, like every fix.").color(dim()).size(12.5));
+                    ui.checkbox(&mut e.fix_admin, "Runs as admin");
+                });
+            });
             if let Some(err) = &e.error {
                 ui.add_space(6.0);
                 ui.label(RichText::new(err).color(signal()));
@@ -5720,17 +5735,30 @@ impl App {
                         fields.push((key, new.into()));
                     }
                 }
+                let fix = e.fix.trim_end();
+                let fix_changed = fix != old.fix.as_deref().unwrap_or("").trim_end() || (!fix.is_empty() && Some(e.fix_admin) != old.fix_admin);
                 if let Some((key, was)) = e.kind.target() {
                     if e.target.trim() != was.trim() {
                         fields.push((key, e.kind.target_value(&e.target).map_err(|m| format!("Should be: {m}"))?));
                         target_changed = true;
                     }
                 }
-                if fields.is_empty() {
+                if fields.is_empty() && !fix_changed {
                     return Ok(());
                 }
                 config::backup_current()?;
-                fields.iter().try_for_each(|(k, v)| config::set_check_field(&e.id, k, v))
+                fields.iter().try_for_each(|(k, v)| config::set_check_field(&e.id, k, v))?;
+                if fix_changed {
+                    if fix.is_empty() {
+                        config::remove_check_field(&e.id, "fix")?;
+                        config::remove_check_field(&e.id, "fix_admin")?;
+                    } else {
+                        config::set_check_field(&e.id, "fix", &fix.into())?;
+                        config::set_check_field(&e.id, "fix_admin", &e.fix_admin.into())?;
+                    }
+                    fields.push(("fix", fix.into()));
+                }
+                Ok(())
             })();
             match result {
                 Ok(()) => {
