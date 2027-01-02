@@ -4,11 +4,77 @@ A check watches one setting and tells you when it stops being the way you set it
 
 ## Where checks come from
 
-On first start argus sets up its bundled **Common** set: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording. After that, checks come from:
+On first start argus sets up its bundled **Basic** set: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording. After that, checks come from:
 
 - **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, a process that shouldn't be running, or a Store app that should stay removed.
 - **Watch** on a tweak (Tweaks, or Ads and suggestions and AI features on Apps), on a startup app you've turned off (Apps → Startup apps), or on a removed Store app (Apps → Preinstalled apps). Removing Store apps from Preinstalled apps also watches them.
-- **Settings → Start from a preset**, which replaces all your checks with a ready-made set: **Common**, or **Author's setup** (the checks argus was built around, many of which only make sense on that PC).
+- **Settings → Start from a preset**, which replaces all your checks with a ready-made set: **Basic**, **Privacy**, **No ads**, **No AI**, **Security** or **Gaming** (see [Presets](#presets)).
+
+## Presets
+
+**Settings → Checks → Start from a preset** replaces all your checks with a ready-made set, after a confirm that lists what it watches; your current checks are copied to the backups folder first. The **?** beside the buttons opens this section. Every preset is **Basic** plus a few tweaks from the Tweaks and Apps pages. Each of those becomes the tweak's own watch check: it reads the tweak's first value, shows as a problem until the tweak is applied, and its **Fix** applies the whole tweak, setting every value listed below (with the admin prompt where the tweak needs admin). Nothing changes until you press Fix, and a tweak you've already applied is simply *ok*. Undo for a tweak stays on the Tweaks page.
+
+### Basic
+
+What a new install starts with. It only reads:
+
+- **Enough free space on C:**: at least 30 GB free, so updates and apps don't run out of space.
+- **Suggested apps (silent installs) off**: `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SilentInstalledAppsEnabled` is 0.
+- **Advertising ID off**: `HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo\Enabled` is 0.
+- **Tailored experiences off**: `HKCU\Software\Microsoft\Windows\CurrentVersion\Privacy\TailoredExperiencesWithDiagnosticDataEnabled` is 0.
+- **Peer sharing of updates off**: Delivery Optimization downloads updates only from Microsoft.
+- **Game Bar recording off**: `HKCU\System\GameConfigStore\GameDVR_Enabled` and `HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR\AppCaptureEnabled` are 0.
+
+### Privacy
+
+Basic, plus what Windows collects: diagnostic data, activity history, feedback requests, app-launch tracking, inking and typing, the language list, the typing dictionary and online speech recognition.
+
+- **Limit diagnostic data to required**: Limits diagnostic data to the required level, the lowest Windows Home allows. Sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection\AllowTelemetry`. Fix needs admin.
+- **Turn off activity history**: Windows stops recording and uploading the apps and files you use. Sets `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\PublishUserActivities`, `HKLM\SOFTWARE\Policies\Microsoft\Windows\System\UploadUserActivities`. Fix needs admin.
+- **Stop Windows asking for feedback**: The same as setting Feedback frequency to Never, under Privacy & security > Diagnostics & feedback. Sets `HKCU\Software\Microsoft\Siuf\Rules\NumberOfSIUFInPeriod`, `HKCU\Software\Microsoft\Siuf\Rules\PeriodInNanoSeconds`.
+- **Stop tracking which apps you open**: Turns off Let Windows improve Start and search results by tracking app launches, under Privacy & security > General. Start's Most used list empties and its switch greys out. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_TrackProgs`.
+- **Turn off Improve inking and typing**: Windows stops sending what you type and handwrite to Microsoft to improve recognition. The same as the switch under Privacy & security > Diagnostics & feedback. Sets `HKCU\Software\Microsoft\Input\TIPC\Enabled`.
+- **Stop websites reading your language list**: Turns off Let websites show me locally relevant content by accessing my language list, under Privacy & security > General. Sets `HKCU\Control Panel\International\User Profile\HttpAcceptLanguageOptOut`.
+- **Turn off the custom inking and typing dictionary**: Windows stops learning words from your typing, handwriting and contacts. The same as turning off Custom inking and typing dictionary, under Privacy & security > Inking & typing personalization. Sets `HKCU\Software\Microsoft\InputPersonalization\RestrictImplicitInkCollection`, `HKCU\Software\Microsoft\InputPersonalization\RestrictImplicitTextCollection`, `HKCU\Software\Microsoft\InputPersonalization\TrainedDataStore\HarvestContacts`.
+- **Turn off online speech recognition**: Speech stays on the PC instead of going to Microsoft's online service. The same as turning off Online speech recognition, under Privacy & security > Speech. Sets `HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy\HasAccepted`.
+
+### No ads
+
+Basic, plus Windows' suggestions and promotions: in Start, Settings, the lock screen, search, File Explorer, notifications, sharing and phone suggestions.
+
+- **Turn off tips and promotions in Start**: Start stops recommending tips, shortcuts and new apps, and stops showing account notifications. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_IrisRecommendations`, `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Start_AccountNotifications`.
+- **Turn off suggested content in Settings**: The same as turning off Show me suggested content in the Settings app, under Privacy & security > Recommendations & offers. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-338393Enabled`, `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-353694Enabled`, `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-353696Enabled`.
+- **Turn off tips, welcome screens and setup reminders**: The same as turning off the three switches under System > Notifications > Additional settings: the welcome screen after updates, suggestions to finish setting up the PC, and tips. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-338389Enabled`, `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-310093Enabled`, `HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement\ScoobeSystemSettingEnabled`.
+- **Turn off tips on the lock screen**: Stops fun facts, tips and tricks on the lock screen. Windows shows them only when the lock screen is a picture or slideshow. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\RotatingLockScreenOverlayEnabled`, `HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SubscribedContent-338387Enabled`.
+- **Turn off OneDrive notices in File Explorer**: File Explorer stops showing notifications from sync providers such as OneDrive. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSyncProviderNotifications`.
+- **Turn off search highlights**: Search stops showing daily highlights and trending content. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsDynamicSearchBoxEnabled`.
+- **Turn off Suggested notifications**: Stops notifications Windows sends to promote Microsoft apps and services. The same as turning off Suggested under System > Notifications. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested\Enabled`.
+- **Turn off phone suggestions**: The same as turning off Show me suggestions for using my mobile device with Windows, under Bluetooth & devices > Mobile devices. Phone Link keeps working. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Mobility\OptedIn`.
+- **Turn off suggested apps when sharing**: The same as turning off Show me suggested apps in share surfaces, under System > Share. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\CDP\EnablePromotionalAppsForShare`.
+
+### No AI
+
+Basic, plus Windows' AI features: Ask Copilot, Recall, the AI in Notepad and Paint, and Edge's AI model.
+
+- **Remove Ask Copilot from right-click menus**: Hides the Ask Copilot entry the Copilot app adds to File Explorer's right-click menu. Copilot itself stays. Does nothing if the Copilot app isn't installed. Sets `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked\{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}`.
+- **Turn off Recall**: Recall stops saving snapshots of your screen, and the snapshots already saved are deleted. Only Copilot+ PCs have Recall. Sets `HKCU\Software\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis`, `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis`. Fix needs admin.
+- **Turn off AI in Notepad**: Removes Copilot, Rewrite, Summarize and the other AI features from Notepad. Sets `HKLM\SOFTWARE\Policies\WindowsNotepad\DisableAIFeatures`. Fix needs admin.
+- **Turn off AI in Paint**: Turns off Cocreator, Image Creator and Generative fill, the AI features in Paint that Windows lets you turn off. Paint's Copilot button stays, and so do Remove background and Generative erase, which have no off switch. Sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint\DisableCocreator`, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint\DisableImageCreator`, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint\DisableGenerativeFill`. Fix needs admin.
+- **Stop Edge downloading its AI model**: Microsoft Edge stops downloading the AI model it runs on the PC itself, and deletes it if it's already there, freeing disk space. Edge's other features stay. Sets `HKLM\SOFTWARE\Policies\Microsoft\Edge\GenAILocalFoundationalModelSettings`. Fix needs admin.
+
+### Security
+
+Basic, plus AutoRun off, Remote Assistance off and LLMNR off.
+
+- **Turn off AutoRun**: Windows never runs the program a CD or DVD names in its autorun file when you insert it. Windows already ignores those files on USB drives. AutoPlay, which asks what to do with a new drive, stays as you set it. Sets `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoAutorun`. Fix needs admin.
+- **Turn off Remote Assistance**: Nobody can be invited to see or control this PC through Windows Remote Assistance. The same as unticking Allow Remote Assistance connections in System Properties. Quick Assist is separate and keeps working. Sets `HKLM\SYSTEM\CurrentControlSet\Control\Remote Assistance\fAllowToGetHelp`. Fix needs admin.
+- **Turn off LLMNR name lookups**: Windows stops answering and asking for PC names on the local network through LLMNR, an old way of finding them that attackers on the same network can answer falsely to capture sign-in details. Microsoft is moving Windows to mDNS for this. Sets `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\EnableMulticast`. Fix needs admin.
+
+### Gaming
+
+Basic, which already keeps Game Bar recording off, plus mouse acceleration off. The Sticky Keys shortcuts are on the Tweaks page; a check can't watch them.
+
+- **Turn off mouse acceleration**: Turns off Enhance pointer precision, so the pointer moves the same distance however fast you move the mouse. Sets `HKCU\Control Panel\Mouse\MouseSpeed`, `HKCU\Control Panel\Mouse\MouseThreshold1`, `HKCU\Control Panel\Mouse\MouseThreshold2`.
 
 ## Looking after them
 

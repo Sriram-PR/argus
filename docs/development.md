@@ -42,8 +42,7 @@ Quit the running argus before replacing its exe. The code only builds and runs o
 | `src/startup.rs` | the Startup apps list and switching entries on or off |
 | `src/gpu.rs` | Graphics per app: GPU choice by power source, or always discrete or integrated |
 | `src/update.rs` | checking GitHub releases and installing an update |
-| `checks.default.toml` | the Common checks, copied to the data folder on first start |
-| `presets/` | other ready-made sets of checks, offered in Settings |
+| `checks.default.toml` | the Basic checks, which every preset starts from, copied to the data folder on first start |
 | `build.rs` | the version, from the newest `vX.Y.Z` tag, and the exe's icon and version details from `assets/argus.ico` and `assets/argus.rc.in` |
 
 Windows PowerShell 5.1 is started with `PSModulePath` cleared, because a value inherited from PowerShell 7 makes 5.1 load the wrong modules.

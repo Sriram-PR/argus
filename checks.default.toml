@@ -1,4 +1,4 @@
-# argus checks: Common, a small safe set for any Windows PC.
+# argus checks: Basic, a small safe set for any Windows PC.
 # The app only READS these settings. Nothing is changed unless you press a Fix button
 # and confirm it (admin fixes also show the Windows admin prompt).
 #

@@ -1634,6 +1634,11 @@ pub fn check_toml(t: &Tweak) -> String {
     format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{}\"\nexpected = {expected}\n", t.id, t.name, c.path, c.name)
 }
 
+/// A preset's check for a tweak: its Watch check, with the tweak's own script as Fix so every value is set.
+pub fn preset_check(t: &Tweak) -> String {
+    format!("{}note = \"{}\"\nfix_admin = {}\nfix = '''\n{}\n'''\n", check_toml(t), t.detail.replace('\\', "\\\\").replace('"', "\\\""), t.admin(), apply_script(t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

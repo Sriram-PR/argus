@@ -8,22 +8,64 @@ pub struct Preset {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    pub toml: &'static str,
+    /// Tweaks watched on top of the Basic checks, by id. Each becomes its Watch check, with the tweak itself as Fix.
+    pub tweaks: &'static [&'static str],
 }
 
-/// Ready-made sets of checks. The first is what a new install starts with.
+impl Preset {
+    /// The checks file this preset writes.
+    pub fn toml(&self) -> String {
+        let mut text = DEFAULT_CHECKS.to_string();
+        for t in self.tweaks.iter().filter_map(|id| crate::optimize::find(id)) {
+            text.push('\n');
+            text.push_str(&crate::optimize::preset_check(t));
+        }
+        text
+    }
+
+    /// The names of the tweaks it watches, in order.
+    pub fn watches(&self) -> Vec<&'static str> {
+        self.tweaks.iter().filter_map(|id| crate::optimize::find(id)).map(|t| t.name).collect()
+    }
+}
+
+/// Ready-made sets of checks. The first is what a new install starts with; every other one is Basic plus tweaks.
 pub const PRESETS: &[Preset] = &[
     Preset {
         id: "common",
-        name: "Common",
+        name: "Basic",
         description: "A small safe set for any PC: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording.",
-        toml: DEFAULT_CHECKS,
+        tweaks: &[],
     },
     Preset {
-        id: "author",
-        name: "Author's setup",
-        description: "The checks argus was built around: OneDrive removed, update policies, startup apps, Samsung Magician, FxSound and a Linux dual boot. Many only make sense on that PC.",
-        toml: include_str!("../presets/author.toml"),
+        id: "privacy",
+        name: "Privacy",
+        description: "Basic, plus what Windows collects: diagnostic data, activity history, feedback requests, app-launch tracking, inking and typing, the language list, the typing dictionary and online speech recognition.",
+        tweaks: &["telemetry", "activity", "feedback-requests", "app-launch-tracking", "inking-typing", "language-list", "typing-dictionary", "online-speech"],
+    },
+    Preset {
+        id: "no-ads",
+        name: "No ads",
+        description: "Basic, plus Windows' suggestions and promotions: in Start, Settings, the lock screen, search, File Explorer, notifications, sharing and phone suggestions.",
+        tweaks: &["start-promotions", "settings-suggestions", "windows-tips", "lock-screen-tips", "explorer-sync-ads", "search-highlights", "suggested-notifications", "phone-suggestions", "share-suggestions"],
+    },
+    Preset {
+        id: "no-ai",
+        name: "No AI",
+        description: "Basic, plus Windows' AI features: Ask Copilot, Recall, the AI in Notepad and Paint, and Edge's AI model.",
+        tweaks: &["ask-copilot", "recall", "notepad-ai", "paint-ai", "edge-ai-model"],
+    },
+    Preset {
+        id: "security",
+        name: "Security",
+        description: "Basic, plus AutoRun off, Remote Assistance off and LLMNR off.",
+        tweaks: &["autorun", "remote-assistance", "llmnr"],
+    },
+    Preset {
+        id: "gaming",
+        name: "Gaming",
+        description: "Basic, which already keeps Game Bar recording off, plus mouse acceleration off. The Sticky Keys shortcuts are on the Tweaks page; a check can't watch them.",
+        tweaks: &["mouse-acceleration"],
     },
 ];
 
@@ -270,10 +312,11 @@ fn backup_file(path: &std::path::Path, dir: &std::path::Path) -> Result<Option<P
 /// Replaces checks.toml with a preset after backing up the current file. Returns the backup's path.
 pub fn apply_preset(id: &str) -> Result<Option<PathBuf>, String> {
     let preset = PRESETS.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown preset '{id}'"))?;
-    parse(preset.toml)?;
+    let text = preset.toml();
+    parse(&text)?;
     let backup = backup_current()?;
     std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(checks_file(), preset.toml).map_err(|e| format!("could not write checks.toml: {e}"))?;
+    std::fs::write(checks_file(), text).map_err(|e| format!("could not write checks.toml: {e}"))?;
     Ok(backup)
 }
 
@@ -887,7 +930,13 @@ mod tests {
     #[test]
     fn bundled_checks_load_with_valid_patterns() {
         for p in PRESETS {
-            let cfg = parse(p.toml).unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            let cfg = parse(&p.toml()).unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            assert_eq!(p.watches().len(), p.tweaks.len(), "{}: every tweak id exists", p.id);
+            for id in p.tweaks {
+                assert!(crate::optimize::find(id).is_some_and(crate::optimize::watchable), "{} / {id}: a single check can watch it", p.id);
+            }
+            let ids: Vec<&String> = cfg.checks.iter().map(|c| &c.id).collect();
+            assert!(ids.iter().all(|i| ids.iter().filter(|j| *j == i).count() == 1), "{}: ids are unique", p.id);
             assert!(!cfg.checks.is_empty(), "{} is empty", p.id);
             for c in &cfg.checks {
                 if let Kind::StoreAppsAbsent { pattern } | Kind::ProgramsAbsent { pattern } = &c.kind {

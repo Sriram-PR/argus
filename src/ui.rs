@@ -3114,6 +3114,11 @@ impl App {
                     }
                 });
                 setting_row(ui, "Start from a preset", "Replaces your checks with a ready-made set. Your current checks are backed up first.", |ui| {
+                    let tip = config::PRESETS.iter().map(|p| format!("{}: {}", p.name, p.description)).collect::<Vec<_>>().join("\n\n") + "\n\nClick for the full list in the guide.";
+                    if circle_button(ui, "?", 10.0).on_hover_text(tip).clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(presets_help("presets")).spawn();
+                    }
+                    ui.add_space(14.0);
                     for p in config::PRESETS.iter().rev() {
                         if bordered_button(ui, p.name).on_hover_text(p.description).clicked() {
                             self.preset_confirm = Some(p.id);
@@ -5816,9 +5821,23 @@ impl App {
         let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("preset-modal")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.label(RichText::new(format!("Use the {} checks?", p.name)).font(semibold(16.0)).color(fg()));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Use the {} checks?", p.name)).font(semibold(16.0)).color(fg()));
+                ui.add_space(6.0);
+                if circle_button(ui, "?", 9.0).on_hover_text(format!("What {} checks and changes, in the guide", p.name)).clicked() {
+                    let _ = std::process::Command::new("explorer.exe").arg(presets_help(&p.name.to_lowercase().replace(' ', "-"))).spawn();
+                }
+            });
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(p.description).color(dim())).wrap());
+            let watches = p.watches();
+            if !watches.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("On top of Basic, it watches these tweaks; each shows as a problem until it's applied, with Fix to apply it:").color(fg()));
+                for w in watches {
+                    ui.label(RichText::new(format!("·  {w}")).color(dim()).size(12.5));
+                }
+            }
             ui.add_space(10.0);
             ui.add(egui::Label::new(RichText::new("This replaces your checks. Your current checks are copied to the backups folder first, so you can go back to them.").color(fg())).wrap());
             ui.add_space(18.0);
@@ -6836,6 +6855,12 @@ fn timeline_slots(runs: &[state::Run], now: Time) -> Vec<Option<u32>> {
         slots[i] = Some(slots[i].map_or(r.problems, |p| p.max(r.problems)));
     }
     slots
+}
+
+/// The guide's Presets section, or one preset's part of it, for the version running.
+fn presets_help(anchor: &str) -> String {
+    let at = if update::BUILD.is_empty() { format!("v{}", update::CURRENT) } else { "main".into() };
+    format!("https://github.com/Sriram-PR/argus/blob/{at}/docs/checks.md#{anchor}")
 }
 
 /// A small round button with one character, like the (?) beside page titles.

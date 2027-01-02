@@ -44,7 +44,7 @@ The first time, a welcome asks which checks to start with and whether argus star
 
 > argus isn't code-signed yet, so when you download it by hand Windows may show **"Windows protected your PC"** the first time you run it. Choose **More info → Run anyway**. To be sure the file is the real one first, compare its SHA-256 with the release's `argus.exe.sha256` ([how](docs/install.md#install)).
 
-> The **Common** checks are a small safe set for any PC. Settings → Start from a preset switches to another set, such as the author's own, backing up your current file first.
+> The **Basic** checks are a small safe set for any PC. Settings → Start from a preset switches to another set (Privacy, No ads, No AI, Security or Gaming), backing up your current file first; see [Presets](docs/checks.md#presets).
 
 Tested on Windows 11 Home 25H2. Other versions haven't been tried.
 

@@ -88,7 +88,7 @@ mod tests {
         let mut settings = state::Settings { gpu_by_power: vec![r"C:\Games\x.exe".into()], winget_skip: vec!["Vendor.App".into()], theme: "paper".into(), ..Default::default() };
         settings.quiet_hours = false;
         settings.quiet_from = 1;
-        Setup { argus_setup: 1, exported: "31 Dec 2026".into(), checks: crate::config::PRESETS[0].toml.to_string(), muted: vec!["disk-c".into()], settings }
+        Setup { argus_setup: 1, exported: "31 Dec 2026".into(), checks: crate::config::PRESETS[0].toml(), muted: vec!["disk-c".into()], settings }
     }
 
     #[test]
