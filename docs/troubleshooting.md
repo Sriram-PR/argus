@@ -4,6 +4,10 @@
 
 argus couldn't read what the check looks at. Usually the thing is gone: a startup entry, service or settings file was renamed or uninstalled. Hover the check to see what it reads, then **Edit** or **Remove** it in Checks, or mute it.
 
+## Checks says "Your checks can't be read"
+
+The checks file has a mistake, usually from editing it by hand. **Restore the last good copy** puts back the newest backup that reads correctly; **Start from** a preset replaces your checks with a ready-made set. Either way the unreadable file is kept in the backups folder. **Open the file** is there if you'd rather fix it yourself, then Settings → Checks → Edit the file (advanced) → Reload.
+
 ## A check keeps saying "changed" after I changed the setting on purpose
 
 The check still expects the old value. Press **Accept** on it under **Needs attention** in Checks, and it expects the new value from then on. Checks that have no value to compare, such as a startup entry or a removed app, have no Accept: mute or remove them instead.

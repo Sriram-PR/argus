@@ -293,6 +293,7 @@ enum AddKind {
     Disk,
     Program,
     Process,
+    StoreApp,
 }
 
 /// The Add check dialog's choices so far.
@@ -306,6 +307,10 @@ struct AddCheck {
     min_gb: String,
     program: String,
     process: String,
+    store_apps: Option<Result<Vec<String>, String>>,
+    store_app: String,
+    /// For a registry value that isn't set now: whether the check wants it set to `expected` rather than left unset.
+    set_unset: bool,
     services: Option<Result<Vec<checks::ServiceInfo>, String>>,
     service: Option<checks::ServiceInfo>,
     start: String,
@@ -334,6 +339,7 @@ fn add_name(a: &AddCheck) -> String {
         AddKind::Service => a.service.as_ref().map(|sv| format!("{} stays {}", sv.display, a.start.to_lowercase())).unwrap_or_default(),
         AddKind::Registry => match &a.current {
             Some(Some(v)) => format!("{} stays {v}", a.value.trim()),
+            Some(None) if a.set_unset => format!("{} is {}", a.value.trim(), a.expected.trim()),
             Some(None) => format!("{} stays unset", a.value.trim()),
             None => String::new(),
         },
@@ -343,6 +349,12 @@ fn add_name(a: &AddCheck) -> String {
         AddKind::Process if !a.process.trim().is_empty() => format!("{} isn't running", process_name(&a.process)),
         _ => String::new(),
     }
+}
+
+/// A Store package name as typed, if it looks like one: letters, digits, dots, dashes and underscores.
+fn store_package(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))).then(|| t.to_string())
 }
 
 /// `Name.exe` as the process list has it: without the extension.
@@ -371,6 +383,19 @@ fn add_table(a: &AddCheck) -> Option<toml::Table> {
             set("path", a.path.trim().into());
             set("value", a.value.trim().into());
             match a.current.as_ref()? {
+                None if a.set_unset => {
+                    let want = a.expected.trim();
+                    if want.is_empty() {
+                        return None;
+                    }
+                    set("kind", "registry".into());
+                    // A number becomes a DWORD, so it has to fit one; a minus sign or more digits would never match.
+                    match want.parse::<i64>() {
+                        Ok(n) if (0..=u32::MAX as i64).contains(&n) => set("expected", n.into()),
+                        Ok(_) => return None,
+                        Err(_) => set("expected", want.into()),
+                    }
+                }
                 None => set("kind", "registry_absent".into()),
                 Some(checks::RegVal::Bin(_)) => return None,
                 Some(cur) => {
@@ -401,6 +426,7 @@ fn add_table(a: &AddCheck) -> Option<toml::Table> {
             set("kind", "programs_absent".into());
             set("pattern", format!("(?i){}", regex::escape(name)).into());
         }
+        AddKind::StoreApp => return None,
         AddKind::Process => {
             let name = process_name(&a.process);
             if name.is_empty() || name.contains(['\\', '/']) {
@@ -513,8 +539,11 @@ pub struct App {
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
     edit_check: Option<EditCheck>,
+    /// The newest readable backup, looked up again only when the error or the number of backups changes.
+    last_good: Option<(String, usize, Option<config::Backup>)>,
     services_job: Job<Vec<checks::ServiceInfo>>,
     tasks_job: Job<Vec<checks::TaskInfo>>,
+    add_store_job: Job<Vec<String>>,
     restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
@@ -608,8 +637,10 @@ impl App {
             startup: None,
             add_check: None,
             edit_check: None,
+            last_good: None,
             services_job: None,
             tasks_job: None,
+            add_store_job: None,
             restore_point: true,
             gpu_pick_job: None,
             gpu_picked: None,
@@ -1118,6 +1149,17 @@ impl App {
                 self.services_job = None;
             }
         }
+        if let Some(rx) = &self.add_store_job {
+            if let Ok(r) = rx.try_recv() {
+                if let Some(a) = &mut self.add_check {
+                    a.store_apps = Some(r.map(|mut v| {
+                        v.sort_by_key(|n| n.to_lowercase());
+                        v
+                    }));
+                }
+                self.add_store_job = None;
+            }
+        }
         if let Some(rx) = &self.tasks_job {
             if let Ok(r) = rx.try_recv() {
                 if let Some(a) = &mut self.add_check {
@@ -1480,9 +1522,15 @@ impl App {
     }
 
     fn checks_page(&mut self, ui: &mut egui::Ui) {
-        let Ok(cfg) = self.cfg.clone() else {
-            ui.label("Fix checks.toml in Settings, then reload.");
-            return;
+        let cfg = match self.cfg.clone() {
+            Ok(c) => {
+                self.last_good = None;
+                c
+            }
+            Err(e) => {
+                self.broken_checks(ui, &e);
+                return;
+            }
         };
         let busy = self.actions.iter().any(|a| a.after == After::Recheck) || self.running.is_some();
         let mut mute_toggle: Option<(String, bool, String)> = None;
@@ -2622,25 +2670,33 @@ impl App {
                 });
                 let data = config::data_dir().display().to_string();
                 let mut reload = false;
-                setting_row(ui, "Your checks", &format!("checks.toml in {data}. Reload after editing it."), |ui| {
-                    if bordered_button(ui, "Open folder").clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
-                    }
-                    ui.add_space(14.0);
-                    if bordered_button(ui, "Reload").clicked() {
-                        reload = true;
-                    }
-                    ui.add_space(14.0);
-                    if bordered_button(ui, "Edit").clicked() {
-                        let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
-                    }
-                });
+                setting_row(
+                    ui,
+                    "Edit the file (advanced)",
+                    &format!("Your checks are kept in checks.toml in {data}. Only needed for check types the app doesn't build; Reload after saving it."),
+                    |ui| {
+                        if bordered_button(ui, "Open folder").clicked() {
+                            let _ = std::process::Command::new("explorer.exe").arg(config::data_dir()).spawn();
+                        }
+                        ui.add_space(14.0);
+                        if bordered_button(ui, "Reload").clicked() {
+                            reload = true;
+                        }
+                        ui.add_space(14.0);
+                        if bordered_button(ui, "Edit").clicked() {
+                            let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
+                        }
+                    },
+                );
                 let backup_count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
                 if backup_count > 0 {
                     setting_row(
                         ui,
                         "Backups",
-                        &format!("{backup_count} saved cop{} of checks.toml, made each time a preset, restore or removal changed it.", if backup_count == 1 { "y" } else { "ies" }),
+                        &format!(
+                            "{backup_count} saved cop{} of your checks, made before a preset, a restore, an import, Accept, Edit or Remove changed them.",
+                            if backup_count == 1 { "y" } else { "ies" }
+                        ),
                         |ui| {
                             if bordered_button(ui, "Restore").clicked() {
                                 self.backup_picker = true;
@@ -2674,7 +2730,7 @@ impl App {
                         self.export_job = Some(spawn_job(ui.ctx(), setup::export_to_file));
                     }
                 });
-                setting_row(ui, "Start from a preset", "Replaces checks.toml with a ready-made set. Your current file is backed up first.", |ui| {
+                setting_row(ui, "Start from a preset", "Replaces your checks with a ready-made set. Your current checks are backed up first.", |ui| {
                     for p in config::PRESETS.iter().rev() {
                         if bordered_button(ui, p.name).on_hover_text(p.description).clicked() {
                             self.preset_confirm = Some(p.id);
@@ -2686,7 +2742,7 @@ impl App {
                     self.cfg = config::load();
                     let msg = match &self.cfg {
                         Ok(c) => format!("Loaded {} checks.", c.checks.len()),
-                        Err(e) => format!("Couldn't load checks.toml: {}", e.lines().next().unwrap_or_default()),
+                        Err(e) => format!("Couldn't load your checks: {}", e.lines().next().unwrap_or_default()),
                     };
                     self.say(msg);
                 }
@@ -3767,7 +3823,7 @@ impl App {
                 others.sort_by_key(|(p, _)| p.to_lowercase());
                 if !others.is_empty() {
                     // Kept apart from the list above: these aren't preinstalled, they're apps you chose to watch.
-                    toolbar(ui, &format!("{} other app{} you watch, from your checks.toml, not preinstalled", others.len(), if others.len() == 1 { "" } else { "s" }), |ui| {
+                    toolbar(ui, &format!("{} other app{} you watch that aren't on this list", others.len(), if others.len() == 1 { "" } else { "s" }), |ui| {
                         if bordered_button(ui, if self.show_other_apps { "Hide" } else { "Show" }).clicked() {
                             self.show_other_apps = !self.show_other_apps;
                         }
@@ -4043,7 +4099,7 @@ impl App {
             ui.set_width(560.0);
             ui.label(RichText::new("Restore a backup").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("Puts the chosen copy back as checks.toml. Your current file is backed up first, so you can come back to it.").color(dim())).wrap());
+            ui.add(egui::Label::new(RichText::new("Puts the chosen copy of your checks back. Your current checks are backed up first, so you can come back to them.").color(dim())).wrap());
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
                 for b in &list {
@@ -4081,7 +4137,7 @@ impl App {
                     state::log("INFO", format!("Checks restored from backups\\{name}"));
                     self.cfg = config::load();
                     match backup {
-                        Some(b) => format!("Restored {name}. Your old checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Restored {name}. Your previous checks are in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => format!("Restored {name}."),
                     }
                 }
@@ -4104,18 +4160,16 @@ impl App {
         if a.mode == AddKind::Task && a.tasks.is_none() && self.tasks_job.is_none() {
             self.tasks_job = Some(spawn_job(ctx, checks::task_list));
         }
+        if a.mode == AddKind::StoreApp && a.store_apps.is_none() && self.add_store_job.is_none() {
+            self.add_store_job = Some(spawn_job(ctx, apps::installed));
+        }
         let (mut add, mut close) = (false, false);
         let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("add-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.label(RichText::new("Add a check").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("argus tells you when this stops being the way you set it. To watch a startup app or a removed Store app, use Watch for it on the Apps page.").color(dim()),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Apps and use Watch there.").color(dim())).wrap());
             ui.add_space(10.0);
             let kinds = [
                 ("Service", AddKind::Service),
@@ -4124,6 +4178,7 @@ impl App {
                 ("Free space", AddKind::Disk),
                 ("Program", AddKind::Program),
                 ("Process", AddKind::Process),
+                ("Store app", AddKind::StoreApp),
             ];
             if let Some(m) = segmented(ui, &kinds, Some(a.mode)) {
                 if m != a.mode {
@@ -4201,7 +4256,22 @@ impl App {
                             ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(dim()).size(12.5));
                         }
                         Some(None) => {
-                            ui.label(RichText::new("Not set now: the check will report it if it appears.").color(fg()));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Not set now. The check wants it to:").color(fg()));
+                                if let Some(v) = segmented(ui, &[("Stay unset", false), ("Be set to", true)], Some(a.set_unset)) {
+                                    a.set_unset = v;
+                                    a.name = add_name(&a);
+                                }
+                            });
+                            if a.set_unset {
+                                ui.horizontal(|ui| {
+                                    label(ui, "Should be");
+                                    if ui.add(egui::TextEdit::singleline(&mut a.expected).hint_text("1").desired_width(300.0)).changed() {
+                                        a.name = add_name(&a);
+                                    }
+                                });
+                                ui.label(RichText::new("A whole number from 0 to 4294967295 is compared as a number (DWORD); anything else as text. Fix sets it.").color(dim()).size(12.5));
+                            }
                         }
                         Some(Some(checks::RegVal::Bin(_))) => {
                             ui.label(RichText::new("This value is binary data, which checks can't compare.").color(signal()));
@@ -4284,13 +4354,55 @@ impl App {
                     });
                     ui.label(RichText::new("argus tells you if a program with this file name is running when it checks.").color(dim()).size(12.5));
                 }
+                AddKind::StoreApp => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Package name");
+                        ui.add(egui::TextEdit::singleline(&mut a.store_app).hint_text("Microsoft.BingNews").desired_width(400.0));
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("argus tells you if Windows installs this app again or adds it back for new accounts. Pick one installed now, or type the package name of one you removed.")
+                                .color(dim())
+                                .size(12.5),
+                        )
+                        .wrap(),
+                    );
+                    let q = a.store_app.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| match &a.store_apps {
+                        None => {
+                            ui.label(RichText::new("Reading installed Store apps…").color(dim()));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("Couldn't read Store apps: {e}")).color(signal()));
+                        }
+                        Some(Ok(list)) => {
+                            let mut pick = None;
+                            for n in list.iter().filter(|n| q.is_empty() || n.to_lowercase().contains(&q)).take(200) {
+                                if ui.add(egui::Label::new(RichText::new(n).color(dim())).sense(Sense::click())).clicked() {
+                                    pick = Some(n.clone());
+                                }
+                            }
+                            if let Some(p) = pick {
+                                a.store_app = p;
+                            }
+                        }
+                    });
+                    let installed = a.store_apps.as_ref().and_then(|r| r.as_ref().ok()).is_some_and(|l| l.iter().any(|n| n.eq_ignore_ascii_case(a.store_app.trim())));
+                    if installed {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new("It's installed now, so the check reports it until you remove it (Apps → Preinstalled apps, or Settings → Apps).").color(fg())).wrap());
+                    }
+                }
             }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                label(ui, "Name");
-                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(560.0));
-            });
-            let ready = !a.name.trim().is_empty() && add_table(&a).is_some();
+            // A Store app joins the one check for removed Store apps, which has its own name.
+            if a.mode != AddKind::StoreApp {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    label(ui, "Name");
+                    ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(560.0));
+                });
+            }
+            let ready = if a.mode == AddKind::StoreApp { store_package(&a.store_app).is_some() } else { !a.name.trim().is_empty() && add_table(&a).is_some() };
             ui.add_space(16.0);
             button_row(ui, |ui| {
                 if ui.add_enabled(ready, flat_button("Add", true)).clicked() {
@@ -4302,7 +4414,24 @@ impl App {
                 }
             });
         });
-        if add {
+        if add && a.mode == AddKind::StoreApp {
+            if let Some(typed) = store_package(&a.store_app) {
+                // Shown and stored with Windows' own spelling when it's installed.
+                let name = a.store_apps.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|n| n.eq_ignore_ascii_case(&typed)).cloned()).unwrap_or(typed);
+                let msg = match config::watch_removed_apps(&[config::name_pattern(&name)]) {
+                    Ok(()) => {
+                        self.cfg = config::load();
+                        let _ = state::update(|s| s.unwatched_apps.retain(|u| !config::plain_part(u).eq_ignore_ascii_case(&name)));
+                        self.reload_state();
+                        state::log("INFO", format!("Watching removed Store app: {name}"));
+                        format!("Watching {name}. argus tells you if Windows brings it back.")
+                    }
+                    Err(e) => format!("Couldn't add it to the watch list: {e}"),
+                };
+                self.say(msg);
+            }
+            close = true;
+        } else if add {
             if let Some(t) = add_table(&a) {
                 let msg = match config::add_check_table(t) {
                     Ok(_) => {
@@ -4318,6 +4447,61 @@ impl App {
         }
         if !close {
             self.add_check = Some(a);
+        }
+    }
+
+    /// When the checks file can't be read, usually after editing it by hand: put a good copy back without opening it.
+    fn broken_checks(&mut self, ui: &mut egui::Ui, error: &str) {
+        // Reading every backup is slow once there are many, so it's done once per error, not every frame.
+        // Every restore or preset adds a backup, so a new count means the list changed.
+        let count = std::fs::read_dir(config::backups_dir()).map(|d| d.count()).unwrap_or(0);
+        if self.last_good.as_ref().is_none_or(|(e, n, _)| e != error || *n != count) {
+            self.last_good = Some((error.to_string(), count, config::backups().into_iter().find(|b| b.checks.is_some())));
+        }
+        let last_good = self.last_good.as_ref().and_then(|(_, _, b)| b.clone());
+        ui.label(RichText::new("Your checks can't be read").font(semibold(16.0)).color(signal()));
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(error.lines().next().unwrap_or_default()).color(dim()).size(12.5)).wrap());
+        ui.add_space(8.0);
+        let hint = match &last_good {
+            Some(b) => format!(
+                "Until then argus can't run your checks. Restore the last good copy, from {} with {} check{}; the unreadable file is kept in the backups folder.",
+                b.when.format("%d %b %Y %H:%M"),
+                b.checks.unwrap_or(0),
+                if b.checks == Some(1) { "" } else { "s" }
+            ),
+            None => "Until then argus can't run your checks. There's no earlier copy to restore, so start from a preset; the unreadable file is kept in the backups folder.".into(),
+        };
+        ui.add(egui::Label::new(RichText::new(hint).color(fg())).wrap());
+        ui.add_space(12.0);
+        let mut restore = None;
+        ui.horizontal(|ui| {
+            if let Some(b) = &last_good {
+                if bordered_button(ui, "Restore the last good copy").clicked() {
+                    restore = Some(b.path.clone());
+                }
+                ui.add_space(14.0);
+            }
+            for p in config::PRESETS {
+                if bordered_button(ui, &format!("Start from {}", p.name)).on_hover_text(p.description).clicked() {
+                    self.preset_confirm = Some(p.id);
+                }
+                ui.add_space(14.0);
+            }
+            if text_button(ui, "Open the file").on_hover_text("To fix it by hand; then Settings → Checks → Edit the file (advanced) → Reload").clicked() {
+                let _ = std::process::Command::new("notepad.exe").arg(config::checks_file()).spawn();
+            }
+        });
+        if let Some(from) = restore {
+            let msg = match config::restore_backup(&from) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Checks restored from {} after the file couldn't be read", from.display()));
+                    "Restored your last good checks. The unreadable file is in the backups folder.".to_string()
+                }
+                Err(e) => format!("Couldn't restore: {e}"),
+            };
+            self.say(msg);
         }
     }
 
@@ -4384,7 +4568,7 @@ impl App {
             let mut fields: Vec<(&str, toml::Value)> = vec![];
             let mut target_changed = false;
             let result = (|| -> Result<(), String> {
-                let old = old.ok_or("it's no longer in checks.toml")?;
+                let old = old.ok_or("it's no longer among your checks")?;
                 for (key, new, was) in [("name", e.name.trim(), old.name.as_str()), ("group", e.group.trim(), old.group.as_str()), ("note", e.note.trim(), old.note.as_str())] {
                     if new != was {
                         fields.push((key, new.into()));
@@ -4436,10 +4620,8 @@ impl App {
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new(
-                        "argus stops checking it. checks.toml is backed up first, so you can bring it back from Settings > Backups. To keep it but stop its notifications, use Mute instead.",
-                    )
-                    .color(dim()),
+                    RichText::new("argus stops checking it. Your checks are backed up first, and it stays listed crossed out with Add back. To keep it but stop its notifications, use Mute instead.")
+                        .color(dim()),
                 )
                 .wrap(),
             );
@@ -4471,7 +4653,7 @@ impl App {
                     state::log("INFO", format!("Removed check: {name}"));
                     format!("Removed {name}.")
                 }
-                Ok(false) => format!("Couldn't remove {name}: it's no longer in checks.toml."),
+                Ok(false) => format!("Couldn't remove {name}: it's no longer among your checks."),
                 Err(e) => format!("Couldn't remove the check: {e}"),
             };
             self.say(msg);
@@ -4567,7 +4749,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(path).color(dim())).wrap());
             ui.add(egui::Label::new(RichText::new(setup.summary()).color(dim())).wrap());
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml, muted checks and settings. The current checks.toml is copied to the backups folder first.").color(fg())).wrap());
+            ui.add(egui::Label::new(RichText::new("This replaces your checks, muted checks and settings. Your current checks are copied to the backups folder first.").color(fg())).wrap());
             ui.add_space(18.0);
             button_row(ui, |ui| {
                 if ui.add(flat_button("Import", true)).clicked() {
@@ -4587,7 +4769,7 @@ impl App {
                     self.cfg = config::load();
                     self.reload_state();
                     match backup {
-                        Some(b) => format!("Setup imported. Your old checks.toml is in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Setup imported. Your previous checks are in backups\\{}.", b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => "Setup imported.".into(),
                     }
                 }
@@ -4610,7 +4792,7 @@ impl App {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(p.description).color(dim())).wrap());
             ui.add_space(10.0);
-            ui.add(egui::Label::new(RichText::new("This replaces your checks.toml. The current file is copied to the backups folder first, so you can go back to it.").color(fg())).wrap());
+            ui.add(egui::Label::new(RichText::new("This replaces your checks. Your current checks are copied to the backups folder first, so you can go back to them.").color(fg())).wrap());
             ui.add_space(18.0);
             button_row(ui, |ui| {
                 if ui.add(flat_button("Replace", true)).clicked() {
@@ -4628,7 +4810,7 @@ impl App {
                     state::log("INFO", format!("Checks replaced with the {} preset", p.name));
                     self.cfg = config::load();
                     match backup {
-                        Some(b) => format!("Now using the {} checks. Your old checks.toml is in backups\\{}.", p.name, b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+                        Some(b) => format!("Now using the {} checks. Your previous checks are in backups\\{}.", p.name, b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
                         None => format!("Now using the {} checks.", p.name),
                     }
                 }
@@ -4980,8 +5162,17 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(14.0);
-                if let Err(e) = &self.cfg {
-                    ui.label(RichText::new(format!("checks.toml: {e}")).color(signal()));
+                // Checks shows the error with ways to recover; elsewhere a line points there.
+                if self.cfg.is_err() && self.tab != Tab::Checks {
+                    let mut go = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Your checks can't be read, so argus isn't checking anything.").color(signal()));
+                        ui.add_space(12.0);
+                        go = text_button(ui, "Open Checks to fix it").clicked();
+                    });
+                    if go {
+                        self.tab = Tab::Checks;
+                    }
                     ui.add_space(8.0);
                 }
                 match self.tab {
@@ -5993,6 +6184,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn store_package_names_are_plain() {
+        assert_eq!(store_package("  Microsoft.BingNews "), Some("Microsoft.BingNews".into()));
+        assert_eq!(store_package("D5EA27B7.Duolingo-LearnLanguagesforFree"), Some("D5EA27B7.Duolingo-LearnLanguagesforFree".into()));
+        for bad in ["", "  ", "Microsoft.*", "a|b", "^Microsoft", "C:\\x", "two words"] {
+            assert_eq!(store_package(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn every_add_check_kind_builds_a_check_argus_reads() {
         let parsed = |a: &AddCheck| {
             let t = add_table(a).expect("complete");
@@ -6021,6 +6221,19 @@ mod tests {
         assert!(add_table(&a).is_none(), "a number value needs a number");
         a.current = Some(None);
         assert!(matches!(parsed(&a).kind, config::Kind::RegistryAbsent { .. }));
+        a.set_unset = true;
+        a.expected = " ".into();
+        assert!(add_table(&a).is_none(), "a value to set needs a value");
+        a.expected = "1".into();
+        assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Int(1), .. }));
+        for bad in ["-1", "4294967296"] {
+            a.expected = bad.into();
+            assert!(add_table(&a).is_none(), "{bad} doesn't fit a DWORD");
+        }
+        a.expected = "4294967295".into();
+        assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Int(4294967295), .. }));
+        a.expected = "On".into();
+        assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Text(ref t), .. } if t == "On"));
 
         let mut a = base();
         a.mode = AddKind::Task;
@@ -6145,7 +6358,7 @@ mod tests {
             "The admin prompt was declined or could not be shown. Nothing was changed.",
             "Can't reach winget",
             "Couldn't read the Security log: Access is denied",
-            "Couldn't remove Game Mode: it's no longer in checks.toml.",
+            "Couldn't remove Game Mode: it's no longer among your checks.",
         ] {
             assert!(is_failure(m), "{m}");
         }
