@@ -284,11 +284,28 @@ struct Toast {
 
 type Job<T> = Option<Receiver<Result<T, String>>>;
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum AddKind {
+    #[default]
+    Service,
+    Registry,
+    Task,
+    Disk,
+    Program,
+    Process,
+}
+
 /// The Add check dialog's choices so far.
 #[derive(Default)]
 struct AddCheck {
-    registry: bool,
+    mode: AddKind,
     search: String,
+    tasks: Option<Result<Vec<checks::TaskInfo>, String>>,
+    task: Option<checks::TaskInfo>,
+    drive: String,
+    min_gb: String,
+    program: String,
+    process: String,
     services: Option<Result<Vec<checks::ServiceInfo>, String>>,
     service: Option<checks::ServiceInfo>,
     start: String,
@@ -309,6 +326,91 @@ struct EditCheck {
     note: String,
     target: String,
     error: Option<String>,
+}
+
+/// A name for the check from what's picked so far.
+fn add_name(a: &AddCheck) -> String {
+    match a.mode {
+        AddKind::Service => a.service.as_ref().map(|sv| format!("{} stays {}", sv.display, a.start.to_lowercase())).unwrap_or_default(),
+        AddKind::Registry => match &a.current {
+            Some(Some(v)) => format!("{} stays {v}", a.value.trim()),
+            Some(None) => format!("{} stays unset", a.value.trim()),
+            None => String::new(),
+        },
+        AddKind::Task => a.task.as_ref().map(|t| format!("{} stays off", t.name)).unwrap_or_default(),
+        AddKind::Disk => format!("{} has at least {} GB free", a.drive, a.min_gb.trim()),
+        AddKind::Program if !a.program.trim().is_empty() => format!("{} stays uninstalled", a.program.trim()),
+        AddKind::Process if !a.process.trim().is_empty() => format!("{} isn't running", process_name(&a.process)),
+        _ => String::new(),
+    }
+}
+
+/// `Name.exe` as the process list has it: without the extension.
+fn process_name(s: &str) -> String {
+    let t = s.trim();
+    t.strip_suffix(".exe").or_else(|| t.strip_suffix(".EXE")).unwrap_or(t).to_string()
+}
+
+/// The check to add, or None while something it needs is missing.
+fn add_table(a: &AddCheck) -> Option<toml::Table> {
+    let mut t = toml::Table::new();
+    t.insert("id".into(), format!("my-{}", startup::slug(&a.name)).into());
+    t.insert("name".into(), a.name.trim().into());
+    t.insert("group".into(), "My checks".into());
+    let mut set = |k: &str, v: toml::Value| {
+        t.insert(k.into(), v);
+    };
+    match a.mode {
+        AddKind::Service => {
+            let sv = a.service.as_ref()?;
+            set("kind", "service".into());
+            set("service", sv.name.clone().into());
+            set("start", a.start.clone().into());
+        }
+        AddKind::Registry => {
+            set("path", a.path.trim().into());
+            set("value", a.value.trim().into());
+            match a.current.as_ref()? {
+                None => set("kind", "registry_absent".into()),
+                Some(checks::RegVal::Bin(_)) => return None,
+                Some(cur) => {
+                    set("kind", "registry".into());
+                    match (cur, a.expected.trim().parse::<i64>()) {
+                        (checks::RegVal::Int(_), Ok(n)) => set("expected", n.into()),
+                        (checks::RegVal::Int(_), Err(_)) => return None,
+                        _ => set("expected", a.expected.clone().into()),
+                    }
+                }
+            }
+        }
+        AddKind::Task => {
+            set("kind", "task_disabled".into());
+            set("task", a.task.as_ref()?.name.clone().into());
+        }
+        AddKind::Disk => {
+            let gb = a.min_gb.trim().parse::<u64>().ok().filter(|n| *n > 0)?;
+            set("kind", "disk_free".into());
+            set("drive", a.drive.clone().into());
+            set("min_gb", (gb as i64).into());
+        }
+        AddKind::Program => {
+            let name = a.program.trim();
+            if name.is_empty() {
+                return None;
+            }
+            set("kind", "programs_absent".into());
+            set("pattern", format!("(?i){}", regex::escape(name)).into());
+        }
+        AddKind::Process => {
+            let name = process_name(&a.process);
+            if name.is_empty() || name.contains(['\\', '/']) {
+                return None;
+            }
+            set("kind", "process_absent".into());
+            set("process", name.into());
+        }
+    }
+    Some(t)
 }
 
 fn spawn_job<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
@@ -411,6 +513,7 @@ pub struct App {
     add_check: Option<AddCheck>,
     edit_check: Option<EditCheck>,
     services_job: Job<Vec<checks::ServiceInfo>>,
+    tasks_job: Job<Vec<checks::TaskInfo>>,
     restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
     gpu_picked: Option<String>,
@@ -504,6 +607,7 @@ impl App {
             add_check: None,
             edit_check: None,
             services_job: None,
+            tasks_job: None,
             restore_point: true,
             gpu_pick_job: None,
             gpu_picked: None,
@@ -993,6 +1097,14 @@ impl App {
                 self.services_job = None;
             }
         }
+        if let Some(rx) = &self.tasks_job {
+            if let Ok(r) = rx.try_recv() {
+                if let Some(a) = &mut self.add_check {
+                    a.tasks = Some(r);
+                }
+                self.tasks_job = None;
+            }
+        }
         if let Some(rx) = &self.apps_job {
             if let Ok(r) = rx.try_recv() {
                 self.apps = Some(r);
@@ -1451,7 +1563,7 @@ impl App {
             filter_box(ui, &mut self.search, "Filter checks…");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(flat_button("Add check", false)).clicked() {
-                    self.add_check = Some(AddCheck { start: "Disabled".into(), ..Default::default() });
+                    self.add_check = Some(AddCheck { start: "Disabled".into(), drive: "C:".into(), min_gb: "20".into(), ..Default::default() });
                 }
             });
         });
@@ -3857,117 +3969,202 @@ impl App {
         }
     }
 
-    /// Builds a check from a service or a registry value, so nobody has to write TOML by hand.
+    /// Builds a check from what you pick, so nobody has to write TOML by hand.
     fn add_check_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut a) = self.add_check.take() else { return };
-        if !a.registry && a.services.is_none() && self.services_job.is_none() {
+        if a.mode == AddKind::Service && a.services.is_none() && self.services_job.is_none() {
             self.services_job = Some(spawn_job(ctx, checks::service_list));
+        }
+        if a.mode == AddKind::Task && a.tasks.is_none() && self.tasks_job.is_none() {
+            self.tasks_job = Some(spawn_job(ctx, checks::task_list));
         }
         let (mut add, mut close) = (false, false);
         let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
         egui::Modal::new(egui::Id::unique("add-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
-            ui.set_width(620.0);
+            ui.set_width(720.0);
             ui.label(RichText::new("Add a check").font(semibold(16.0)).color(fg()));
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new("argus tells you when this stops being the way you set it. To watch a startup app, turn it off in Apps and use Watch there.").color(dim())).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new("argus tells you when this stops being the way you set it. To watch a startup app or a removed Store app, use Watch for it on the Apps page.").color(dim()),
+                )
+                .wrap(),
+            );
             ui.add_space(10.0);
-            if let Some(r) = segmented(ui, &[("A service", false), ("A registry value", true)], Some(a.registry)) {
-                a.registry = r;
-                a.name.clear();
+            let kinds = [
+                ("Service", AddKind::Service),
+                ("Registry value", AddKind::Registry),
+                ("Scheduled task", AddKind::Task),
+                ("Free space", AddKind::Disk),
+                ("Program", AddKind::Program),
+                ("Process", AddKind::Process),
+            ];
+            if let Some(m) = segmented(ui, &kinds, Some(a.mode)) {
+                if m != a.mode {
+                    a.mode = m;
+                    a.search.clear();
+                    a.name = add_name(&a);
+                }
             }
             ui.add_space(10.0);
-            if !a.registry {
-                filter_box(ui, &mut a.search, "Filter services…");
-                let q = a.search.to_lowercase();
-                egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| match &a.services {
-                    None => {
-                        ui.label(RichText::new("Reading services…").color(dim()));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(format!("Couldn't read services: {e}")).color(signal()));
-                    }
-                    Some(Ok(list)) => {
-                        let mut pick = None;
-                        for sv in list.iter().filter(|s| q.is_empty() || s.display.to_lowercase().contains(&q) || s.name.to_lowercase().contains(&q)).take(200) {
-                            let sel = a.service.as_ref().is_some_and(|x| x.name == sv.name);
-                            let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", sv.display, sv.name, sv.start)).color(if sel { fg() } else { dim() })).sense(Sense::click()));
-                            if r.clicked() {
-                                pick = Some(sv.clone());
+            let label = |ui: &mut egui::Ui, text: &str| {
+                fixed(ui, 110.0, |ui| {
+                    ui.label(RichText::new(text).color(dim()));
+                });
+            };
+            match a.mode {
+                AddKind::Service => {
+                    filter_box(ui, &mut a.search, "Filter services…");
+                    let q = a.search.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| match &a.services {
+                        None => {
+                            ui.label(RichText::new("Reading services…").color(dim()));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("Couldn't read services: {e}")).color(signal()));
+                        }
+                        Some(Ok(list)) => {
+                            let mut pick = None;
+                            for sv in list.iter().filter(|s| q.is_empty() || s.display.to_lowercase().contains(&q) || s.name.to_lowercase().contains(&q)).take(200) {
+                                let sel = a.service.as_ref().is_some_and(|x| x.name == sv.name);
+                                let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", sv.display, sv.name, sv.start)).color(if sel { fg() } else { dim() })).sense(Sense::click()));
+                                if r.clicked() {
+                                    pick = Some(sv.clone());
+                                }
+                            }
+                            if let Some(p) = pick {
+                                a.start = if ["Automatic", "Manual", "Disabled"].contains(&p.start.as_str()) { p.start.clone() } else { "Manual".into() };
+                                a.service = Some(p);
+                                a.name = add_name(&a);
                             }
                         }
-                        if let Some(p) = pick {
-                            a.start = if ["Automatic", "Manual", "Disabled"].contains(&p.start.as_str()) { p.start.clone() } else { "Manual".into() };
-                            a.name = format!("{} stays {}", p.display, a.start.to_lowercase());
-                            a.service = Some(p);
-                        }
-                    }
-                });
-                if let Some(sv) = &a.service {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{} should start:", sv.display)).color(fg()));
-                        let cur: &'static str = match a.start.as_str() {
-                            "Automatic" => "Automatic",
-                            "Manual" => "Manual",
-                            _ => "Disabled",
-                        };
-                        if let Some(v) = segmented(ui, &[("Automatic", "Automatic"), ("Manual", "Manual"), ("Disabled", "Disabled")], Some(cur)) {
-                            a.start = v.into();
-                            a.name = format!("{} stays {}", sv.display, v.to_lowercase());
-                        }
                     });
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    fixed(ui, 90.0, |ui| {
-                        ui.label(RichText::new("Key").color(dim()));
-                    });
-                    ui.add(egui::TextEdit::singleline(&mut a.path).hint_text(r"HKCU\Software\…").desired_width(480.0));
-                });
-                ui.horizontal(|ui| {
-                    fixed(ui, 90.0, |ui| {
-                        ui.label(RichText::new("Value").color(dim()));
-                    });
-                    ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(300.0));
-                    if text_button(ui, "Read").clicked() {
-                        let cur = checks::reg_read(a.path.trim(), a.value.trim());
-                        a.expected = cur.as_ref().map(|v| v.to_string()).unwrap_or_default();
-                        a.name = match &cur {
-                            Some(v) => format!("{} stays {v}", a.value.trim()),
-                            None => format!("{} stays unset", a.value.trim()),
-                        };
-                        a.current = Some(cur);
-                    }
-                });
-                match &a.current {
-                    None => {
-                        ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(dim()).size(12.5));
-                    }
-                    Some(None) => {
-                        ui.label(RichText::new("Not set now: the check will report it if it appears.").color(fg()));
-                    }
-                    Some(Some(checks::RegVal::Bin(_))) => {
-                        ui.label(RichText::new("This value is binary data, which checks can't compare.").color(signal()));
-                    }
-                    Some(Some(_)) => {
+                    if let Some(display) = a.service.as_ref().map(|sv| sv.display.clone()) {
+                        ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            fixed(ui, 90.0, |ui| {
-                                ui.label(RichText::new("Should be").color(dim()));
-                            });
-                            ui.add(egui::TextEdit::singleline(&mut a.expected).desired_width(300.0));
+                            ui.label(RichText::new(format!("{display} should start:")).color(fg()));
+                            let cur: &'static str = match a.start.as_str() {
+                                "Automatic" => "Automatic",
+                                "Manual" => "Manual",
+                                _ => "Disabled",
+                            };
+                            if let Some(v) = segmented(ui, &[("Automatic", "Automatic"), ("Manual", "Manual"), ("Disabled", "Disabled")], Some(cur)) {
+                                a.start = v.into();
+                                a.name = add_name(&a);
+                            }
                         });
                     }
+                }
+                AddKind::Registry => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Key");
+                        ui.add(egui::TextEdit::singleline(&mut a.path).hint_text(r"HKCU\Software\…").desired_width(560.0));
+                    });
+                    ui.horizontal(|ui| {
+                        label(ui, "Value");
+                        ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(300.0));
+                        if text_button(ui, "Read").clicked() {
+                            let cur = checks::reg_read(a.path.trim(), a.value.trim());
+                            a.expected = cur.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                            a.current = Some(cur);
+                            a.name = add_name(&a);
+                        }
+                    });
+                    match &a.current {
+                        None => {
+                            ui.label(RichText::new("Enter a key under HKCU or HKLM and a value name, then Read.").color(dim()).size(12.5));
+                        }
+                        Some(None) => {
+                            ui.label(RichText::new("Not set now: the check will report it if it appears.").color(fg()));
+                        }
+                        Some(Some(checks::RegVal::Bin(_))) => {
+                            ui.label(RichText::new("This value is binary data, which checks can't compare.").color(signal()));
+                        }
+                        Some(Some(_)) => {
+                            ui.horizontal(|ui| {
+                                label(ui, "Should be");
+                                ui.add(egui::TextEdit::singleline(&mut a.expected).desired_width(300.0));
+                            });
+                        }
+                    }
+                }
+                AddKind::Task => {
+                    filter_box(ui, &mut a.search, "Filter tasks…");
+                    let q = a.search.to_lowercase();
+                    egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| match &a.tasks {
+                        None => {
+                            ui.label(RichText::new("Reading scheduled tasks…").color(dim()));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("Couldn't read scheduled tasks: {e}")).color(signal()));
+                        }
+                        Some(Ok(list)) => {
+                            let mut pick = None;
+                            for t in list.iter().filter(|t| q.is_empty() || t.name.to_lowercase().contains(&q) || t.path.to_lowercase().contains(&q)).take(200) {
+                                let sel = a.task.as_ref().is_some_and(|x| x.name == t.name && x.path == t.path);
+                                let r = ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}  ·  {}", t.name, t.path, t.state)).color(if sel { fg() } else { dim() })).sense(Sense::click()));
+                                if r.clicked() {
+                                    pick = Some(t.clone());
+                                }
+                            }
+                            if let Some(p) = pick {
+                                a.task = Some(p);
+                                a.name = add_name(&a);
+                            }
+                        }
+                    });
+                    if let Some(t) = &a.task {
+                        ui.add_space(8.0);
+                        let now = if t.state == "Disabled" { "It's off now." } else { "It's on now, so the check reports it until you turn it off (Fix does that)." };
+                        ui.add(egui::Label::new(RichText::new(format!("argus tells you if {} is turned on. {now}", t.name)).color(fg())).wrap());
+                    }
+                }
+                AddKind::Disk => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Drive");
+                        let drives = checks::fixed_drives();
+                        let opts: Vec<(&str, &str)> = drives.iter().map(|d| (d.as_str(), d.as_str())).collect();
+                        if let Some(d) = segmented(ui, &opts, Some(a.drive.as_str())) {
+                            a.drive = d.to_string();
+                            a.name = add_name(&a);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        label(ui, "At least");
+                        if ui.add(egui::TextEdit::singleline(&mut a.min_gb).desired_width(80.0)).changed() {
+                            a.name = add_name(&a);
+                        }
+                        ui.label(RichText::new("GB free").color(dim()));
+                    });
+                    if let Some((free, _)) = checks::disk_space(&a.drive) {
+                        ui.label(RichText::new(format!("{} has {:.0} GB free now.", a.drive, free as f64 / 1024f64.powi(3))).color(dim()).size(12.5));
+                    }
+                }
+                AddKind::Program => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Name contains");
+                        if ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(400.0)).changed() {
+                            a.name = add_name(&a);
+                        }
+                    });
+                    ui.label(RichText::new("argus tells you if an installed program's name, as Settings > Apps shows it, contains this.").color(dim()).size(12.5));
+                }
+                AddKind::Process => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Process");
+                        if ui.add(egui::TextEdit::singleline(&mut a.process).hint_text("name.exe").desired_width(300.0)).changed() {
+                            a.name = add_name(&a);
+                        }
+                    });
+                    ui.label(RichText::new("argus tells you if a program with this file name is running when it checks.").color(dim()).size(12.5));
                 }
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                fixed(ui, 90.0, |ui| {
-                    ui.label(RichText::new("Name").color(dim()));
-                });
-                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(480.0));
+                label(ui, "Name");
+                ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(560.0));
             });
-            let ready = !a.name.trim().is_empty()
-                && if a.registry { matches!(a.current, Some(None)) || matches!(a.current, Some(Some(checks::RegVal::Int(_) | checks::RegVal::Text(_)))) } else { a.service.is_some() };
+            let ready = !a.name.trim().is_empty() && add_table(&a).is_some();
             ui.add_space(16.0);
             button_row(ui, |ui| {
                 if ui.add_enabled(ready, flat_button("Add", true)).clicked() {
@@ -3980,40 +4177,17 @@ impl App {
             });
         });
         if add {
-            let mut t = toml::Table::new();
-            t.insert("id".into(), format!("my-{}", startup::slug(&a.name)).into());
-            t.insert("name".into(), a.name.trim().into());
-            t.insert("group".into(), "My checks".into());
-            if let Some(sv) = a.service.as_ref().filter(|_| !a.registry) {
-                t.insert("kind".into(), "service".into());
-                t.insert("service".into(), sv.name.clone().into());
-                t.insert("start".into(), a.start.clone().into());
-            } else {
-                t.insert("path".into(), a.path.trim().into());
-                t.insert("value".into(), a.value.trim().into());
-                match &a.current {
-                    Some(None) => {
-                        t.insert("kind".into(), "registry_absent".into());
+            if let Some(t) = add_table(&a) {
+                let msg = match config::add_check_table(t) {
+                    Ok(_) => {
+                        self.cfg = config::load();
+                        state::log("INFO", format!("Added check: {}", a.name.trim()));
+                        format!("Added {}. It runs with the next check.", a.name.trim())
                     }
-                    Some(Some(checks::RegVal::Int(_))) if a.expected.trim().parse::<i64>().is_ok() => {
-                        t.insert("kind".into(), "registry".into());
-                        t.insert("expected".into(), a.expected.trim().parse::<i64>().unwrap().into());
-                    }
-                    _ => {
-                        t.insert("kind".into(), "registry".into());
-                        t.insert("expected".into(), a.expected.clone().into());
-                    }
-                }
+                    Err(e) => format!("Couldn't add the check: {e}"),
+                };
+                self.say(msg);
             }
-            let msg = match config::add_check_table(t) {
-                Ok(_) => {
-                    self.cfg = config::load();
-                    state::log("INFO", format!("Added check: {}", a.name.trim()));
-                    format!("Added {}. It runs with the next check.", a.name.trim())
-                }
-                Err(e) => format!("Couldn't add the check: {e}"),
-            };
-            self.say(msg);
             close = true;
         }
         if !close {
@@ -5689,6 +5863,68 @@ fn short_list(text: &str, keep: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_add_check_kind_builds_a_check_argus_reads() {
+        let parsed = |a: &AddCheck| {
+            let t = add_table(a).expect("complete");
+            let text = toml::to_string(&toml::Table::from_iter([("check".to_string(), toml::Value::Array(vec![t.into()]))])).unwrap();
+            config::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}")).checks.remove(0)
+        };
+        let base = || AddCheck { drive: "C:".into(), min_gb: "20".into(), ..Default::default() };
+        let mut a = base();
+        a.mode = AddKind::Service;
+        assert!(add_table(&a).is_none(), "nothing picked yet");
+        a.service = Some(checks::ServiceInfo { name: "Spooler".into(), display: "Print Spooler".into(), start: "Automatic".into() });
+        a.start = "Disabled".into();
+        a.name = add_name(&a);
+        assert_eq!(a.name, "Print Spooler stays disabled");
+        assert!(matches!(parsed(&a).kind, config::Kind::Service { ref service, ref start } if service == "Spooler" && start == "Disabled"));
+
+        let mut a = base();
+        a.mode = AddKind::Registry;
+        a.path = r"HKCU\X".into();
+        a.value = "V".into();
+        a.current = Some(Some(checks::RegVal::Int(1)));
+        a.expected = "0".into();
+        a.name = add_name(&a);
+        assert!(matches!(parsed(&a).kind, config::Kind::Registry { expected: config::Expected::Int(0), .. }));
+        a.expected = "zero".into();
+        assert!(add_table(&a).is_none(), "a number value needs a number");
+        a.current = Some(None);
+        assert!(matches!(parsed(&a).kind, config::Kind::RegistryAbsent { .. }));
+
+        let mut a = base();
+        a.mode = AddKind::Task;
+        a.task = Some(checks::TaskInfo { name: "Acme [Update]".into(), path: "\\".into(), state: "Ready".into() });
+        a.name = add_name(&a);
+        assert!(matches!(parsed(&a).kind, config::Kind::TaskDisabled { ref task } if task == "Acme [Update]"));
+
+        let mut a = base();
+        a.mode = AddKind::Disk;
+        a.name = add_name(&a);
+        assert_eq!(a.name, "C: has at least 20 GB free");
+        assert!(matches!(parsed(&a).kind, config::Kind::DiskFree { ref drive, min_gb: 20 } if drive == "C:"));
+        a.min_gb = "0".into();
+        assert!(add_table(&a).is_none());
+
+        let mut a = base();
+        a.mode = AddKind::Program;
+        a.program = " Acme (x64) ".into();
+        a.name = add_name(&a);
+        let config::Kind::ProgramsAbsent { pattern } = parsed(&a).kind else { panic!() };
+        let re = regex::Regex::new(&pattern).unwrap();
+        assert!(re.is_match("ACME (X64) 2.1") && !re.is_match("Acme x64"), "{pattern}");
+
+        let mut a = base();
+        a.mode = AddKind::Process;
+        a.process = "Steam.exe".into();
+        a.name = add_name(&a);
+        assert_eq!(a.name, "Steam isn't running");
+        assert!(matches!(parsed(&a).kind, config::Kind::ProcessAbsent { ref process } if process == "Steam"));
+        a.process = r"C:\x\Steam.exe".into();
+        assert!(add_table(&a).is_none(), "a file name, not a path");
+    }
 
     #[test]
     fn notifications_read_as_toasts() {

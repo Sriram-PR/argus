@@ -183,6 +183,37 @@ pub fn service_list() -> Result<Vec<ServiceInfo>, String> {
     Ok(list.into_iter().filter(|s| crate::autoruns::base_service_name(&s.name) == s.name).collect())
 }
 
+#[derive(serde::Deserialize, Clone)]
+pub struct TaskInfo {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Path")]
+    pub path: String,
+    #[serde(rename = "State")]
+    pub state: String,
+}
+
+/// Scheduled tasks with their folder and state, for picking one to keep off.
+pub fn task_list() -> Result<Vec<TaskInfo>, String> {
+    let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\nConvertTo-Json -Compress -InputObject @(Get-ScheduledTask | Sort-Object TaskName | ForEach-Object { @{ Name = $_.TaskName; Path = $_.TaskPath; State = \"$($_.State)\" } })";
+    crate::maint::powershell_json(script, std::time::Duration::from_secs(60))
+}
+
+/// Drive letters of fixed disks, like `C:`.
+pub fn fixed_drives() -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| format!("{}:", (b'A' + i) as char))
+        .filter(|d| {
+            let root: Vec<u16> = format!("{d}\\").encode_utf16().chain([0]).collect();
+            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+        })
+        .collect()
+}
+
 /// The field a check compares against and the value the setting has now, for accepting a change made on purpose.
 /// None for kinds with nothing to compare, or when the setting can't be read.
 pub fn current_expected(kind: &Kind) -> Option<(&'static str, toml::Value)> {
@@ -1658,5 +1689,12 @@ mod tests {
         assert!(heartbeat_due(None, now));
         assert!(!heartbeat_due(Some(now - Dur::days(29)), now));
         assert!(heartbeat_due(Some(now - Dur::days(30)), now));
+    }
+
+    #[test]
+    fn this_pc_has_a_fixed_c_drive_and_tasks() {
+        assert!(fixed_drives().contains(&"C:".to_string()), "{:?}", fixed_drives());
+        let tasks = task_list().unwrap();
+        assert!(tasks.iter().any(|t| t.path.starts_with("\\Microsoft\\")), "{}", tasks.len());
     }
 }
