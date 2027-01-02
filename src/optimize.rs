@@ -543,6 +543,16 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked", name: "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}", value: Val::Text("") }],
     },
     Tweak {
+        id: "online-tips",
+        category: Category::Ads,
+        name: "Stop Settings fetching online tips",
+        detail: "Settings stops contacting Microsoft for tips and help content to show on its pages.",
+        caution: "Uses a Windows policy, which applies to every account. Microsoft documents it for Pro and above; on Home it may have no effect.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", name: "AllowOnlineTips", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "recall",
         category: Category::Ai,
         name: "Turn off Recall",
@@ -649,6 +659,36 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[],
     },
     Tweak {
+        id: "inking-typing",
+        category: Category::Privacy,
+        name: "Turn off Improve inking and typing",
+        detail: "Windows stops sending what you type and handwrite to Microsoft to improve recognition. The same as the switch under Privacy & security > Diagnostics & feedback.",
+        caution: "Already off when diagnostic data is limited to required, as the tweak above does.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Input\TIPC", name: "Enabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "language-list",
+        category: Category::Privacy,
+        name: "Stop websites reading your language list",
+        detail: "Turns off Let websites show me locally relevant content by accessing my language list, under Privacy & security > General.",
+        caution: "Takes effect after you sign out and back in.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKCU\Control Panel\International\User Profile", name: "HttpAcceptLanguageOptOut", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "explorer-recent",
+        category: Category::Privacy,
+        name: "Hide recent and frequent files in File Explorer",
+        detail: "File Explorer's Home stops showing recently used files, frequently used folders and files from Office.com, the same as unticking them in Folder Options.",
+        caution: "Turning off recent files also clears their history. Applies to File Explorer windows opened afterwards.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", name: "ShowRecent", value: Val::Dword(0) }, Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", name: "ShowFrequent", value: Val::Dword(0) }, Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer", name: "ShowCloudFilesInQuickAccess", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "typing-dictionary",
         category: Category::Privacy,
         name: "Turn off the custom inking and typing dictionary",
@@ -705,6 +745,16 @@ pub const TWEAKS: &[Tweak] = &[
             Change { path: r"HKCU\Control Panel\Accessibility\Keyboard Response", name: "Flags", value: Val::BitsOff { mask: 4, default: 126 } },
             Change { path: r"HKCU\Control Panel\Accessibility\ToggleKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 62 } },
         ],
+    },
+    Tweak {
+        id: "keyboard-shortcuts-signin",
+        category: Category::Gaming,
+        name: "Turn off the Sticky, Filter and Toggle Keys shortcuts at sign-in",
+        detail: "The same shortcuts, turned off on the sign-in and lock screen, which has its own settings.",
+        caution: "Changes the sign-in screen for every account. Takes effect the next time the sign-in screen shows.",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKU\.DEFAULT\Control Panel\Accessibility\StickyKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 510 } }, Change { path: r"HKU\.DEFAULT\Control Panel\Accessibility\Keyboard Response", name: "Flags", value: Val::BitsOff { mask: 4, default: 126 } }, Change { path: r"HKU\.DEFAULT\Control Panel\Accessibility\ToggleKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 62 } }],
     },
     Tweak {
         id: "game-recording",
@@ -863,6 +913,16 @@ pub const TWEAKS: &[Tweak] = &[
         power: None,
         extra: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", name: "VerboseStatus", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "copy-details",
+        category: Category::Preferences,
+        name: "Show details when copying files",
+        detail: "File Explorer's copy and move window opens with More details shown: speed, time left and the number of items.",
+        caution: "",
+        power: None,
+        extra: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\OperationStatusManager", name: "EnthusiastMode", value: Val::Dword(1) }],
     },
     Tweak {
         id: "battery-percentage",
@@ -1101,7 +1161,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
     }
     Some(match name {
         "EnableTransparency" | "TaskbarAnimations" | "TailoredExperiencesWithDiagnosticDataEnabled" | "SilentInstalledAppsEnabled" | "RotatingLockScreenOverlayEnabled" => ON,
-        // Advertising ID: what Windows setup writes when its privacy choices are left on.
+        // Advertising ID and Improve inking and typing: what Windows stores when their switches are on.
         "Enabled" => ON,
         // Sources disagree on Game Bar's defaults; 1 is what its own switches store when on, and doesn't start background recording.
         "GameDVR_Enabled" | "AppCaptureEnabled" => ON,
@@ -1133,6 +1193,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "Hidden" => Is(Val::Dword(2)),
         "TaskbarAl" | "TaskbarGlomLevel" | "MMTaskbarGlomLevel" | "SearchboxTaskbarMode" | "ShowSecondsInSystemClock" | "UseCompactMode" | "LaunchTo" | "AutoCheckSelect" | "VerboseStatus" => Absent,
         "ShowTaskViewButton" => ON,
+        "HttpAcceptLanguageOptOut" | "ShowRecent" | "ShowFrequent" | "ShowCloudFilesInQuickAccess" | "EnthusiastMode" | "AllowOnlineTips" => Absent,
         "LongPathsEnabled" => Is(Val::Dword(0)),
         // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
         "InitialKeyboardIndicators" => Is(Val::Text("2147483648")),
