@@ -114,9 +114,15 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             let (_, approved) = startup_folder(scope);
             Plan { summary: format!("Turns off '{file}' starting with Windows (the shortcut stays)."), action: script(disable_approved(&approved, file), reg_needs_admin(&approved)) }
         }
-        Kind::TaskDisabled { task } => Plan {
+        Kind::TaskDisabled { task, path } => Plan {
             summary: format!("Disables the scheduled task '{task}' (it isn't deleted)."),
-            action: script(format!("Get-ScheduledTask -TaskName {} | Disable-ScheduledTask | Out-Null", q(task)), true),
+            action: script(
+                match path {
+                    Some(p) => format!("Get-ScheduledTask -TaskPath {} -TaskName {} | Disable-ScheduledTask | Out-Null", q(p), q(task)),
+                    None => format!("Get-ScheduledTask -TaskName {} | Disable-ScheduledTask | Out-Null", q(task)),
+                },
+                true,
+            ),
         },
         Kind::Service { service, start } => Plan {
             summary: format!("Sets the {service} service to start {start}. It doesn't start or stop it now; the new start type applies from the next restart."),

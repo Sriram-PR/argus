@@ -1066,7 +1066,7 @@ pub fn snapshot(t: &Tweak) -> Vec<Saved> {
         return vec![Saved { path: format!("powercfg:{}:{}", p.subgroup, p.setting), name: t.name.to_string(), value, key_existed: true, created_from: None }];
     }
     if let Some(e) = &t.extra {
-        return extra_saved(e, |id| asr_action(id), |task| task_enabled(task));
+        return extra_saved(e, asr_action, task_enabled);
     }
     t.changes
         .iter()

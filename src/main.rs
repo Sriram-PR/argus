@@ -26,6 +26,7 @@ mod programs;
 mod setup;
 mod startup;
 mod state;
+mod tasks;
 mod temp;
 mod time;
 mod traces;

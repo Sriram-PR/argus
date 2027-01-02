@@ -149,7 +149,12 @@ pub enum Kind {
     RegistryAbsent { path: String, value: String },
     StartupRun { hive: String, value: String },
     StartupFolder { scope: String, file: String },
-    TaskDisabled { task: String },
+    /// `path` is the task's folder, like `\Acme\`; without it every task of that name counts.
+    TaskDisabled {
+        task: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
     TasksAbsent { task: String },
     Service { service: String, start: String },
     DeliveryOptimization { expected: String },
@@ -168,7 +173,7 @@ impl Kind {
             Kind::RegistryAbsent { path, value } => format!("Registry {path}\\{value} must not exist"),
             Kind::StartupRun { hive, value } => format!("Startup entry '{value}' ({hive} Run) is disabled"),
             Kind::StartupFolder { scope, file } => format!("Startup shortcut '{file}' ({scope} users) is disabled"),
-            Kind::TaskDisabled { task } => format!("Scheduled task '{task}' is disabled"),
+            Kind::TaskDisabled { task, .. } => format!("Scheduled task '{task}' is disabled"),
             Kind::TasksAbsent { task } => format!("No scheduled task named '{task}'"),
             Kind::Service { service, start } => format!("Service {service} start type is {start}"),
             Kind::DeliveryOptimization { expected } => format!("Delivery Optimization mode is {expected}"),

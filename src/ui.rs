@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, temp, traces, tray, update, winget};
+use crate::{activity, apps, awake, checks, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -509,6 +509,9 @@ pub struct App {
     /// Store apps installed for this account, for Cleanup's preinstalled apps.
     store_apps: Option<Result<Vec<String>, String>>,
     store_apps_job: Job<Vec<String>>,
+    task_list: Option<Result<Vec<tasks::Task>, String>>,
+    task_list_job: Job<Vec<tasks::Task>>,
+    show_windows_tasks: bool,
     temp_sizes: Option<temp::Sizes>,
     temp_job: Job<temp::Sizes>,
     remove_pick: std::collections::BTreeSet<&'static str>,
@@ -614,6 +617,9 @@ impl App {
             show_all_drivers: false,
             store_apps: None,
             store_apps_job: None,
+            task_list: None,
+            task_list_job: None,
+            show_windows_tasks: false,
             temp_sizes: None,
             temp_job: None,
             remove_pick: Default::default(),
@@ -700,6 +706,12 @@ impl App {
         if self.portable_job.is_none() {
             let ignored = self.st.ignored_portable.clone();
             self.portable_job = Some(spawn_job(ctx, move || Ok(portable::find(&ignored))));
+        }
+    }
+
+    fn scan_tasks(&mut self, ctx: &egui::Context) {
+        if self.task_list_job.is_none() {
+            self.task_list_job = Some(spawn_job(ctx, tasks::list));
         }
     }
 
@@ -958,6 +970,9 @@ impl App {
                     self.tweak_states = None;
                     self.harmful = None;
                     self.startup = None;
+                    if id.starts_with("task-") {
+                        self.scan_tasks(ctx);
+                    }
                 }
                 After::Activity => match r {
                     Ok(text) => {
@@ -1107,6 +1122,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.temp_sizes = r.ok();
                 self.temp_job = None;
+            }
+        }
+        if let Some(rx) = &self.task_list_job {
+            if let Ok(r) = rx.try_recv() {
+                self.task_list_job = None;
+                self.task_list = Some(r);
             }
         }
         if let Some(rx) = &self.store_apps_job {
@@ -3335,9 +3356,157 @@ impl App {
         }
     }
 
+    /// Scheduled tasks, apps' own first, with on/off and a watch for the ones you turned off. Nothing is deleted.
+    fn tasks_section(&mut self, ui: &mut egui::Ui, want: &mut Option<Pending>) {
+        let summary = match &self.task_list {
+            None => "".to_string(),
+            Some(Err(_)) => "couldn't list them".to_string(),
+            Some(Ok(l)) => {
+                let apps: Vec<&tasks::Task> = l.iter().filter(|t| !t.windows()).collect();
+                format!("{} from apps  ·  {} off", apps.len(), apps.iter().filter(|t| !t.enabled()).count())
+            }
+        };
+        let (open, _) = section_row(ui, &mut self.open_sections, "tasks", "Scheduled tasks", &summary, dim(), None);
+        if !open {
+            return;
+        }
+        if self.task_list.is_none() {
+            let ctx = ui.ctx().clone();
+            self.scan_tasks(&ctx);
+        }
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let running_ids: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
+        let mut watch: Option<tasks::Task> = None;
+        let mut unwatch: Option<(String, String)> = None;
+        let mut refresh = false;
+        let watched: Vec<(String, Option<String>, String)> = self
+            .cfg
+            .as_ref()
+            .map(|c| {
+                c.checks
+                    .iter()
+                    .filter_map(|k| match &k.kind {
+                        config::Kind::TaskDisabled { task, path } => Some((task.clone(), path.clone(), k.id.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut show_windows = self.show_windows_tasks;
+        section_body(ui, |ui| {
+            toolbar(ui, "Turning a task off stops it running on its schedule; it isn't deleted, and turning it on again puts it back.", |ui| {
+                if text_button(ui, "Refresh").clicked() {
+                    refresh = true;
+                }
+                ui.add_space(12.0);
+                ui.checkbox(&mut show_windows, "Show Windows' own tasks");
+            });
+            if show_windows {
+                ui.add(egui::Label::new(RichText::new("Windows' own tasks keep it updated, backed up and healthy. Turn one off only if you know what it does; tasks for updates and Defender can't be changed.").color(signal()).size(12.5)).wrap());
+                ui.add_space(4.0);
+            }
+            let list = match &self.task_list {
+                None => {
+                    busy_note(ui, "listing tasks…");
+                    return;
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(format!("Couldn't list the scheduled tasks: {e}")).color(signal()));
+                    return;
+                }
+                Some(Ok(l)) => l,
+            };
+            let shown: Vec<&tasks::Task> = list.iter().filter(|t| show_windows || !t.windows()).collect();
+            if shown.is_empty() {
+                ui.label(RichText::new("No apps have scheduled tasks.").color(dim()));
+            }
+            for t in shown {
+                let w = ui.available_width();
+                let name_w = (w * 0.34).clamp(160.0, 340.0);
+                let desc = [t.action.as_str(), t.runs.as_str()].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join("  ·  runs as ");
+                let hover = format!("{}{}", t.full(), if t.author.is_empty() { String::new() } else { format!("\nMade by {}", t.author) });
+                let pid = format!("task-{}", startup::slug(&t.full()));
+                let watcher = watched.iter().find(|(n, p, _)| n.eq_ignore_ascii_case(&t.name) && p.as_ref().is_none_or(|p| p.eq_ignore_ascii_case(&t.path))).map(|w| w.2.clone());
+                list_row(ui, |row| {
+                    fixed(row, name_w, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&t.name).color(fg())).truncate()).on_hover_text(&hover);
+                    });
+                    fixed(row, (w - name_w - 330.0).max(80.0), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&desc).color(dim())).truncate()).on_hover_text(&desc);
+                    });
+                    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        fixed(ui, 30.0, |ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(if t.enabled() { "on" } else { "off" }).color(if t.enabled() { fg() } else { dim() }));
+                            });
+                        });
+                        if running_ids.contains(&pid) {
+                            busy_note(ui, if t.enabled() { "turning off…" } else { "turning on…" });
+                        } else if t.protected() {
+                            ui.label(RichText::new("protected").color(faint())).on_hover_text("Windows doesn't let other programs change this task");
+                        } else if !busy && text_button(ui, if t.enabled() { "Turn off" } else { "Turn on" }).clicked() {
+                            *want = Some(Pending {
+                                id: pid.clone(),
+                                name: format!("Turn {} the {} task", if t.enabled() { "off" } else { "on" }, t.name),
+                                kind: "MAINT",
+                                plan: fix::Plan {
+                                    summary: format!(
+                                        "{} {}. The task stays; only whether it runs changes.",
+                                        t.full(),
+                                        if t.enabled() { "stops running on its schedule" } else { "runs on its schedule again" }
+                                    ),
+                                    action: fix::Action::Script { script: tasks::switch_script(&t.path, &t.name, !t.enabled()), admin: true },
+                                },
+                                wait_minutes: 3,
+                                after: After::Optimize,
+                            });
+                        }
+                        if !t.enabled() {
+                            ui.add_space(12.0);
+                            if let Some(id) = &watcher {
+                                if text_button(ui, "Unwatch").on_hover_text("Removes the check that watches it; the task stays off").clicked() {
+                                    unwatch = Some((t.name.clone(), id.clone()));
+                                }
+                            } else if text_button(ui, "Watch").on_hover_text("Adds a check, so argus tells you if it turns back on").clicked() {
+                                watch = Some(t.clone());
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        self.show_windows_tasks = show_windows;
+        if refresh {
+            let ctx = ui.ctx().clone();
+            self.scan_tasks(&ctx);
+        }
+        if let Some(t) = watch {
+            let msg = match config::add_check_table(tasks::check(&t)) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    state::log("INFO", format!("Tasks: watching {}", t.full()));
+                    format!("Watching the {} task. argus tells you if it turns back on.", t.name)
+                }
+                Err(err) => format!("Couldn't add the check: {err}"),
+            };
+            self.say(msg);
+        }
+        if let Some((name, id)) = unwatch {
+            let msg = match config::remove_check(&id) {
+                Ok(_) => {
+                    self.cfg = config::load();
+                    format!("Stopped watching the {name} task.")
+                }
+                Err(err) => format!("Couldn't remove the check: {err}"),
+            };
+            self.say(msg);
+        }
+    }
+
     fn apps_page(&mut self, ui: &mut egui::Ui) {
         let mut want: Option<Pending> = None;
         self.startup_section(ui, &mut want);
+        self.tasks_section(ui, &mut want);
         if want.is_some() {
             self.pending = want;
         }
@@ -6595,7 +6764,7 @@ mod tests {
         a.mode = AddKind::Task;
         a.task = Some(checks::TaskInfo { name: "Acme [Update]".into(), path: "\\".into(), state: "Ready".into() });
         a.name = add_name(&a);
-        assert!(matches!(parsed(&a).kind, config::Kind::TaskDisabled { ref task } if task == "Acme [Update]"));
+        assert!(matches!(parsed(&a).kind, config::Kind::TaskDisabled { ref task, .. } if task == "Acme [Update]"));
 
         let mut a = base();
         a.mode = AddKind::Disk;

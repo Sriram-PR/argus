@@ -723,11 +723,11 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
                 ok("disabled")
             }
         }
-        Kind::TaskDisabled { task } => match ctx.snap_part(|s| (&s.tasks, &s.tasks_error)) {
+        Kind::TaskDisabled { task, path } => match ctx.snap_part(|s| (&s.tasks, &s.tasks_error)) {
             Err(e) => cant(format!("could not list tasks: {e}")),
             Ok(tasks) => {
                 let re = glob_to_regex(task);
-                let found: Vec<&Task> = tasks.iter().filter(|t| re.is_match(&t.name)).collect();
+                let found: Vec<&Task> = tasks.iter().filter(|t| re.is_match(&t.name) && path.as_ref().is_none_or(|p| p.eq_ignore_ascii_case(&t.path))).collect();
                 if found.is_empty() {
                     cant("task not found (renamed or uninstalled?)")
                 } else if found.iter().any(|t| t.state != "Disabled") {
@@ -1483,10 +1483,17 @@ mod tests {
     #[test]
     fn task_checks() {
         let snap = |tasks: Vec<Task>| Ok(Snapshot { tasks: Some(tasks), ..Default::default() });
-        let disabled = || Kind::TaskDisabled { task: "Foo*".into() };
+        let disabled = || Kind::TaskDisabled { task: "Foo*".into(), path: None };
         assert_eq!(eval(disabled(), snap(vec![task("FooA", "Disabled"), task("FooB", "Ready")]), &[]).0, Status::Changed);
         assert_eq!(eval(disabled(), snap(vec![task("FooA", "Disabled"), task("Bar", "Ready")]), &[]).0, Status::Ok);
         assert_eq!(eval(disabled(), snap(vec![task("Bar", "Disabled")]), &[]).0, Status::CantCheck);
+        let mut other = task("FooA", "Ready");
+        other.path = r"\Other\".into();
+        let mut mine = task("FooA", "Disabled");
+        mine.path = r"\Acme\".into();
+        let in_folder = || Kind::TaskDisabled { task: "FooA".into(), path: Some(r"\acme\".into()) };
+        assert_eq!(eval(in_folder(), snap(vec![other.clone(), mine]), &[]).0, Status::Ok, "a task of the same name elsewhere doesn't count");
+        assert_eq!(eval(in_folder(), snap(vec![other]), &[]).0, Status::CantCheck);
         let absent = || Kind::TasksAbsent { task: "Foo*".into() };
         assert_eq!(eval(absent(), snap(vec![task("Bar", "Ready")]), &[]).0, Status::Ok);
         assert_eq!(eval(absent(), snap(vec![task("FooA", "Disabled"), task("FooB", "Ready")]), &[]), (Status::Changed, "back: FooA, FooB".into(), vec!["FooA".into(), "FooB".into()]));
@@ -1494,7 +1501,7 @@ mod tests {
 
     #[test]
     fn snapshot_failures_are_cant_check() {
-        let kind = || Kind::TaskDisabled { task: "x".into() };
+        let kind = || Kind::TaskDisabled { task: "x".into(), path: None };
         assert_eq!(eval(kind(), Err("PowerShell snapshot unreadable".into()), &[]), (Status::CantCheck, "could not list tasks: PowerShell snapshot unreadable".into(), vec![]));
         let errored = Snapshot { tasks_error: Some("Access is denied".into()), ..Default::default() };
         assert_eq!(eval(kind(), Ok(errored), &[]).1, "could not list tasks: Access is denied");
