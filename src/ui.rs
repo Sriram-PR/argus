@@ -2980,6 +2980,7 @@ impl App {
             self.pending = want;
         }
         self.preinstalled_section(ui);
+        self.tweak_sections(ui, &optimize::Category::BLOAT);
         self.programs_section(ui);
         self.portable_section(ui);
         self.app_updates_section(ui);
@@ -3603,6 +3604,16 @@ impl App {
     }
 
     fn optimize_page(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
+                .wrap(),
+        );
+        ui.add_space(10.0);
+        self.tweak_sections(ui, &optimize::Category::ALL);
+    }
+
+    /// A folding section per category with each tweak's state, Apply, Undo and Watch.
+    fn tweak_sections(&mut self, ui: &mut egui::Ui, cats: &[optimize::Category]) {
         if self.tweak_states.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
             self.tweak_states = Some((Instant::now(), optimize::TWEAKS.iter().map(optimize::state).collect()));
         }
@@ -3614,12 +3625,7 @@ impl App {
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
 
-        ui.add(
-            egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
-                .wrap(),
-        );
-        ui.add_space(10.0);
-        for cat in optimize::Category::ALL {
+        for &cat in cats {
             let in_cat: Vec<(&'static optimize::Tweak, &optimize::State)> = optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat).collect();
             let applied = in_cat.iter().filter(|(_, s)| **s == optimize::State::On).count();
             let partly_n = in_cat.iter().filter(|(_, s)| **s == optimize::State::Partly).count();

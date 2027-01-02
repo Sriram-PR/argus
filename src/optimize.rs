@@ -8,10 +8,15 @@ pub enum Category {
     Privacy,
     Gaming,
     Power,
+    Ads,
+    Ai,
 }
 
 impl Category {
+    /// The Tweaks tab's categories.
     pub const ALL: [Category; 5] = [Category::Responsiveness, Category::Background, Category::Privacy, Category::Gaming, Category::Power];
+    /// Shown on the Apps page instead, with the apps Windows comes with.
+    pub const BLOAT: [Category; 2] = [Category::Ads, Category::Ai];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -20,6 +25,8 @@ impl Category {
             Category::Privacy => "Privacy",
             Category::Gaming => "Gaming",
             Category::Power => "Power",
+            Category::Ads => "Ads and suggestions",
+            Category::Ai => "AI features",
         }
     }
 }
@@ -97,6 +104,7 @@ fn power_line(p: &Power, value: u32) -> String {
 
 const ADVANCED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const CDM: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const EXPLORER_RESTART: &str = "Takes effect after Explorer restarts or you sign in again.";
 
 // Policy keys are used where Windows 11 ignores or blocks the plain setting (Widgets, Start web results).
 pub const TWEAKS: &[Tweak] = &[
@@ -138,7 +146,7 @@ pub const TWEAKS: &[Tweak] = &[
     },
     Tweak {
         id: "start-web",
-        category: Category::Background,
+        category: Category::Ads,
         name: "Remove web results from Start search",
         detail: "Start search shows only apps, files and settings, without Bing results.",
         caution: "Takes effect after Explorer restarts or you sign in again.",
@@ -177,12 +185,114 @@ pub const TWEAKS: &[Tweak] = &[
     },
     Tweak {
         id: "suggestions",
-        category: Category::Privacy,
-        name: "Turn off suggested apps and Start suggestions",
-        detail: "Stops Windows installing promoted apps on its own and showing suggestions in Start.",
+        category: Category::Ads,
+        name: "Stop Windows installing promoted apps",
+        detail: "Stops Windows installing promoted apps, such as games, on its own.",
         caution: "",
         power: None,
-        changes: &[Change { path: CDM, name: "SilentInstalledAppsEnabled", value: Val::Dword(0) }, Change { path: CDM, name: "SystemPaneSuggestionsEnabled", value: Val::Dword(0) }],
+        changes: &[Change { path: CDM, name: "SilentInstalledAppsEnabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "start-promotions",
+        category: Category::Ads,
+        name: "Turn off tips and promotions in Start",
+        detail: "Start stops recommending tips, shortcuts and new apps, and stops showing account notifications.",
+        caution: EXPLORER_RESTART,
+        power: None,
+        changes: &[Change { path: ADVANCED, name: "Start_IrisRecommendations", value: Val::Dword(0) }, Change { path: ADVANCED, name: "Start_AccountNotifications", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "settings-suggestions",
+        category: Category::Ads,
+        name: "Turn off suggested content in Settings",
+        detail: "The same as turning off Show me suggested content in the Settings app, under Privacy & security > Recommendations & offers.",
+        caution: "",
+        power: None,
+        changes: &[
+            Change { path: CDM, name: "SubscribedContent-338393Enabled", value: Val::Dword(0) },
+            Change { path: CDM, name: "SubscribedContent-353694Enabled", value: Val::Dword(0) },
+            Change { path: CDM, name: "SubscribedContent-353696Enabled", value: Val::Dword(0) },
+        ],
+    },
+    Tweak {
+        id: "windows-tips",
+        category: Category::Ads,
+        name: "Turn off tips, welcome screens and setup reminders",
+        detail: "The same as turning off the three switches under System > Notifications > Additional settings: the welcome screen after updates, suggestions to finish setting up the PC, and tips.",
+        caution: "",
+        power: None,
+        changes: &[
+            Change { path: CDM, name: "SubscribedContent-338389Enabled", value: Val::Dword(0) },
+            Change { path: CDM, name: "SubscribedContent-310093Enabled", value: Val::Dword(0) },
+            Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", name: "ScoobeSystemSettingEnabled", value: Val::Dword(0) },
+        ],
+    },
+    Tweak {
+        id: "lock-screen-tips",
+        category: Category::Ads,
+        name: "Turn off tips on the lock screen",
+        detail: "Stops fun facts, tips and tricks on the lock screen. Windows shows them only when the lock screen is a picture or slideshow.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: CDM, name: "RotatingLockScreenOverlayEnabled", value: Val::Dword(0) }, Change { path: CDM, name: "SubscribedContent-338387Enabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "explorer-sync-ads",
+        category: Category::Ads,
+        name: "Turn off OneDrive notices in File Explorer",
+        detail: "File Explorer stops showing notifications from sync providers such as OneDrive.",
+        caution: EXPLORER_RESTART,
+        power: None,
+        changes: &[Change { path: ADVANCED, name: "ShowSyncProviderNotifications", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "search-highlights",
+        category: Category::Ads,
+        name: "Turn off search highlights",
+        detail: "Search stops showing daily highlights and trending content.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings", name: "IsDynamicSearchBoxEnabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "phone-suggestions",
+        category: Category::Ads,
+        name: "Turn off phone suggestions",
+        detail: "The same as turning off Show me suggestions for using my mobile device with Windows, under Bluetooth & devices > Mobile devices. Phone Link keeps working.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Mobility", name: "OptedIn", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "spotlight-icon",
+        category: Category::Ads,
+        name: "Hide the Learn about this picture icon",
+        detail: "Removes the icon Windows Spotlight puts on the desktop. The picture still changes each day.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel", name: "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "notepad-ai",
+        category: Category::Ai,
+        name: "Turn off AI in Notepad",
+        detail: "Removes Copilot, Rewrite, Summarize and the other AI features from Notepad.",
+        caution: "Uses the Notepad policy, which applies to every account on this PC. Microsoft doesn't say whether Windows Home honours it.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Policies\WindowsNotepad", name: "DisableAIFeatures", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "paint-ai",
+        category: Category::Ai,
+        name: "Turn off AI in Paint",
+        detail: "Turns off Cocreator, Image Creator and Generative fill in Paint.",
+        caution: "Uses the Paint policy, which applies to every account on this PC. Microsoft lists it for Pro, Enterprise and Education; whether Home honours it isn't confirmed.",
+        power: None,
+        changes: &[
+            Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint", name: "DisableCocreator", value: Val::Dword(1) },
+            Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint", name: "DisableImageCreator", value: Val::Dword(1) },
+            Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint", name: "DisableGenerativeFill", value: Val::Dword(1) },
+        ],
     },
     Tweak {
         id: "telemetry",
@@ -523,9 +633,29 @@ mod tests {
 
     #[test]
     fn admin_is_asked_for_policy_and_machine_tweaks_only() {
-        for (id, admin) in [("widgets", true), ("start-web", true), ("telemetry", true), ("transparency", false), ("animations", false), ("battery-turbo", false)] {
+        for (id, admin) in [
+            ("widgets", true),
+            ("start-web", true),
+            ("notepad-ai", true),
+            ("paint-ai", true),
+            ("windows-tips", false),
+            ("spotlight-icon", false),
+            ("telemetry", true),
+            ("transparency", false),
+            ("animations", false),
+            ("battery-turbo", false),
+        ] {
             assert_eq!(find(id).unwrap().admin(), admin, "{id}");
         }
+    }
+
+    #[test]
+    fn every_category_shows_in_exactly_one_place() {
+        for t in TWEAKS {
+            let places = [Category::ALL.contains(&t.category), Category::BLOAT.contains(&t.category)];
+            assert_eq!(places.iter().filter(|p| **p).count(), 1, "{}", t.id);
+        }
+        assert!(TWEAKS.iter().filter(|t| Category::BLOAT.contains(&t.category)).count() >= 10);
     }
 
     #[test]
