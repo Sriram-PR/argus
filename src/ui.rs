@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, update, winget};
+use crate::{activity, apps, awake, checks, dns, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -510,6 +510,8 @@ pub struct App {
     store_apps: Option<Result<Vec<String>, String>>,
     store_apps_job: Job<Vec<String>>,
     task_list: Option<Result<Vec<tasks::Task>, String>>,
+    dns: Option<Result<Vec<dns::Adapter>, String>>,
+    dns_job: Job<Vec<dns::Adapter>>,
     task_list_job: Job<Vec<tasks::Task>>,
     show_windows_tasks: bool,
     temp_sizes: Option<temp::Sizes>,
@@ -618,6 +620,8 @@ impl App {
             store_apps: None,
             store_apps_job: None,
             task_list: None,
+            dns: None,
+            dns_job: None,
             task_list_job: None,
             show_windows_tasks: false,
             temp_sizes: None,
@@ -990,6 +994,13 @@ impl App {
                 },
                 After::RefreshMaint => {
                     let ok = r.is_ok();
+                    if id.starts_with("dns-") {
+                        self.say(match &r {
+                            Ok(_) => format!("{name}: done."),
+                            Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
+                        });
+                        self.dns_job = Some(spawn_job(ctx, dns::list));
+                    }
                     if id.starts_with("winget-") {
                         self.say(match &r {
                             Ok(_) => format!("{name}: done."),
@@ -1123,6 +1134,12 @@ impl App {
             if let Ok(r) = rx.try_recv() {
                 self.temp_sizes = r.ok();
                 self.temp_job = None;
+            }
+        }
+        if let Some(rx) = &self.dns_job {
+            if let Ok(r) = rx.try_recv() {
+                self.dns_job = None;
+                self.dns = Some(r);
             }
         }
         if let Some(rx) = &self.task_list_job {
@@ -2056,6 +2073,84 @@ impl App {
                     });
                 }
                 ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(dim()).size(12.5));
+            });
+        }
+
+        if self.dns.is_none() && self.dns_job.is_none() {
+            self.dns_job = Some(spawn_job(&ctx, dns::list));
+        }
+        let summary = match &self.dns {
+            None => "reading…".to_string(),
+            Some(Err(_)) => "couldn't read".to_string(),
+            Some(Ok(l)) if l.is_empty() => "no network connected".to_string(),
+            Some(Ok(l)) => {
+                let a = &l[0];
+                match (dns::provider_of(a), a.manual) {
+                    (Some(p), _) => p.name.to_string(),
+                    (None, true) => format!("set by hand  ·  {}", a.servers.join(", ")),
+                    (None, false) => "automatic, from your router or network".to_string(),
+                }
+            }
+        };
+        let (open, _) = section_row(ui, &mut self.open_sections, "dns", "DNS", &summary, dim(), None);
+        if open {
+            let adapters: Vec<dns::Adapter> = self.dns.as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
+            let busy = self.actions.iter().any(|a| a.id.starts_with("dns-"));
+            section_body(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("DNS turns names like example.com into addresses. Windows uses whatever your router or network hands out; a public provider can be faster or block harmful sites. A VPN may use its own, some hotel and airport Wi-Fi sign-in pages only work with automatic, and names on a work or school network stop working with a public one.")
+                            .color(dim())
+                            .size(12.5),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                for a in &adapters {
+                    list_row(ui, |ui| {
+                        fixed(ui, LABEL_W, |ui| {
+                            ui.label(RichText::new(&a.name).color(fg()));
+                        });
+                        let how = if a.manual { "set by hand" } else { "automatic" };
+                        ui.add(egui::Label::new(RichText::new(format!("{}  ·  {how}", if a.servers.is_empty() { "none".into() } else { a.servers.join(", ") })).color(dim())).truncate());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Encrypted DNS").on_hover_text("Opens this connection's settings, where Windows lets you turn on encrypted DNS for Cloudflare, Google or Quad9").clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(dns::settings_page(a)).spawn();
+                            }
+                        });
+                    });
+                }
+                if adapters.is_empty() {
+                    return;
+                }
+                ui.add_space(6.0);
+                if busy {
+                    busy_note(ui, "changing…");
+                    return;
+                }
+                let names = adapters.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
+                let manual_now: Vec<String> = adapters.iter().filter(|a| a.manual && dns::provider_of(a).is_none()).map(|a| format!("{} ({})", a.name, a.servers.join(", "))).collect();
+                let before = if manual_now.is_empty() { String::new() } else { format!(" Servers set by hand now, which this replaces: {}.", manual_now.join("; ")) };
+                for p in dns::PROVIDERS {
+                    list_row(ui, |ui| {
+                        fixed(ui, LABEL_W, |ui| {
+                            ui.label(RichText::new(p.name).color(fg()));
+                        });
+                        ui.label(RichText::new(p.note).color(dim()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Use").clicked() {
+                                let mut pend = script(&format!("dns-{}", startup::slug(p.name)), &format!("Use {} DNS", p.name), dns::set_script(&adapters, Some(p.servers)), true, 3);
+                                pend.plan.summary = format!("Sets {names} to {}'s DNS servers ({}). Back to automatic undoes it.{before}", p.name, p.servers.join(", "));
+                                want = Some(pend);
+                            }
+                        });
+                    });
+                }
+                if adapters.iter().any(|a| a.manual) && bordered_button(ui, "Back to automatic").clicked() {
+                    let mut pend = script("dns-auto", "DNS back to automatic", dns::set_script(&adapters, None), true, 3);
+                    pend.plan.summary = format!("Sets {names} back to the DNS servers your router or network hands out.{before}");
+                    want = Some(pend);
+                }
             });
         }
 

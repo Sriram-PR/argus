@@ -12,6 +12,7 @@ mod awake;
 mod checks;
 mod config;
 mod cpu;
+mod dns;
 mod fix;
 mod game;
 mod harmful;
