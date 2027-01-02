@@ -536,7 +536,8 @@ pub struct App {
     /// The Clean up dialog: every backup argus keeps, and the ones ticked to go.
     cleanup: Option<(Vec<config::Stored>, std::collections::HashSet<std::path::PathBuf>)>,
     remove_confirm: Option<(String, String)>,
-    welcome: (&'static str, bool, bool),
+    /// The welcome's choices: preset, Start with Windows, notifications, Start menu shortcut.
+    welcome: (&'static str, bool, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
@@ -635,7 +636,7 @@ impl App {
             tweak_backups: false,
             cleanup: None,
             remove_confirm: None,
-            welcome: ("common", true, true),
+            welcome: ("common", true, true, true),
             tweak_states: None,
             startup: None,
             add_check: None,
@@ -4869,7 +4870,7 @@ impl App {
         if self.st.setup_done {
             return;
         }
-        let (mut preset, mut startup, mut notify) = self.welcome;
+        let (mut preset, mut startup, mut notify, mut in_start) = self.welcome;
         let mut start = false;
         let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(28));
         egui::Modal::new(egui::Id::unique("welcome")).frame(frame).backdrop_color(Color32::from_black_alpha(200)).show(ctx, |ui| {
@@ -4895,6 +4896,11 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                toggle(ui, &mut in_start);
+                ui.label(RichText::new("Add argus to Start and Windows search").color(fg()));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
                 toggle(ui, &mut notify);
                 ui.label(RichText::new("Notifications when something changes").color(fg()));
             });
@@ -4905,7 +4911,7 @@ impl App {
                 }
             });
         });
-        self.welcome = (preset, startup, notify);
+        self.welcome = (preset, startup, notify, in_start);
         if start {
             let current = config::load().ok().map(|c| c.checks.len());
             let wanted = config::PRESETS.iter().find(|p| p.id == preset);
@@ -4919,6 +4925,12 @@ impl App {
                 self.say(format!("Couldn't change Start with Windows: {e}"));
             }
             self.startup_enabled = startup_entry_enabled();
+            // Only added, never removed here: an entry that's already there stays whatever the toggle says.
+            if in_start {
+                if let Err(e) = set_start_menu(true) {
+                    self.say(format!("Couldn't add argus to Start: {e}"));
+                }
+            }
             let _ = state::update(|s| {
                 s.setup_done = true;
                 s.settings.notifications = notify;

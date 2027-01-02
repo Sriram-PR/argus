@@ -8,7 +8,7 @@ Windows 11 on x64. argus has only been tested on Windows 11 Home 25H2.
 
 1. Download `argus.exe` from the [Releases](https://github.com/Sriram-PR/argus/releases) page.
 2. Put it in a folder of your own.
-3. Run it. A small dot appears in the tray, and the first time the window opens with a welcome: pick the checks to start with (**Common** or **Author's setup**), and whether argus starts with Windows and shows notifications. **Start** runs the first check.
+3. Run it. A small dot appears in the tray, and the first time the window opens with a welcome: pick the checks to start with (**Common** or **Author's setup**), and whether argus starts with Windows, appears in Start and Windows search, and shows notifications (all three on at first). **Start** runs the first check.
 4. Adjust the checks to your PC later if you like: see [Checks](checks.md).
 
 argus isn't code-signed yet, so the first time you run it Windows may show **"Windows protected your PC"** (SmartScreen). Choose **More info**, then **Run anyway**. Check the download first if you want to be sure it's the real one.
