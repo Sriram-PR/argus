@@ -6,7 +6,7 @@ A check watches one setting and tells you when it stops being the way you set it
 
 On first start argus sets up its bundled **Basic** set: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording. After that, checks come from:
 
-- **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, a process that shouldn't be running, a Store app that should stay removed, where updates come from (**Update sharing**: Microsoft only, or also PCs on your network or the internet), a scheduled task that should stay gone (**Task gone**, by name, `*` allowed, in any folder), or where a folder such as Documents, Pictures or Downloads is (**Folder**, so you hear if it moves, say into OneDrive).
+- **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, a process that shouldn't be running, a Store app that should stay removed, where updates come from (**Update sharing**: Microsoft only, or also PCs on your network or the internet), a scheduled task that should stay gone (**Task gone**, by name, `*` allowed, in any folder), where a folder such as Documents, Pictures or Downloads is (**Folder**, so you hear if it moves, say into OneDrive), or a value in an app's JSON settings file (**App setting**: the file, %VARIABLES% allowed, and a path into it like `/enabled/Peek`; the check expects the value it has now).
 - **Watch** on a tweak (Tweaks, or Ads and suggestions and AI features on Apps), on a startup app you've turned off (Apps → Startup apps), or on a removed Store app (Apps → Preinstalled apps). Removing Store apps from Preinstalled apps also watches them.
 - **Settings → Start from a preset**, which replaces all your checks with a ready-made set: **Basic**, **Privacy**, **No ads**, **No AI**, **Security** or **Gaming** (see [Presets](#presets)).
 
@@ -83,7 +83,7 @@ Basic, which already keeps Game Bar recording off, plus mouse acceleration off a
 On the Checks page, a check shows **ok**, **changed** when its setting differs from what it expects, or **can't check** when argus couldn't read it (for example, the startup entry or service no longer exists). Changed and can't check count as problems and show under **Needs attention**. Hover a check to see what it reads.
 
 - **Accept** (under Needs attention) is for a setting you changed on purpose: the check then expects it as it is now. It's there for registry values, services, known folders and settings-file values; other checks have nothing to compare, so mute or remove those.
-- **Edit** (on hover) changes a check's name, group, note and what it expects. The check keeps its mutes and history.
+- **Edit** (on hover) changes a check's name, group, note and what it expects, and its **Fix script**: PowerShell that runs when you press Fix, shown before it runs like every fix, with **Runs as admin**. Empty uses argus's own fix for that kind of check; `none` hides Fix. The check keeps its mutes and history.
 - **Mute** keeps a check running but stops its notifications.
 - **Remove** (on hover) takes a check out after a confirm. Removed checks stay listed in their group, crossed out, with **Add back** and **Forget**.
 - **Fix** changes the setting back, after showing the exact script. Checks are only read, never changed, unless you press Fix and confirm.
@@ -94,7 +94,7 @@ Before a preset, a restore, an import, Accept, Edit or Remove changes your check
 
 ## The checks.toml file
 
-For what the app doesn't build, such as a Store-app pattern that matches several apps, a value in an app's JSON settings file or a custom Fix script, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
+For what the app doesn't build, such as a Store-app pattern that matches several apps, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
 
 ### Layout of a check
 
