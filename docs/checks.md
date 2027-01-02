@@ -72,9 +72,11 @@ Basic, plus AutoRun off, Remote Assistance off and LLMNR off.
 
 ### Gaming
 
-Basic, which already keeps Game Bar recording off, plus mouse acceleration off. The Sticky Keys shortcuts are on the Tweaks page; a check can't watch them.
+Basic, which already keeps Game Bar recording off, plus mouse acceleration off and the Sticky, Filter and Toggle Keys shortcuts off, at your desktop and at sign-in, so a held or repeated key doesn't pop up a prompt mid-game.
 
 - **Turn off mouse acceleration**: Turns off Enhance pointer precision, so the pointer moves the same distance however fast you move the mouse. Sets `HKCU\Control Panel\Mouse\MouseSpeed`, `HKCU\Control Panel\Mouse\MouseThreshold1`, `HKCU\Control Panel\Mouse\MouseThreshold2`.
+- **Turn off the Sticky, Filter and Toggle Keys shortcuts**: Pressing Shift five times, holding Right Shift or holding Num Lock no longer pops up an accessibility prompt mid-game. The features themselves stay as you set them. Clears the shortcut bit (4) of `HKCU\Control Panel\Accessibility\StickyKeys\Flags`, `HKCU\Control Panel\Accessibility\Keyboard Response\Flags` and `HKCU\Control Panel\Accessibility\ToggleKeys\Flags`, leaving their other bits. Takes effect after you sign out and back in.
+- **Turn off the Sticky, Filter and Toggle Keys shortcuts at sign-in**: The same shortcuts, turned off on the sign-in and lock screen, which has its own settings. Clears the same bit under `HKU\.DEFAULT\Control Panel\Accessibility`. Fix needs admin.
 
 ## Looking after them
 
@@ -124,6 +126,7 @@ Use single quotes for paths (`'HKLM\SOFTWARE\...'`) so backslashes aren't treate
 |---|---|---|---|
 | `registry` | `path`, `value`, `expected` | the value equals `expected` (a number, text, or `true`/`false`) | sets the value, creating the key if needed (admin for `HKLM`) |
 | `registry_absent` | `path`, `value` | the value doesn't exist | deletes the value (admin for `HKLM`) |
+| `registry_bits_off` | `path`, `value`, `mask` | the number (DWORD or text) has every `mask` bit off; its other bits aren't looked at | clears those bits, keeping the rest (admin for `HKLM` and `HKU`) |
 | `startup_run` | `hive` (`HKCU`, `HKLM` or `HKLM32`), `value` | the Run-key entry exists and is turned off in Startup apps | turns it off the way Task Manager does; it stays installed |
 | `startup_folder` | `scope` (`user` or `all`), `file` | the Startup-folder shortcut exists and is turned off | turns it off |
 | `task_disabled` | `task` (`*` allowed), optionally `path`, the task's folder like `'\Acme\'` | a matching scheduled task exists and is disabled | disables the task without deleting it (admin) |

@@ -95,6 +95,18 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
                 ),
             }
         }
+        Kind::RegistryBitsOff { path, value, mask } => Plan {
+            summary: format!("Turns bit {mask} of {value} off again, keeping its other bits as they are."),
+            action: script(
+                format!(
+                    "$path = {p}\n$now = (Get-ItemProperty -LiteralPath $path -Name {n} -ErrorAction Stop).{n2}\n$new = ([int]\"$now\") -band (-bnot {mask})\nif ($now -is [string]) {{ $new = \"$new\" }}\nSet-ItemProperty -LiteralPath $path -Name {n} -Value $new",
+                    p = q(&ps_path(path)),
+                    n = q(value),
+                    n2 = q(value),
+                ),
+                reg_needs_admin(path),
+            ),
+        },
         Kind::RegistryAbsent { path, value } => Plan {
             summary: format!("Deletes the registry value {value}."),
             action: script(format!("Remove-ItemProperty -LiteralPath {} -Name {}", q(&ps_path(path)), q(value)), reg_needs_admin(path)),

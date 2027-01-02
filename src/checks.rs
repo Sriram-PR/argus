@@ -66,6 +66,15 @@ impl std::fmt::Display for RegVal {
     }
 }
 
+/// A flags value as a number, whether Windows stored it as a DWORD or as text (the accessibility Flags are text).
+fn bits_of(v: &RegVal) -> Option<u32> {
+    match v {
+        RegVal::Int(n) => u32::try_from(*n).ok(),
+        RegVal::Text(t) => t.trim().parse().ok(),
+        RegVal::Bin(_) => None,
+    }
+}
+
 fn matches_expected(v: &RegVal, e: &Expected) -> bool {
     match (v, e) {
         (RegVal::Int(a), Expected::Int(b)) => a == b,
@@ -698,6 +707,14 @@ fn evaluate(check: &Check, ctx: &Ctx) -> Eval {
             None => changed(format!("expected {expected}, now not set")),
             Some(v) if matches_expected(&v, expected) => ok("as expected"),
             Some(v) => changed(format!("expected {expected}, now {v}")),
+        },
+        Kind::RegistryBitsOff { path, value, mask } => match reg_read(path, value) {
+            None => changed("not set, so Windows uses its default, which has it on"),
+            Some(v) => match bits_of(&v) {
+                None => cant(format!("not a number: {v}")),
+                Some(n) if n & mask == 0 => ok(format!("off ({n})")),
+                Some(n) => changed(format!("on again ({n})")),
+            },
         },
         Kind::RegistryAbsent { path, value } => match reg_read(path, value) {
             None => ok("not present"),
@@ -1619,6 +1636,31 @@ mod tests {
         let absent = |value: &str| eval(Kind::RegistryAbsent { path: path.clone(), value: value.into() }, Ok(Snapshot::default()), &[]);
         assert_eq!(absent("Missing").0, Status::Ok);
         assert_eq!(absent("Text"), (Status::Changed, "present again: Hello".into(), vec![]));
+
+        // Accessibility Flags are text; 510 has the shortcut bit (4) on, 506 has it off.
+        k.set_value("FlagsOn", &"510").unwrap();
+        k.set_value("FlagsOff", &"506").unwrap();
+        let bits = |value: &str| eval(Kind::RegistryBitsOff { path: path.clone(), value: value.into(), mask: 4 }, Ok(Snapshot::default()), &[]);
+        assert_eq!(bits("FlagsOff"), (Status::Ok, "off (506)".into(), vec![]));
+        assert_eq!(bits("FlagsOn"), (Status::Changed, "on again (510)".into(), vec![]));
+        assert_eq!(bits("Dword").0, Status::Ok, "a DWORD 1 has bit 4 off");
+        assert_eq!(bits("Missing").0, Status::Changed);
+        assert_eq!(bits("Text").0, Status::CantCheck);
+
+        // Its Fix clears only that bit and keeps the value text.
+        let c = Check {
+            id: "b".into(),
+            name: "B".into(),
+            group: String::new(),
+            note: String::new(),
+            fix: None,
+            fix_admin: None,
+            kind: Kind::RegistryBitsOff { path: path.clone(), value: "FlagsOn".into(), mask: 4 },
+        };
+        let r = CheckResult { id: "b".into(), status: Status::Changed, detail: "on again (510)".into(), items: vec![], since: crate::time::Time::now() };
+        let Some(crate::fix::Plan { action: crate::fix::Action::Script { script, admin: false }, .. }) = crate::fix::plan(&c, &r) else { panic!("a script without admin") };
+        assert!(crate::fix::run_wrapped(&script).starts_with("OK"), "{script}");
+        assert!(matches!(reg_read(&path, "FlagsOn"), Some(RegVal::Text(t)) if t == "506"));
     }
 
     #[test]

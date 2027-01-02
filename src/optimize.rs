@@ -1214,7 +1214,7 @@ fn saved_value_text(t: &str) -> SavedValue {
 /// Whether a Watch check can follow the tweak: one that clears bits in a value shared with other settings can't
 /// be compared against a single expected value, so a check would report it changed, and its Fix would clear the rest.
 pub fn watchable(t: &Tweak) -> bool {
-    t.extra.is_none() && !t.changes.iter().any(|c| matches!(c.value, Val::BitsOff { .. } | Val::Pair { .. }))
+    t.extra.is_none() && !t.changes.iter().any(|c| matches!(c.value, Val::Pair { .. }))
 }
 
 fn saved_value(v: Val) -> SavedValue {
@@ -1625,6 +1625,9 @@ pub fn check_toml(t: &Tweak) -> String {
         None => {}
     }
     let c = &t.changes[0];
+    if let Val::BitsOff { mask, .. } = c.value {
+        return format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry_bits_off\"\npath = '{}'\nvalue = \"{}\"\nmask = {mask}\n", t.id, t.name, c.path, c.name);
+    }
     let expected = match c.value {
         Val::Dword(n) => n.to_string(),
         Val::Text(s) => format!("'{s}'"),
@@ -1691,8 +1694,12 @@ mod tests {
             if t.extra.is_some() {
                 continue;
             }
-            let crate::config::Kind::Registry { path, value, expected } = &cfg.checks[0].kind else { panic!("{}: not a registry check", t.id) };
             let Some(c) = t.changes.first() else { continue };
+            if let Val::BitsOff { mask, .. } = c.value {
+                assert!(matches!(&cfg.checks[0].kind, crate::config::Kind::RegistryBitsOff { path, value, mask: m } if path == c.path && value == c.name && *m == mask), "{}", t.id);
+                continue;
+            }
+            let crate::config::Kind::Registry { path, value, expected } = &cfg.checks[0].kind else { panic!("{}: not a registry check", t.id) };
             assert_eq!((path.as_str(), value.as_str()), (c.path, c.name), "{}", t.id);
             let want = match c.value {
                 Val::Dword(n) => crate::config::Expected::Int(n as i64),
@@ -1989,7 +1996,7 @@ mod tests {
         key.set_value("F", &"507").unwrap();
         let tw = tweak(vec![Change { path: t.path(""), name: "F", value: Val::BitsOff { mask: 4, default: 510 } }]);
         assert_eq!(state(tw), State::On);
-        assert!(!watchable(tw));
+        assert!(watchable(tw), "a bits check watches it");
         ok(&undo_script(&defaults(tw)));
         assert_eq!(key.get_value::<String, _>("F").unwrap(), "511", "the feature's own on bit stays on");
         assert_eq!(state(tw), State::Off);

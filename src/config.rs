@@ -64,8 +64,8 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "gaming",
         name: "Gaming",
-        description: "Basic, which already keeps Game Bar recording off, plus mouse acceleration off. The Sticky Keys shortcuts are on the Tweaks page; a check can't watch them.",
-        tweaks: &["mouse-acceleration"],
+        description: "Basic, which already keeps Game Bar recording off, plus mouse acceleration off and the Sticky, Filter and Toggle Keys shortcuts off, at your desktop and at sign-in, so a held or repeated key doesn't pop up a prompt mid-game.",
+        tweaks: &["mouse-acceleration", "keyboard-shortcuts", "keyboard-shortcuts-signin"],
     },
 ];
 
@@ -196,6 +196,13 @@ pub enum Kind {
         path: String,
         value: String,
     },
+    /// A number (DWORD or text) whose `mask` bits must all be off, such as the shortcut bit in an
+    /// accessibility Flags value; the other bits are the user's own and aren't looked at.
+    RegistryBitsOff {
+        path: String,
+        value: String,
+        mask: u32,
+    },
     StartupRun {
         hive: String,
         value: String,
@@ -249,6 +256,7 @@ impl Kind {
         match self {
             Kind::Registry { path, value, expected } => format!("Registry {path}\\{value} = {expected}"),
             Kind::RegistryAbsent { path, value } => format!("Registry {path}\\{value} must not exist"),
+            Kind::RegistryBitsOff { path, value, mask } => format!("Registry {path}\\{value} has bit {mask} off"),
             Kind::StartupRun { hive, value } => format!("Startup entry '{value}' ({hive} Run) is disabled"),
             Kind::StartupFolder { scope, file } => format!("Startup shortcut '{file}' ({scope} users) is disabled"),
             Kind::TaskDisabled { task, .. } => format!("Scheduled task '{task}' is disabled"),
