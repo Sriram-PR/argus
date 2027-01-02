@@ -280,6 +280,60 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel", name: "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}", value: Val::Dword(1) }],
     },
     Tweak {
+        id: "suggested-notifications",
+        category: Category::Ads,
+        name: "Turn off Suggested notifications",
+        detail: "Stops notifications Windows sends to promote Microsoft apps and services. The same as turning off Suggested under System > Notifications.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested", name: "Enabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "backup-reminders",
+        category: Category::Ads,
+        name: "Turn off backup reminder notifications",
+        detail: "Stops the notifications asking you to back up your PC with Windows Backup. The backup banners in Settings and File Explorer stay.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder", name: "Enabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "settings-notifications",
+        category: Category::Ads,
+        name: "Turn off notifications in Settings",
+        detail: "The same as turning off Show me notifications in the Settings app, under Privacy & security > Recommendations & offers. Required notifications still show.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications", name: "EnableAccountNotifications", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "share-suggestions",
+        category: Category::Ads,
+        name: "Turn off suggested apps when sharing",
+        detail: "The same as turning off Show me suggested apps in share surfaces, under System > Share.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\CDP", name: "EnablePromotionalAppsForShare", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "start-phone",
+        category: Category::Ads,
+        name: "Hide the phone panel in Start",
+        detail: "The same as turning off Show mobile device in Start, under Personalization > Start. The panel only appears with Phone Link and a paired phone.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Start\Companions\Microsoft.YourPhone_8wekyb3d8bbwe", name: "IsEnabled", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "ask-copilot",
+        category: Category::Ai,
+        name: "Remove Ask Copilot from right-click menus",
+        detail: "Hides the Ask Copilot entry the Copilot app adds to File Explorer's right-click menu. Copilot itself stays. Does nothing if the Copilot app isn't installed.",
+        caution: EXPLORER_RESTART,
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked", name: "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}", value: Val::Text("") }],
+    },
+    Tweak {
         id: "notepad-ai",
         category: Category::Ai,
         name: "Turn off AI in Notepad",
@@ -321,6 +375,46 @@ pub const TWEAKS: &[Tweak] = &[
             Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", name: "PublishUserActivities", value: Val::Dword(0) },
             Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", name: "UploadUserActivities", value: Val::Dword(0) },
         ],
+    },
+    Tweak {
+        id: "feedback-requests",
+        category: Category::Privacy,
+        name: "Stop Windows asking for feedback",
+        detail: "The same as setting Feedback frequency to Never, under Privacy & security > Diagnostics & feedback.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "NumberOfSIUFInPeriod", value: Val::Dword(0) }, Change { path: r"HKCU\Software\Microsoft\Siuf\Rules", name: "PeriodInNanoSeconds", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "typing-dictionary",
+        category: Category::Privacy,
+        name: "Turn off the custom inking and typing dictionary",
+        detail: "Windows stops learning words from your typing, handwriting and contacts. The same as turning off Custom inking and typing dictionary, under Privacy & security > Inking & typing personalization.",
+        caution: "Clears the words Windows has learned so far.",
+        power: None,
+        changes: &[
+            Change { path: r"HKCU\Software\Microsoft\InputPersonalization", name: "RestrictImplicitInkCollection", value: Val::Dword(1) },
+            Change { path: r"HKCU\Software\Microsoft\InputPersonalization", name: "RestrictImplicitTextCollection", value: Val::Dword(1) },
+            Change { path: r"HKCU\Software\Microsoft\InputPersonalization\TrainedDataStore", name: "HarvestContacts", value: Val::Dword(0) },
+        ],
+    },
+    Tweak {
+        id: "online-speech",
+        category: Category::Privacy,
+        name: "Turn off online speech recognition",
+        detail: "Speech stays on the PC instead of going to Microsoft's online service. The same as turning off Online speech recognition, under Privacy & security > Speech.",
+        caution: "Voice typing (Windows + H) stops working; Narrator and Voice access keep working.",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", name: "HasAccepted", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "telemetry-service",
+        category: Category::Privacy,
+        name: "Turn off the diagnostic data service",
+        detail: "Stops Connected User Experiences and Telemetry, the service that sends diagnostic data to Microsoft, from starting with Windows.",
+        caution: "Takes effect after a restart. The Diagnostic Data Viewer needs it. Windows may turn it back on after an update, so Watch it.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack", name: "Start", value: Val::Dword(4) }],
     },
     Tweak {
         id: "game-recording",
@@ -446,9 +540,13 @@ enum Fresh {
 
 /// Windows' own default for each value a tweak sets, for Undo on a setting argus didn't change.
 /// Values a fresh Windows doesn't have but treats as on get 1, what their Settings switch stores when turned on.
-fn fresh(name: &str) -> Option<Fresh> {
+fn fresh(path: &str, name: &str) -> Option<Fresh> {
     use Fresh::*;
     const ON: Fresh = Is(Val::Dword(1));
+    // A notification sender's switch is absent until it's turned off, unlike the advertising ID's value of the same name.
+    if name == "Enabled" && path.contains(r"\Notifications\Settings\") {
+        return Some(Absent);
+    }
     Some(match name {
         "EnableTransparency" | "TaskbarAnimations" | "TailoredExperiencesWithDiagnosticDataEnabled" | "SilentInstalledAppsEnabled" | "RotatingLockScreenOverlayEnabled" => ON,
         // Advertising ID: what Windows setup writes when its privacy choices are left on.
@@ -466,6 +564,15 @@ fn fresh(name: &str) -> Option<Fresh> {
         "MouseThreshold1" => Is(Val::Text("6")),
         "MouseThreshold2" => Is(Val::Text("10")),
         "TaskbarEndTask" | "GlobalUserDisabled" | "{2cc5ca98-6485-489a-920e-b3e88a6ccce3}" => Absent,
+        "EnableAccountNotifications" | "EnablePromotionalAppsForShare" | "NumberOfSIUFInPeriod" | "PeriodInNanoSeconds" | "HasAccepted" => Absent,
+        // Shell extensions are blocked by a value named after them; none is blocked on a fresh Windows.
+        "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}" => Absent,
+        // The phone panel's key appears once Phone Link registers; 1 is what its Settings switch stores when on.
+        "IsEnabled" => ON,
+        "RestrictImplicitInkCollection" | "RestrictImplicitTextCollection" => Is(Val::Dword(0)),
+        "HarvestContacts" => ON,
+        // Connected User Experiences and Telemetry starts automatically.
+        "Start" => Is(Val::Dword(2)),
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
         "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
@@ -491,7 +598,7 @@ pub fn defaults(t: &Tweak) -> Vec<Saved> {
     t.changes
         .iter()
         .filter_map(|c| {
-            let value = match fresh(c.name)? {
+            let value = match fresh(c.path, c.name)? {
                 Fresh::Absent => None,
                 Fresh::Is(v) => Some(saved_value(v)),
             };
@@ -810,6 +917,9 @@ mod tests {
             ("paint-ai", true),
             ("windows-tips", false),
             ("spotlight-icon", false),
+            ("telemetry-service", true),
+            ("ask-copilot", false),
+            ("typing-dictionary", false),
             ("telemetry", true),
             ("transparency", false),
             ("animations", false),
@@ -832,8 +942,8 @@ mod tests {
     fn every_value_has_a_windows_default_and_undoing_to_it_turns_the_tweak_off() {
         for t in TWEAKS {
             for c in t.changes {
-                assert!(fresh(c.name).is_some(), "{}: no default for {}", t.id, c.name);
-                if let Some(Fresh::Is(v)) = fresh(c.name) {
+                assert!(fresh(c.path, c.name).is_some(), "{}: no default for {}", t.id, c.name);
+                if let Some(Fresh::Is(v)) = fresh(c.path, c.name) {
                     let same = match (v, c.value) {
                         (Val::Dword(a), Val::Dword(b)) => a == b,
                         (Val::Text(a), Val::Text(b)) => a == b,
@@ -858,6 +968,15 @@ mod tests {
         assert!(key.get_value::<u32, _>("DisableAIFeatures").is_err());
         assert!(key.open_subkey("").is_ok(), "the key stays");
         assert_eq!(state(tw), State::Off);
+    }
+
+    #[test]
+    fn paths_are_well_formed() {
+        for t in TWEAKS {
+            for c in t.changes {
+                assert!(!c.path.contains(r"\\") && (c.path.starts_with(r"HKCU\") || c.path.starts_with(r"HKLM\")), "{}: {}", t.id, c.path);
+            }
+        }
     }
 
     #[test]
