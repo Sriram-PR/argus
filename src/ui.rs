@@ -4345,11 +4345,15 @@ impl App {
         if self.harmful.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(3)) {
             self.harmful = Some((Instant::now(), harmful::scan()));
         }
-        let Some((_, found)) = &self.harmful else { return };
-        let summary = match found.len() {
-            0 => "nothing found".to_string(),
-            1 => "1 found".to_string(),
-            n => format!("{n} found"),
+        let Some((_, all)) = &self.harmful else { return };
+        let ignored_keys = self.st.ignored_harmful.clone();
+        let (found, ignored): (Vec<&harmful::Found>, Vec<&harmful::Found>) = all.iter().partition(|f| !ignored_keys.contains(&f.ignore_key()));
+        let summary = match (found.len(), ignored.len()) {
+            (0, 0) => "nothing found".to_string(),
+            (0, i) => format!("nothing new  ·  {i} ignored"),
+            (1, 0) => "1 found".to_string(),
+            (n, 0) => format!("{n} found"),
+            (n, i) => format!("{n} found  ·  {i} ignored"),
         };
         let (open, _) = section_row(ui, &mut self.open_sections, "tweaks-harmful", "Worth undoing", &summary, if found.is_empty() { dim() } else { signal() }, None);
         if !open {
@@ -4358,28 +4362,42 @@ impl App {
         let busy = self.actions.iter().any(|a| a.after == After::Optimize);
         let running: Vec<String> = self.actions.iter().map(|a| a.id.clone()).collect();
         let mut want: Option<Pending> = None;
+        let mut ignore: Option<(String, bool)> = None;
+        let mut show_ignored = self.open_sections.contains("tweaks-harmful-ignored");
         section_body(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new("Settings that tuning tools and guides often change, which make Windows slower, less safe or use more power. Fix puts back Windows' default.").color(dim()).size(12.5)).wrap());
+            ui.add(egui::Label::new(RichText::new("Settings that tuning tools and guides often change, which make Windows slower, less safe or use more power. Fix puts back Windows' default; Ignore hides one you chose on purpose.").color(dim()).size(12.5)).wrap());
             ui.add_space(6.0);
-            let rows = found.iter().map(|f| (f.id, f.title.clone(), f.detail.clone(), Some(f))).chain(std::iter::once((
+            let shown: Vec<&harmful::Found> = if show_ignored { found.iter().chain(ignored.iter()).copied().collect() } else { found.clone() };
+            let rows = shown.into_iter().map(|f| (f.id, f.title.clone(), f.detail.clone(), Some(f))).chain(std::iter::once((
                 "boot",
                 "Debugging-only timer options at startup".to_string(),
                 format!("Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.", harmful::BOOT_OPTIONS.join(", ")),
                 None,
             )));
             for (n, (id, title, detail, f)) in rows.enumerate() {
+                let is_ignored = f.is_some_and(|f| ignored_keys.contains(&f.ignore_key()));
                 hover_block(ui, egui::Id::unique(("harmful", id, n)), |row| {
                     let w = row.available_width();
                     fixed(row, (w - 260.0).max(120.0), |ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&title).color(fg()));
+                            ui.label(RichText::new(&title).color(if is_ignored { dim() } else { fg() }));
                             ui.add(egui::Label::new(RichText::new(&detail).color(dim()).size(12.5)).wrap());
                         });
                     });
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pid = format!("harmful-{id}");
-                        // Reported only: the app's maker has to fix it.
-                        if f.is_some_and(|f| f.fix.is_empty()) {
+                        if let Some(f) = f {
+                            if text_button(ui, if is_ignored { "Unignore" } else { "Ignore" }).on_hover_text(if is_ignored { "Shows it as found again" } else { "Hides it here if you set it on purpose; nothing changes" }).clicked() {
+                                ignore = Some((f.ignore_key(), !is_ignored));
+                            }
+                            ui.add_space(12.0);
+                        }
+                        if let Some(page) = f.and_then(|f| f.open) {
+                            if text_button(ui, "Open Windows Security").clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(page).spawn();
+                            }
+                        } else if f.is_some_and(|f| f.fix.is_empty()) {
+                            // Reported only: the app's maker has to fix it.
                             ui.label(RichText::new("for the app's maker").color(faint()));
                         } else if running.contains(&pid) {
                             busy_note(ui, "working…");
@@ -4397,7 +4415,28 @@ impl App {
                     });
                 });
             }
+            if !ignored.is_empty() {
+                ui.add_space(4.0);
+                let label = if show_ignored { "Hide ignored".to_string() } else { format!("Show {} ignored", ignored.len()) };
+                if bordered_button(ui, &label).clicked() {
+                    show_ignored = !show_ignored;
+                }
+            }
         });
+        if show_ignored {
+            self.open_sections.insert("tweaks-harmful-ignored".into());
+        } else {
+            self.open_sections.remove("tweaks-harmful-ignored");
+        }
+        if let Some((key, on)) = ignore {
+            let _ = state::update(|s| {
+                s.ignored_harmful.retain(|k| *k != key);
+                if on {
+                    s.ignored_harmful.push(key.clone());
+                }
+            });
+            self.reload_state();
+        }
         if want.is_some() {
             self.pending = want;
         }

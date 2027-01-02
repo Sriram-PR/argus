@@ -127,6 +127,8 @@ pub struct AppState {
     pub known_services: Vec<String>,
     pub known_tasks: Vec<String>,
     pub ignored_leftovers: Vec<String>,
+    /// Worth undoing entries you said are deliberate, by their key.
+    pub ignored_harmful: Vec<String>,
     /// Portable programs hidden from Apps, by their own folder or file.
     pub ignored_portable: Vec<String>,
     pub deleted_leftovers: Vec<String>,

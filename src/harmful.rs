@@ -4,8 +4,13 @@ use crate::checks::{self, RegVal};
 use crate::fix::q;
 use crate::optimize::{self, Power};
 
+#[derive(Default)]
 pub struct Found {
     pub id: &'static str,
+    /// Tells apart entries of the same kind, such as which program, for Ignore; empty when there's one.
+    pub key: String,
+    /// A Settings or Windows Security page to open instead of a script, for what Windows wants changed there.
+    pub open: Option<&'static str>,
     pub title: String,
     /// What is set now and why it's worth undoing.
     pub detail: String,
@@ -97,9 +102,457 @@ pub fn read() -> Reading {
     }
 }
 
+impl Found {
+    /// What Ignore remembers.
+    pub fn ignore_key(&self) -> String {
+        if self.key.is_empty() {
+            self.id.to_string()
+        } else {
+            format!("{}:{}", self.id, self.key)
+        }
+    }
+}
+
 pub fn scan() -> Vec<Found> {
     let mut out = found(&read());
+    let hosts = std::fs::read(hosts_path()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    out.extend(more(&|p: &str, n: &str| checks::reg_read(p, n), &hosts, has_battery()));
+    out.extend(debuggers().into_iter().filter_map(|(exe, dbg)| debugger_found(&exe, &dbg, |p| std::path::Path::new(p).exists())));
     out.extend(unquoted_services().into_iter().map(|(name, path)| unquoted_found(&name, &path, |p| std::path::Path::new(p).exists())));
+    out
+}
+
+fn hosts_path() -> String {
+    format!(r"{}\System32\drivers\etc\hosts", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+}
+
+/// A number, or a number kept as text, as tools write both.
+fn num(v: Option<RegVal>) -> Option<u64> {
+    match v? {
+        RegVal::Int(n) => Some(n as u64),
+        RegVal::Text(t) => t.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn text(v: Option<RegVal>) -> Option<String> {
+    match v? {
+        RegVal::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
+const POLICIES: &str = r"HKLM\SOFTWARE\Policies\Microsoft";
+const DEFENDER_POL: &str = r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender";
+
+/// Domains Windows Update, activation and Microsoft Defender need, which a hosts file entry would cut off.
+pub const NEEDED_DOMAINS: &[&str] = &[
+    "windowsupdate.com",
+    "update.microsoft.com",
+    "delivery.mp.microsoft.com",
+    "do.dsp.mp.microsoft.com",
+    "licensing.mp.microsoft.com",
+    "sls.microsoft.com",
+    "wdcp.microsoft.com",
+    "wdcpalt.microsoft.com",
+    "wd.microsoft.com",
+    "definitionupdates.microsoft.com",
+    "smartscreen.microsoft.com",
+    "smartscreen-prod.microsoft.com",
+    "checkappexec.microsoft.com",
+    "urs.microsoft.com",
+];
+
+/// Host names in the hosts file that send a domain Windows needs elsewhere.
+pub fn blocked_hosts(hosts: &str) -> Vec<String> {
+    let mut out = vec![];
+    for line in hosts.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        let mut parts = line.split_whitespace();
+        if parts.next().is_none() {
+            continue;
+        }
+        for host in parts {
+            let h = host.trim_end_matches('.').to_ascii_lowercase();
+            if NEEDED_DOMAINS.iter().any(|d| h == *d || h.ends_with(&format!(".{d}"))) && !out.contains(&h) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// Removes the hosts lines naming those domains, keeping a copy first and the file's attributes as they were.
+fn hosts_fix(hosts: &[String]) -> String {
+    let names = hosts.iter().map(|h| q(h)).collect::<Vec<_>>().join(", ");
+    format!(
+        "$f = Join-Path $env:SystemRoot 'System32\\drivers\\etc\\hosts'\n$names = @({names})\nCopy-Item -LiteralPath $f -Destination \"$f.argus-bak\" -Force\n$item = Get-Item -LiteralPath $f -Force\n$attrs = $item.Attributes\n$item.Attributes = 'Normal'\ntry {{\n    $kept = @(Get-Content -LiteralPath $f | Where-Object {{ $line = ($_ -split '#')[0]; -not (@($line -split '\\s+' | Select-Object -Skip 1 | Where-Object {{ $names -contains $_.TrimEnd('.').ToLower() }}).Count) }})\n    Set-Content -LiteralPath $f -Value $kept -Encoding ASCII\n}} finally {{ (Get-Item -LiteralPath $f -Force).Attributes = $attrs }}\nipconfig /flushdns | Out-Null\nWrite-Output ('Removed the lines for ' + ($names -join ', ') + '; the old file is hosts.argus-bak')"
+    )
+}
+
+fn ps_path(path: &str) -> String {
+    let (hive, rest) = path.split_once('\\').unwrap_or((path, ""));
+    q(&format!("{hive}:\\{rest}"))
+}
+
+fn remove_each(values: &[(String, String)]) -> String {
+    values.iter().map(|(p, n)| format!("Remove-ItemProperty -LiteralPath {} -Name {} -ErrorAction SilentlyContinue\nWrite-Output {}", ps_path(p), q(n), q(&format!("{n}: removed")))).collect::<Vec<_>>().join("\n")
+}
+
+/// Sets services back to how Windows starts them, with sc.exe, which also knows delayed start.
+fn services_fix(services: &[(&str, &str)]) -> String {
+    services
+        .iter()
+        .map(|(name, start)| format!("sc.exe config {name} start= {start} | Out-Null\nif ($LASTEXITCODE) {{ throw \"sc.exe couldn't change {name}: exit code $LASTEXITCODE\" }}\nWrite-Output '{name}: {start}'"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The rest of what tools leave, read through `get` so it can be tested without a real registry.
+pub fn more(get: &dyn Fn(&str, &str) -> Option<RegVal>, hosts: &str, battery: bool) -> Vec<Found> {
+    let mut out = vec![];
+    let is = |p: &str, n: &str, v: u64| num(get(p, n)) == Some(v);
+
+    if is(&format!(r"{POLICIES}\Windows\AppCompat"), "DisableEngine", 1) {
+        out.push(Found {
+            id: "appcompat",
+            title: "Windows' compatibility fixes for older apps are off".into(),
+            detail: "The Turn off Application Compatibility Engine policy is set. Microsoft warns that older apps and installers may then fail, and some protections for them aren't applied.".into(),
+            fix: remove_each(&[(format!(r"{POLICIES}\Windows\AppCompat"), "DisableEngine".into())]),
+            admin: true,
+            when: Some(RESTART),
+            ..Default::default()
+        });
+    }
+
+    let hvci = r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
+    if is(hvci, "Enabled", 0) || is(r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", 0) {
+        out.push(Found {
+            id: "memory-integrity",
+            title: "Memory integrity is off".into(),
+            detail: "Memory integrity stops malicious drivers reaching Windows' core. Some tuning tools turn it off for games. Windows Security turns it back on after checking your drivers are compatible, then asks for a restart.".into(),
+            open: Some("windowsdefender://coreisolation"),
+            ..Default::default()
+        });
+    }
+
+    let zone: Vec<(String, String)> = [r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments", r"HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments"]
+        .iter()
+        .filter(|p| is(p, "SaveZoneInformation", 1))
+        .map(|p| (p.to_string(), "SaveZoneInformation".to_string()))
+        .collect();
+    if !zone.is_empty() {
+        out.push(Found {
+            id: "zone-info",
+            title: "Downloads aren't marked as coming from the internet".into(),
+            detail: "SaveZoneInformation is 1, so files you download lose the mark SmartScreen and Office's Protected View look for, and open without their warnings.".into(),
+            admin: zone.iter().any(|(p, _)| p.starts_with("HKLM")),
+            fix: remove_each(&zone),
+            ..Default::default()
+        });
+    }
+
+    let mut smart = vec![];
+    if is(&format!(r"{POLICIES}\Windows\System"), "EnableSmartScreen", 0) {
+        smart.push((format!(r"{POLICIES}\Windows\System"), "EnableSmartScreen".to_string()));
+        smart.push((format!(r"{POLICIES}\Windows\System"), "ShellSmartScreenLevel".to_string()));
+    }
+    if text(get(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", "SmartScreenEnabled")).is_some_and(|t| t.trim().eq_ignore_ascii_case("off")) {
+        smart.push((r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer".into(), "SmartScreenEnabled".into()));
+    }
+    for hive in ["HKLM", "HKCU"] {
+        let p = format!(r"{hive}\SOFTWARE\Policies\Microsoft\Edge");
+        if is(&p, "SmartScreenEnabled", 0) {
+            smart.push((p, "SmartScreenEnabled".into()));
+        }
+    }
+    if !smart.is_empty() {
+        out.push(Found {
+            id: "smartscreen",
+            title: "SmartScreen is turned off".into(),
+            detail: "SmartScreen warns before you run unrecognised apps and downloads, and blocks known malicious sites in Edge. Removing these values puts Windows' own setting back in charge.".into(),
+            admin: smart.iter().any(|(p, _)| p.starts_with("HKLM")),
+            fix: remove_each(&smart),
+            ..Default::default()
+        });
+    }
+
+    let sr = format!(r"{POLICIES}\Windows NT\SystemRestore");
+    if is(&sr, "DisableSR", 1) || is(&sr, "DisableConfig", 1) {
+        out.push(Found {
+            id: "system-restore",
+            title: "System Restore is turned off by policy".into(),
+            detail: "No restore points are made, including the ones argus offers before a change. After this is removed, turn System Protection back on for drive C: in System Restore's settings.".into(),
+            fix: remove_each(&[(sr.clone(), "DisableSR".into()), (sr, "DisableConfig".into())]),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    if is(&format!(r"{POLICIES}\WindowsStore"), "AutoDownload", 2) {
+        out.push(Found {
+            id: "store-updates",
+            title: "Store apps don't update on their own".into(),
+            detail: "The Store's automatic updates are off by policy, so apps such as Gaming Services, the Xbox app and App Installer (winget) stop getting fixes. If you turned this off on purpose, Ignore it.".into(),
+            fix: remove_each(&[(format!(r"{POLICIES}\WindowsStore"), "AutoDownload".into())]),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let svc = |name: &str| num(get(&format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}"), "Start"));
+    let xbox: Vec<&str> = ["XblAuthManager", "XblGameSave", "XboxNetApiSvc", "XboxGipSvc"].into_iter().filter(|s| svc(s) == Some(4)).collect();
+    if !xbox.is_empty() {
+        out.push(Found {
+            id: "xbox-services",
+            title: "Xbox services are disabled".into(),
+            detail: format!("{} disabled. Game Pass and Xbox sign-in, cloud saves, Xbox networking and Xbox controllers and accessories need them. Windows starts them only when needed.", xbox.join(", ")),
+            fix: services_fix(&xbox.iter().map(|s| (*s, "demand")).collect::<Vec<_>>()),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let spynet = format!(r"{DEFENDER_POL}\Spynet");
+    let rtp = format!(r"{DEFENDER_POL}\Real-Time Protection");
+    let mut off = vec![];
+    let mut values = vec![];
+    for (p, n, v, what) in [
+        (spynet.as_str(), "SpynetReporting", 0, "cloud protection"),
+        (spynet.as_str(), "DisableBlockAtFirstSeen", 1, "Block at First Sight"),
+        (rtp.as_str(), "DisableRealtimeMonitoring", 1, "real-time protection"),
+        (DEFENDER_POL, "DisableAntiSpyware", 1, "Defender itself"),
+    ] {
+        if is(p, n, v) {
+            off.push(what);
+            values.push((p.to_string(), n.to_string()));
+        }
+    }
+    if !off.is_empty() {
+        let tamper = num(get(r"HKLM\SOFTWARE\Microsoft\Windows Defender\Features", "TamperProtection")) == Some(5);
+        out.push(Found {
+            id: "defender-policy",
+            title: "Microsoft Defender protections are turned off by policy".into(),
+            detail: format!(
+                "Policies turn off {}.{} Removing them puts Defender's own settings back in charge.",
+                off.join(", "),
+                if tamper { " Tamper Protection is on, so Defender is ignoring most of them for now." } else { "" }
+            ),
+            fix: remove_each(&values),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let desktop = r"HKCU\Control Panel\Desktop";
+    if is(desktop, "AutoEndTasks", 1) {
+        out.push(Found {
+            id: "auto-end-tasks",
+            title: "Apps are closed at shutdown without asking to save".into(),
+            detail: "AutoEndTasks is 1, so when you shut down or restart, Windows closes apps that are still open without giving them a chance to save your work.".into(),
+            fix: remove_each(&[(desktop.into(), "AutoEndTasks".into())]),
+            ..Default::default()
+        });
+    }
+
+    let prefetch = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
+    if is(prefetch, "EnablePrefetcher", 0) {
+        out.push(Found {
+            id: "prefetch",
+            title: "Prefetch is off".into(),
+            detail: "Prefetch remembers what Windows and your apps load, so they start faster next time. EnablePrefetcher is 0; Windows' default is 3.".into(),
+            fix: format!("New-ItemProperty -LiteralPath {} -Name EnablePrefetcher -Value 3 -PropertyType DWord -Force | Out-Null\nWrite-Output 'EnablePrefetcher = 3'", ps_path(prefetch)),
+            admin: true,
+            when: Some(RESTART),
+            ..Default::default()
+        });
+    }
+
+    // Each with the start type Windows gives it; sensors only matter on a laptop or tablet.
+    let mut wanted: Vec<(&str, &str, &str)> = vec![
+        ("WSearch", "delayed-auto", "search in Start, Settings and File Explorer"),
+        ("WerSvc", "demand", "error reporting"),
+        ("WdiServiceHost", "demand", "troubleshooters"),
+        ("WdiSystemHost", "demand", "troubleshooters"),
+        ("PcaSvc", "delayed-auto", "help for older apps"),
+    ];
+    if battery {
+        wanted.extend([("SensorService", "demand", "screen rotation and auto-brightness"), ("SensrSvc", "demand", "screen rotation and auto-brightness"), ("SensorDataService", "demand", "screen rotation and auto-brightness")]);
+    }
+    let disabled: Vec<&(&str, &str, &str)> = wanted.iter().filter(|(n, _, _)| svc(n) == Some(4)).collect();
+    if !disabled.is_empty() {
+        let mut uses: Vec<&str> = disabled.iter().map(|d| d.2).collect();
+        uses.dedup();
+        out.push(Found {
+            id: "services",
+            title: "Windows services other tools turn off are disabled".into(),
+            detail: format!("{} disabled, which {} need.", disabled.iter().map(|d| d.0).collect::<Vec<_>>().join(", "), uses.join(", ")),
+            fix: services_fix(&disabled.iter().map(|d| (d.0, d.1)).collect::<Vec<_>>()),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let wer: Vec<(String, String)> = [format!(r"{POLICIES}\Windows\Windows Error Reporting"), r"HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting".to_string()]
+        .into_iter()
+        .filter(|p| is(p, "Disabled", 1))
+        .map(|p| (p, "Disabled".to_string()))
+        .collect();
+    if !wer.is_empty() {
+        out.push(Found {
+            id: "error-reporting",
+            title: "Windows Error Reporting is turned off".into(),
+            detail: "Crash reports aren't collected, so app makers and Microsoft don't hear about the crashes you have and fixes take longer. If you turned this off on purpose, Ignore it.".into(),
+            fix: remove_each(&wer),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let blocked = blocked_hosts(hosts);
+    if !blocked.is_empty() {
+        out.push(Found {
+            id: "hosts",
+            title: "The hosts file blocks sites Windows needs".into(),
+            detail: format!("It sends {} elsewhere, which can silently stop Windows Update, activation or Microsoft Defender working.", blocked.join(", ")),
+            fix: hosts_fix(&blocked),
+            admin: true,
+            ..Default::default()
+        });
+    }
+
+    let mut locks = vec![];
+    for hive in ["HKCU", "HKLM"] {
+        let system = format!(r"{hive}\Software\Microsoft\Windows\CurrentVersion\Policies\System");
+        let explorer = format!(r"{hive}\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer");
+        let cmd = format!(r"{hive}\Software\Policies\Microsoft\Windows\System");
+        for (p, n, what) in [
+            (&system, "DisableTaskMgr", "Task Manager"),
+            (&system, "DisableRegistryTools", "Registry Editor"),
+            (&cmd, "DisableCMD", "Command Prompt"),
+            (&explorer, "NoRun", "the Run box"),
+            (&explorer, "NoControlPanel", "Control Panel and Settings"),
+            (&explorer, "NoFolderOptions", "Folder Options"),
+            (&explorer, "NoViewContextMenu", "right-click menus"),
+        ] {
+            if num(get(p, n)).is_some_and(|v| v >= 1) {
+                locks.push((p.clone(), n.to_string(), what));
+            }
+        }
+    }
+    if !locks.is_empty() {
+        let mut whats: Vec<&str> = locks.iter().map(|l| l.2).collect();
+        whats.dedup();
+        out.push(Found {
+            id: "lockdown",
+            title: "Parts of Windows are blocked by policy".into(),
+            detail: format!("{} blocked. Adware and some tools set these to stop you undoing them; a school, work or parental-control setup can too.", whats.join(", ")),
+            admin: locks.iter().any(|l| l.0.starts_with("HKLM")),
+            fix: remove_each(&locks.iter().map(|l| (l.0.clone(), l.1.clone())).collect::<Vec<_>>()),
+            when: Some("Takes effect after Explorer restarts or you sign in again."),
+            ..Default::default()
+        });
+    }
+
+    let fw = r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
+    let fw_pol = format!(r"{POLICIES}\WindowsFirewall");
+    let profiles: Vec<&str> = [("DomainProfile", "work domain"), ("StandardProfile", "private"), ("PublicProfile", "public")]
+        .into_iter()
+        .filter(|(p, _)| is(&format!(r"{fw}\{p}"), "EnableFirewall", 0) || is(&format!(r"{fw_pol}\{p}"), "EnableFirewall", 0))
+        .map(|(_, w)| w)
+        .collect();
+    if !profiles.is_empty() {
+        let pol: Vec<(String, String)> = ["DomainProfile", "StandardProfile", "PublicProfile"].iter().map(|p| (format!(r"{fw_pol}\{p}"), "EnableFirewall".to_string())).collect();
+        out.push(Found {
+            id: "firewall",
+            title: "Windows Firewall is off".into(),
+            detail: format!("It's off for {} networks. Ignore this if another firewall, say from your antivirus, is protecting the PC.", profiles.join(", ")),
+            fix: format!("{}\nSet-NetFirewallProfile -Profile Domain, Private, Public -Enabled True\nWrite-Output 'Windows Firewall: on'", remove_each(&pol)),
+            admin: true,
+            ..Default::default()
+        });
+    }
+    out
+}
+
+const IFEO: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+
+/// Programs with a Debugger set under Image File Execution Options, with what it is.
+fn debuggers() -> Vec<(String, String)> {
+    let mut out = vec![];
+    for root in [IFEO.to_string(), IFEO.replace(r"SOFTWARE\", r"SOFTWARE\WOW6432Node\")] {
+        let Some(k) = checks::open_key(&root) else { continue };
+        for exe in k.enum_keys().flatten() {
+            if let Ok(d) = k.open_subkey(&exe).and_then(|s| s.get_value::<String, _>("Debugger")) {
+                if !d.trim().is_empty() {
+                    out.push((exe, d));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Windows' security, update and system programs, which nothing ordinary has reason to redirect.
+const GUARDED: &[&str] = &[
+    "msmpeng.exe", "mpcmdrun.exe", "msseces.exe", "smartscreen.exe", "securityhealthservice.exe", "securityhealthsystray.exe", "securityhealthhost.exe",
+    "wuauclt.exe", "usoclient.exe", "musnotification.exe", "musnotificationux.exe", "mrt.exe", "compattelrunner.exe", "devicecensus.exe",
+    "explorer.exe", "regedit.exe", "cmd.exe", "powershell.exe", "mmc.exe", "msconfig.exe", "rstrui.exe", "sethc.exe", "utilman.exe",
+];
+
+/// Whether a Debugger entry is one to flag: it blocks or replaces one of Windows' own programs, runs taskkill, or
+/// points at nothing. Process Explorer and System Informer replacing Task Manager, and real debuggers, are left alone.
+fn debugger_found(exe: &str, debugger: &str, exists: impl Fn(&str) -> bool) -> Option<Found> {
+    let d = debugger.trim();
+    let program = if let Some(rest) = d.strip_prefix('"') { rest.split('"').next().unwrap_or("") } else { d.split_whitespace().next().unwrap_or("") };
+    let expanded = expand(program);
+    let name = std::path::Path::new(&expanded).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let exe_l = exe.to_ascii_lowercase();
+    let known_tool = ["procexp.exe", "procexp64.exe", "procexp64a.exe", "systeminformer.exe", "processhacker.exe", "vsjitdebugger.exe", "windbg.exe", "windbgx.exe"].contains(&name.as_str());
+    let kills = name == "taskkill.exe" || name == "taskkill";
+    let missing = expanded.contains('\\') && !exists(&expanded);
+    let guarded = GUARDED.contains(&exe_l.as_str()) || (exe_l == "taskmgr.exe" && !known_tool);
+    if known_tool && !kills && !missing {
+        return None;
+    }
+    if !(kills || missing || guarded) {
+        return None;
+    }
+    let why = if kills {
+        "which closes it as soon as it starts, so it never runs".to_string()
+    } else if missing {
+        format!("and {program} doesn't exist, so it never runs")
+    } else {
+        format!("so {program} runs instead")
+    };
+    Some(Found {
+        id: "debugger",
+        key: exe_l.clone(),
+        title: format!("{exe} is blocked or redirected"),
+        detail: format!(
+            "Image File Execution Options sets a debugger for {exe}, {why}. Tools use this to block programs, and malware to hide; MITRE lists it as an attack technique. Removing it lets {exe} run normally again."
+        ),
+        fix: format!(
+            "Remove-ItemProperty -LiteralPath {} -Name Debugger -ErrorAction SilentlyContinue\nRemove-ItemProperty -LiteralPath {} -Name Debugger -ErrorAction SilentlyContinue\nWrite-Output {}",
+            ps_path(&format!(r"{IFEO}\{exe}")),
+            ps_path(&format!(r"{}\{exe}", IFEO.replace(r"SOFTWARE\", r"SOFTWARE\WOW6432Node\"))),
+            q(&format!("{exe}: debugger removed"))
+        ),
+        admin: true,
+        ..Default::default()
+    })
+}
+
+fn expand(p: &str) -> String {
+    let mut out = p.to_string();
+    for var in ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "SystemDrive"] {
+        if let Ok(v) = std::env::var(var) {
+            let pat = format!("%{var}%");
+            if let Some(i) = out.to_ascii_lowercase().find(&pat.to_ascii_lowercase()) {
+                out.replace_range(i..i + pat.len(), &v);
+            }
+        }
+    }
     out
 }
 
@@ -153,7 +606,7 @@ fn unquoted_found(name: &str, exe: &str, exists: impl Fn(&str) -> bool) -> Found
     } else {
         format!("{exe} has spaces but no quotes, and a program is already at {}, which Windows runs instead when the service starts. Check what that file is.", taken.join(" and "))
     };
-    Found { id: "unquoted", title: format!("The {name} service's path isn't quoted"), detail, fix: String::new(), admin: true, when: None }
+    Found { id: "unquoted", key: name.to_ascii_lowercase(), title: format!("The {name} service's path isn't quoted"), detail, admin: true, ..Default::default() }
 }
 
 pub fn found(r: &Reading) -> Vec<Found> {
@@ -167,6 +620,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: remove(MEMORY, &["FeatureSettingsOverride", "FeatureSettingsOverrideMask"]),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     if r.global_timer == Some(1) {
@@ -177,6 +631,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: remove(KERNEL, &["GlobalTimerResolutionRequests"]),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     if r.sysmain_start == Some(4) {
@@ -187,6 +642,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: "Set-Service -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain\nWrite-Output 'SysMain: automatic and running'".into(),
             admin: true,
             when: None,
+            ..Default::default()
         });
     }
     if r.battery && r.min_cpu_dc == Some(100) {
@@ -200,6 +656,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             ),
             admin: false,
             when: None,
+            ..Default::default()
         });
     }
     let ultimate = r.scheme.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(ULTIMATE)) || r.scheme_name.contains("Ultimate Performance");
@@ -211,6 +668,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: format!("powercfg /setactive {BALANCED}\nif ($LASTEXITCODE) {{ throw \"powercfg stopped with exit code $LASTEXITCODE\" }}\nWrite-Output 'Power plan: Balanced'"),
             admin: false,
             when: None,
+            ..Default::default()
         });
     }
     // Windows' default is 100 input events; lower values can drop clicks and key presses.
@@ -223,6 +681,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: remove(r"HKLM\SYSTEM\CurrentControlSet\Services\mouclass\Parameters", &["MouseDataQueueSize"]),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     if let Some(n) = low(r.keyboard_queue) {
@@ -233,6 +692,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: set(r"HKLM\SYSTEM\CurrentControlSet\Services\kbdclass\Parameters", "KeyboardDataQueueSize", 100),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     if r.responsiveness == Some(100) {
@@ -243,6 +703,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: set(SYSTEM_PROFILE, "SystemResponsiveness", 20),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     if r.pua_policy == Some(0) || (r.pua_policy.is_none() && matches!(r.pua, Some(0 | 2))) {
@@ -256,6 +717,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             ),
             admin: true,
             when: None,
+            ..Default::default()
         });
     }
     if r.sehop_off == Some(1) {
@@ -266,6 +728,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
             fix: remove(KERNEL, &["DisableExceptionChainValidation"]),
             admin: true,
             when: Some(RESTART),
+            ..Default::default()
         });
     }
     out
@@ -285,6 +748,133 @@ pub fn boot_script() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Reg = std::collections::HashMap<(String, String), RegVal>;
+
+    fn reg(values: &[(&str, &str, RegVal)]) -> Reg {
+        values.iter().map(|(p, n, v)| ((p.to_ascii_lowercase(), n.to_ascii_lowercase()), v.clone())).collect()
+    }
+
+    fn more_ids(r: &Reg, hosts: &str, battery: bool) -> Vec<&'static str> {
+        more(&|p: &str, n: &str| r.get(&(p.to_ascii_lowercase(), n.to_ascii_lowercase())).cloned(), hosts, battery).iter().map(|f| f.id).collect()
+    }
+
+    fn all_more(r: &Reg, hosts: &str) -> Vec<Found> {
+        more(&|p: &str, n: &str| r.get(&(p.to_ascii_lowercase(), n.to_ascii_lowercase())).cloned(), hosts, true)
+    }
+
+    const DOCKER_HOSTS: &str = "# Added by Docker Desktop\r\n192.168.1.5 host.docker.internal\r\n127.0.0.1 kubernetes.docker.internal\r\n# End of section\r\n";
+
+    #[test]
+    fn a_clean_pc_finds_nothing_more() {
+        // Values set to their harmless state, as this PC has some: 0 means not blocked.
+        let r = reg(&[
+            (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", RegVal::Int(0)),
+            (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoClose", RegVal::Int(0)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", RegVal::Int(1)),
+            (r"HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments", "ScanWithAntiVirus", RegVal::Int(3)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile", "EnableFirewall", RegVal::Int(1)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Services\WSearch", "Start", RegVal::Int(2)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters", "EnablePrefetcher", RegVal::Int(3)),
+        ]);
+        assert!(more_ids(&r, DOCKER_HOSTS, true).is_empty(), "{:?}", more_ids(&r, DOCKER_HOSTS, true));
+    }
+
+    #[test]
+    fn each_leftover_is_found() {
+        let p = r"HKLM\SOFTWARE\Policies\Microsoft";
+        type Case<'a> = (Vec<(String, &'a str, RegVal)>, &'a str);
+        let cases: Vec<Case> = vec![
+            (vec![(format!(r"{p}\Windows\AppCompat"), "DisableEngine", RegVal::Int(1))], "appcompat"),
+            (vec![(r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity".into(), "Enabled", RegVal::Int(0))], "memory-integrity"),
+            (vec![(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments".into(), "SaveZoneInformation", RegVal::Int(1))], "zone-info"),
+            (vec![(format!(r"{p}\Windows\System"), "EnableSmartScreen", RegVal::Int(0))], "smartscreen"),
+            (vec![(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer".into(), "SmartScreenEnabled", RegVal::Text("Off".into()))], "smartscreen"),
+            (vec![(format!(r"{p}\Windows NT\SystemRestore"), "DisableSR", RegVal::Int(1))], "system-restore"),
+            (vec![(format!(r"{p}\WindowsStore"), "AutoDownload", RegVal::Int(2))], "store-updates"),
+            (vec![(r"HKLM\SYSTEM\CurrentControlSet\Services\XboxGipSvc".into(), "Start", RegVal::Int(4))], "xbox-services"),
+            (vec![(format!(r"{p}\Windows Defender\Spynet"), "SpynetReporting", RegVal::Int(0))], "defender-policy"),
+            (vec![(r"HKCU\Control Panel\Desktop".into(), "AutoEndTasks", RegVal::Text("1".into()))], "auto-end-tasks"),
+            (vec![(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters".into(), "EnablePrefetcher", RegVal::Int(0))], "prefetch"),
+            (vec![(r"HKLM\SYSTEM\CurrentControlSet\Services\WSearch".into(), "Start", RegVal::Int(4))], "services"),
+            (vec![(format!(r"{p}\Windows\Windows Error Reporting"), "Disabled", RegVal::Int(1))], "error-reporting"),
+            (vec![(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System".into(), "DisableTaskMgr", RegVal::Int(1))], "lockdown"),
+            (vec![(r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile".into(), "EnableFirewall", RegVal::Int(0))], "firewall"),
+        ];
+        for (values, id) in cases {
+            let r: Reg = values.iter().map(|(p, n, v)| ((p.to_ascii_lowercase(), n.to_ascii_lowercase()), v.clone())).collect();
+            assert_eq!(more_ids(&r, "", true), [id], "{values:?}");
+        }
+        let sensors = reg(&[(r"HKLM\SYSTEM\CurrentControlSet\Services\SensorService", "Start", RegVal::Int(4))]);
+        assert!(more_ids(&sensors, "", false).is_empty(), "sensors only matter with a battery");
+        assert_eq!(more_ids(&sensors, "", true), ["services"]);
+    }
+
+    #[test]
+    fn the_hosts_file_is_read_by_domain() {
+        let hosts = "0.0.0.0 fe2.update.microsoft.com  # block updates\n127.0.0.1 wdcp.microsoft.com. other.example\n# 0.0.0.0 windowsupdate.com\n0.0.0.0 notwindowsupdate.com v10.events.data.microsoft.com\n";
+        assert_eq!(blocked_hosts(hosts), ["fe2.update.microsoft.com", "wdcp.microsoft.com"]);
+        assert!(blocked_hosts(DOCKER_HOSTS).is_empty());
+        assert_eq!(more_ids(&Reg::new(), hosts, true), ["hosts"]);
+    }
+
+    #[test]
+    fn the_hosts_fix_removes_only_those_lines_and_keeps_a_copy() {
+        let dir = std::env::temp_dir().join(format!("argus-hosts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("hosts");
+        std::fs::write(&f, "# comment\r\n192.168.1.5 host.docker.internal\r\n0.0.0.0 fe2.update.microsoft.com # blocked\r\n127.0.0.1 localhost\r\n").unwrap();
+        let script = hosts_fix(&blocked_hosts(&std::fs::read_to_string(&f).unwrap())).replace("Join-Path $env:SystemRoot 'System32\\drivers\\etc\\hosts'", &q(&f.display().to_string())).replace("ipconfig /flushdns | Out-Null\n", "");
+        let text = crate::fix::run_wrapped(&script);
+        assert!(text.starts_with("OK"), "{text}\n{script}");
+        let now = std::fs::read_to_string(&f).unwrap();
+        assert!(!now.contains("update.microsoft.com") && now.contains("host.docker.internal") && now.contains("localhost") && now.contains("# comment"), "{now}");
+        assert!(std::fs::read_to_string(dir.join("hosts.argus-bak")).unwrap().contains("update.microsoft.com"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debuggers_flag_blocks_and_redirects_but_not_real_tools() {
+        let yes = |_: &str| true;
+        assert!(debugger_found("MsMpEng.exe", "taskkill.exe", yes).is_some());
+        assert!(debugger_found("CompatTelRunner.exe", r"%windir%\System32\taskkill.exe", yes).is_some());
+        assert!(debugger_found("game.exe", r"C:\gone\nothing.exe", |_| false).is_some(), "points at nothing");
+        assert!(debugger_found("sethc.exe", r"C:\Windows\System32\cmd.exe", yes).is_some(), "Windows' own program replaced");
+        assert!(debugger_found("taskmgr.exe", r#""C:\Tools\procexp64.exe""#, yes).is_none(), "Process Explorer replacing Task Manager");
+        assert!(debugger_found("taskmgr.exe", r"C:\Tools\SystemInformer.exe", yes).is_none());
+        assert!(debugger_found("myapp.exe", r#""C:\Windows\System32\vsjitdebugger.exe""#, yes).is_none());
+        assert!(debugger_found("myapp.exe", r"C:\Tools\dbg.exe -p", yes).is_none(), "a real debugger for an ordinary app");
+        let f = debugger_found("MsMpEng.exe", "taskkill.exe", yes).unwrap();
+        assert_eq!(f.ignore_key(), "debugger:msmpeng.exe");
+    }
+
+    #[test]
+    fn more_fixes_are_valid_powershell() {
+        let p = r"HKLM\SOFTWARE\Policies\Microsoft";
+        let r = reg(&[
+            (&format!(r"{p}\Windows\AppCompat"), "DisableEngine", RegVal::Int(1)),
+            (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments", "SaveZoneInformation", RegVal::Int(1)),
+            (&format!(r"{p}\Windows\System"), "EnableSmartScreen", RegVal::Int(0)),
+            (&format!(r"{p}\Windows NT\SystemRestore"), "DisableConfig", RegVal::Int(1)),
+            (&format!(r"{p}\WindowsStore"), "AutoDownload", RegVal::Int(2)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Services\XblAuthManager", "Start", RegVal::Int(4)),
+            (&format!(r"{p}\Windows Defender\Real-Time Protection"), "DisableRealtimeMonitoring", RegVal::Int(1)),
+            (r"HKCU\Control Panel\Desktop", "AutoEndTasks", RegVal::Text("1".into())),
+            (r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters", "EnablePrefetcher", RegVal::Int(0)),
+            (r"HKLM\SYSTEM\CurrentControlSet\Services\PcaSvc", "Start", RegVal::Int(4)),
+            (&format!(r"{p}\Windows\Windows Error Reporting"), "Disabled", RegVal::Int(1)),
+            (r"HKCU\Software\Policies\Microsoft\Windows\System", "DisableCMD", RegVal::Int(2)),
+            (&format!(r"{p}\WindowsFirewall\PublicProfile"), "EnableFirewall", RegVal::Int(0)),
+        ]);
+        let mut scripts: Vec<String> = all_more(&r, "0.0.0.0 update.microsoft.com\n").into_iter().filter(|f| f.open.is_none()).map(|f| f.fix).collect();
+        assert_eq!(scripts.len(), 14, "each one, plus the hosts file");
+        scripts.push(debugger_found("MsMpEng.exe", "taskkill.exe", |_| true).unwrap().fix);
+        for s in scripts {
+            let check = format!("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput({}, [ref]$null, [ref]$e); if ($e.Count) {{ throw ($e | Out-String) }}", q(&s));
+            let text = crate::fix::run_wrapped(&check);
+            assert!(text.starts_with("OK"), "{text}\n{s}");
+        }
+    }
 
     #[test]
     fn only_unquoted_paths_with_spaces_before_the_exe_count() {
