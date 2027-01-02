@@ -1,14 +1,34 @@
-# Writing checks
+# Checks
 
-Checks live in `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). On first start argus copies its bundled **Common** set there: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording.
+A check watches one setting and tells you when it stops being the way you set it. Everything below can be done in the app; `checks.toml`, where checks are stored, only needs opening for the few things the app doesn't build (see [The checks.toml file](#the-checkstoml-file)).
 
-**Settings → Start from a preset** replaces `checks.toml` with a ready-made set: **Common**, or **Author's setup** (the checks argus was built around, many of which only make sense on that PC). The current file is first copied to `backups\checks-<date>-<time>.toml` in the data folder.
+## Where checks come from
 
-**Settings → Backups → Restore** lists those copies by date with how many checks each has, and puts the one you pick back as `checks.toml`, again backing up the current file first. Presets are fixed sets built into argus; a backup is your own file as it was, edits included. Removing a check from Checks (**Remove**) also backs the file up first.
+On first start argus sets up its bundled **Common** set: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording. After that, checks come from:
 
-After editing, open **Settings → Your checks → Reload**, or restart argus. Checks are only read, never changed, unless you press a check's **Fix** button and confirm.
+- **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, or a process that shouldn't be running.
+- **Watch** on a tweak (Tweaks, or Ads and suggestions and AI features on Apps), on a startup app you've turned off (Apps → Startup apps), or on a removed Store app (Apps → Preinstalled apps). Removing Store apps from Preinstalled apps also watches them.
+- **Settings → Start from a preset**, which replaces all your checks with a ready-made set: **Common**, or **Author's setup** (the checks argus was built around, many of which only make sense on that PC).
 
-## Layout of a check
+## Looking after them
+
+On the Checks page, a check shows **ok**, **changed** when its setting differs from what it expects, or **can't check** when argus couldn't read it (for example, the startup entry or service no longer exists). Changed and can't check count as problems and show under **Needs attention**. Hover a check to see what it reads.
+
+- **Accept** (under Needs attention) is for a setting you changed on purpose: the check then expects it as it is now. It's there for registry values, services, known folders and settings-file values; other checks have nothing to compare, so mute or remove those.
+- **Edit** (on hover) changes a check's name, group, note and what it expects. The check keeps its mutes and history.
+- **Mute** keeps a check running but stops its notifications.
+- **Remove** (on hover) takes a check out after a confirm. Removed checks stay listed in their group, crossed out, with **Add back** and **Forget**.
+- **Fix** changes the setting back, after showing the exact script. Checks are only read, never changed, unless you press Fix and confirm.
+
+## Backups
+
+Every change argus makes to your checks (a preset, a restore, Accept, Edit or Remove) first copies `checks.toml` to `backups\checks-<date>-<time>.toml` in the data folder. **Settings → Backups → Restore** lists those copies by date with how many checks each has, and puts the one you pick back, again backing up the current file first. Presets are fixed sets built into argus; a backup is your own set as it was.
+
+## The checks.toml file
+
+For what the app doesn't build, such as a Store-app pattern of your own, a check that no scheduled task matches a name, a value in an app's JSON settings file, a known folder, Delivery Optimization's mode or a custom Fix script, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Your checks → Reload**, or restart argus.
+
+### Layout of a check
 
 ```toml
 [[check]]
@@ -32,7 +52,7 @@ Optional fields for any kind:
 
 Use single quotes for paths (`'HKLM\SOFTWARE\...'`) so backslashes aren't treated as escapes.
 
-## Kinds
+### Kinds
 
 | kind | fields | passes when | default Fix |
 |---|---|---|---|
@@ -55,7 +75,7 @@ If a `startup_run` or `startup_folder` entry is gone but an entry with the same 
 
 A check shows **changed** when its setting differs from what you expect, and **can't check** when argus couldn't read it (for example, the startup entry or service no longer exists). Both count as problems; muted checks still run but never notify.
 
-## Examples
+### Examples
 
 ```toml
 [[check]]
@@ -89,7 +109,7 @@ kind = "programs_absent"
 pattern = 'VirtualBox|Docker Desktop|^Copilot$'
 ```
 
-## Watching for removed Store apps
+### Watching for removed Store apps
 
 The `[watch]` section tells argus which Store apps you removed on purpose. It reads Windows' app-install log and reports when Windows downloads, installs or adds one of them back for new accounts:
 
@@ -99,7 +119,3 @@ removed_store_apps = 'MicrosoftTeams|Clipchamp|BingNews'
 ```
 
 It's a regex on the package name, so a short part like `BingNews` matches any name that contains it. Apps argus removes itself are added as whole names, like `^Microsoft\.People$`, so they don't also match a longer name such as `Microsoft.PeopleExperienceHost`.
-
-## When a setting changes on purpose
-
-If you change a watched setting yourself, press **Accept** on it under **Needs attention** in Checks: the check then expects the setting as it is now (checks.toml is backed up first). Accept is there for registry values, services, known folders and settings-file values; for other checks, mute or remove them. Otherwise argus keeps reporting it as changed.
