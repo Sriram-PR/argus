@@ -35,6 +35,11 @@ impl Category {
 pub enum Val {
     Dword(u32),
     Text(&'static str),
+    /// A number kept as text whose `mask` bits are cleared, keeping the rest; `default` stands in when the value is missing.
+    BitsOff {
+        mask: u32,
+        default: u32,
+    },
 }
 
 /// One registry value a tweak sets. `path` is like `HKCU\Software\...`.
@@ -143,6 +148,15 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", name: "TaskbarEndTask", value: Val::Dword(1) }],
     },
     Tweak {
+        id: "startup-delay",
+        category: Category::Responsiveness,
+        name: "Start startup apps without waiting",
+        detail: "Apps that start with Windows start right after you sign in, instead of after the delay Windows adds.",
+        caution: "On a slower PC the desktop can be sluggish for a moment while they all start. Takes effect at the next sign-in.",
+        power: None,
+        changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize", name: "StartupDelayInMSec", value: Val::Dword(0) }],
+    },
+    Tweak {
         id: "widgets",
         category: Category::Background,
         name: "Turn off Widgets",
@@ -177,6 +191,33 @@ pub const TWEAKS: &[Tweak] = &[
         caution: "",
         power: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", name: "DODownloadMode", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "driver-updates",
+        category: Category::Background,
+        name: "Stop Windows Update installing drivers",
+        detail: "Windows Update stops offering drivers, so it doesn't replace a graphics driver you installed yourself.",
+        caution: "Uses the Windows Update policy, which applies to every account. You get no driver fixes from Windows Update, so update drivers yourself. Microsoft lists this policy for Pro and up, and some people report Windows still replacing a graphics driver.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", name: "ExcludeWUDriversInQualityUpdate", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "device-apps",
+        category: Category::Background,
+        name: "Stop Windows installing device makers' apps",
+        detail: "When you plug in a device, Windows stops downloading its maker's app and custom icons. Drivers still install. The same as choosing No in Device Installation Settings.",
+        caution: "",
+        power: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata", name: "PreventDeviceMetadataFromNetwork", value: Val::Dword(1) }],
+    },
+    Tweak {
+        id: "edge-background",
+        category: Category::Background,
+        name: "Stop Edge running in the background",
+        detail: "Edge stops starting with Windows to open faster (Startup boost) and stops running after you close it.",
+        caution: "Uses Edge's policies, which apply to every account; Edge then says it's managed by your organization.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "StartupBoostEnabled", value: Val::Dword(0) }, Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "BackgroundModeEnabled", value: Val::Dword(0) }],
     },
     Tweak {
         id: "advertising",
@@ -417,6 +458,28 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack", name: "Start", value: Val::Dword(4) }],
     },
     Tweak {
+        id: "file-extensions",
+        category: Category::Privacy,
+        name: "Show file extensions",
+        detail: "File Explorer shows extensions such as .exe and .pdf, so a file named invoice.pdf.exe can't pass for a PDF.",
+        caution: EXPLORER_RESTART,
+        power: None,
+        changes: &[Change { path: ADVANCED, name: "HideFileExt", value: Val::Dword(0) }],
+    },
+    Tweak {
+        id: "keyboard-shortcuts",
+        category: Category::Gaming,
+        name: "Turn off the Sticky, Filter and Toggle Keys shortcuts",
+        detail: "Pressing Shift five times, holding Right Shift or holding Num Lock no longer pops up an accessibility prompt mid-game. The features themselves stay as you set them.",
+        caution: "Takes effect after you sign out and back in.",
+        power: None,
+        changes: &[
+            Change { path: r"HKCU\Control Panel\Accessibility\StickyKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 510 } },
+            Change { path: r"HKCU\Control Panel\Accessibility\Keyboard Response", name: "Flags", value: Val::BitsOff { mask: 4, default: 126 } },
+            Change { path: r"HKCU\Control Panel\Accessibility\ToggleKeys", name: "Flags", value: Val::BitsOff { mask: 4, default: 62 } },
+        ],
+    },
+    Tweak {
         id: "game-recording",
         category: Category::Gaming,
         name: "Turn off Game Bar background recording",
@@ -440,6 +503,15 @@ pub const TWEAKS: &[Tweak] = &[
             Change { path: r"HKCU\Control Panel\Mouse", name: "MouseThreshold1", value: Val::Text("0") },
             Change { path: r"HKCU\Control Panel\Mouse", name: "MouseThreshold2", value: Val::Text("0") },
         ],
+    },
+    Tweak {
+        id: "fast-startup",
+        category: Category::Power,
+        name: "Turn off Fast Startup",
+        detail: "Shut down fully instead of saving Windows to disk, so each start begins fresh with drivers loaded anew. Restart already works this way.",
+        caution: "Starting from off takes a few seconds longer. Takes effect at the next shutdown.",
+        power: None,
+        changes: &[Change { path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", name: "HiberbootEnabled", value: Val::Dword(0) }],
     },
     Tweak {
         id: "battery-turbo",
@@ -473,6 +545,7 @@ fn is_set(c: &Change) -> bool {
         (Some(checks::RegVal::Int(a)), Val::Dword(b)) => a == b as i64,
         (Some(checks::RegVal::Text(a)), Val::Text(b)) => a.trim() == b,
         (Some(checks::RegVal::Text(a)), Val::Dword(b)) => a.trim() == b.to_string(),
+        (Some(checks::RegVal::Text(a)), Val::BitsOff { mask, .. }) => a.trim().parse::<u32>().is_ok_and(|n| n & mask == 0),
         _ => false,
     }
 }
@@ -547,6 +620,10 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
     if name == "Enabled" && path.contains(r"\Notifications\Settings\") {
         return Some(Absent);
     }
+    // The accessibility keys' flags, each with its keyboard shortcut on.
+    if name == "Flags" {
+        return [("StickyKeys", "510"), ("Keyboard Response", "126"), ("ToggleKeys", "62")].into_iter().find(|(k, _)| path.ends_with(k)).map(|(_, v)| Is(Val::Text(v)));
+    }
     Some(match name {
         "EnableTransparency" | "TaskbarAnimations" | "TailoredExperiencesWithDiagnosticDataEnabled" | "SilentInstalledAppsEnabled" | "RotatingLockScreenOverlayEnabled" => ON,
         // Advertising ID: what Windows setup writes when its privacy choices are left on.
@@ -573,6 +650,9 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HarvestContacts" => ON,
         // Connected User Experiences and Telemetry starts automatically.
         "Start" => Is(Val::Dword(2)),
+        "HideFileExt" | "HiberbootEnabled" => ON,
+        "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
+        "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
         "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
@@ -581,9 +661,11 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
 }
 
 fn saved_value(v: Val) -> SavedValue {
+    let text = |t: &str| SavedValue { kind: 1, bytes: t.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect() };
     match v {
         Val::Dword(n) => SavedValue { kind: 4, bytes: n.to_le_bytes().to_vec() },
-        Val::Text(t) => SavedValue { kind: 1, bytes: t.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect() },
+        Val::Text(t) => text(t),
+        Val::BitsOff { default, .. } => text(&default.to_string()),
     }
 }
 
@@ -645,9 +727,20 @@ pub fn apply_script(t: &Tweak) -> String {
     }
     let mut lines = vec![];
     for c in t.changes {
+        if let Val::BitsOff { mask, default } = c.value {
+            lines.push(ensure_key(c.path));
+            lines.push(format!(
+                "$k = Get-Item -LiteralPath {p}\n$v = $k.GetValue({n})\nif ($null -eq $v) {{ $v = {default} }}\n$v = [string](([int64]$v) -band (-bnot [int64]{mask}))\nNew-ItemProperty -LiteralPath {p} -Name {n} -Value $v -PropertyType String -Force | Out-Null\nWrite-Output ({shown} + $v)",
+                p = q(&ps_path(c.path)),
+                n = q(c.name),
+                shown = q(&format!("{} = ", c.name))
+            ));
+            continue;
+        }
         let (value, kind, shown) = match c.value {
             Val::Dword(n) => (n.to_string(), "DWord", n.to_string()),
             Val::Text(s) => (q(s), "String", format!("\"{s}\"")),
+            Val::BitsOff { .. } => unreachable!(),
         };
         lines.push(ensure_key(c.path));
         lines.push(format!("New-ItemProperty -LiteralPath {} -Name {} -Value {value} -PropertyType {kind} -Force | Out-Null", q(&ps_path(c.path)), q(c.name)));
@@ -844,6 +937,7 @@ pub fn check_toml(t: &Tweak) -> String {
     let expected = match c.value {
         Val::Dword(n) => n.to_string(),
         Val::Text(s) => format!("'{s}'"),
+        Val::BitsOff { mask, default } => format!("'{}'", default & !mask),
     };
     format!("[[check]]\nid = \"tweak-{}\"\nname = \"{}\"\ngroup = \"Optimize\"\nkind = \"registry\"\npath = '{}'\nvalue = \"{}\"\nexpected = {expected}\n", t.id, t.name, c.path, c.name)
 }
@@ -903,6 +997,7 @@ mod tests {
             let want = match c.value {
                 Val::Dword(n) => crate::config::Expected::Int(n as i64),
                 Val::Text(s) => crate::config::Expected::Text(s.into()),
+                Val::BitsOff { mask, default } => crate::config::Expected::Text((default & !mask).to_string()),
             };
             assert_eq!(*expected, want, "{}", t.id);
         }
@@ -918,6 +1013,11 @@ mod tests {
             ("windows-tips", false),
             ("spotlight-icon", false),
             ("telemetry-service", true),
+            ("driver-updates", true),
+            ("edge-background", true),
+            ("fast-startup", true),
+            ("startup-delay", false),
+            ("keyboard-shortcuts", false),
             ("ask-copilot", false),
             ("typing-dictionary", false),
             ("telemetry", true),
@@ -947,6 +1047,7 @@ mod tests {
                     let same = match (v, c.value) {
                         (Val::Dword(a), Val::Dword(b)) => a == b,
                         (Val::Text(a), Val::Text(b)) => a == b,
+                        (Val::Text(a), Val::BitsOff { mask, .. }) => a.parse::<u32>().is_ok_and(|n| n & mask == 0),
                         _ => false,
                     };
                     assert!(!same, "{}: the default of {} is what the tweak sets", t.id, c.name);
@@ -1083,6 +1184,26 @@ mod tests {
             assert_eq!((&v.vtype, v.bytes.as_ref()), (vtype, bytes.as_slice()), "{name}");
         }
         assert!(key.get_raw_value("Gone [x]*").is_err());
+    }
+
+    #[test]
+    fn bits_off_clears_only_its_bit_and_undo_puts_the_value_back() {
+        let (t, key) = TestKey::new("optbits");
+        key.set_value("On", &"511").unwrap();
+        let path = t.path("");
+        let tw = tweak(vec![Change { path, name: "On", value: Val::BitsOff { mask: 4, default: 510 } }, Change { path, name: "Missing", value: Val::BitsOff { mask: 4, default: 126 } }]);
+        let saved = snapshot(tw);
+        assert_eq!(state(tw), State::Off);
+        ok(&apply_script(tw));
+        assert_eq!(key.get_value::<String, _>("On").unwrap(), "507", "the feature's own on bit stays");
+        assert_eq!(key.get_value::<String, _>("Missing").unwrap(), "122", "a missing value starts from Windows' default");
+        assert_eq!(state(tw), State::On);
+        ok(&apply_script(tw));
+        assert_eq!(key.get_value::<String, _>("On").unwrap(), "507", "applying again changes nothing");
+        ok(&undo_script(&saved));
+        assert_eq!(key.get_value::<String, _>("On").unwrap(), "511");
+        assert!(key.get_value::<String, _>("Missing").is_err());
+        assert_eq!(state(tw), State::Off);
     }
 
     #[test]
