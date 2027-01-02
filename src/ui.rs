@@ -6475,6 +6475,34 @@ impl eframe::App for App {
                     }
                     ui.add_space(8.0);
                 }
+                // A newer version the tray found, until you update or say Not now for that version.
+                let newer = self.st.update_notified.clone().filter(|v| update::is_newer(v) && self.st.update_dismissed.as_deref() != Some(v.as_str()));
+                if let Some(v) = newer {
+                    let (mut see, mut later) = (false, false);
+                    ui.horizontal(|ui| {
+                        fixed(ui, (ui.available_width() - 240.0).max(200.0), |ui| {
+                            ui.add(egui::Label::new(RichText::new(format!("argus {v} is available. You have {}.", update::CURRENT)).color(fg())).wrap());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(scroll_strip(ui));
+                            later = text_button(ui, "Not now").on_hover_text("Hides this until the next version").clicked();
+                            ui.add_space(12.0);
+                            see = text_button(ui, "See update").clicked();
+                        });
+                    });
+                    if see {
+                        self.tab = Tab::Settings;
+                        self.open_sections.insert("set-updates".into());
+                        if self.update_job.is_none() {
+                            self.update_job = Some(spawn_job(&ctx, update::check));
+                        }
+                    }
+                    if later {
+                        let _ = state::update(|s| s.update_dismissed = Some(v.clone()));
+                        self.reload_state();
+                    }
+                    ui.add_space(8.0);
+                }
                 match self.tab {
                     Tab::Log => self.log_page(ui),
                     tab => {

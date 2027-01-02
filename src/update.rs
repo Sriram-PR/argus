@@ -116,6 +116,14 @@ Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-C
     ))
 }
 
+/// Whether `version` (like 0.2.7) is newer than the one running.
+pub fn is_newer(version: &str) -> bool {
+    match (parse_tag(&format!("v{version}")), parse_tag(&format!("v{CURRENT}"))) {
+        (Some(v), Some(now)) => v > now,
+        _ => false,
+    }
+}
+
 pub fn clean_old() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_extension("old.exe"));
@@ -141,6 +149,12 @@ mod tests {
         let assets =
             if files { vec![GhAsset { name: "argus.exe".into(), browser_download_url: "e".into() }, GhAsset { name: "argus.exe.sha256".into(), browser_download_url: "s".into() }] } else { vec![] };
         GhRelease { tag_name: tag.into(), draft, prerelease: pre, html_url: String::new(), assets }
+    }
+
+    #[test]
+    fn newer_than_the_running_version() {
+        assert!(is_newer("999.0.0"));
+        assert!(!is_newer(CURRENT) && !is_newer("0.0.1") && !is_newer("not a version"));
     }
 
     #[test]

@@ -142,6 +142,8 @@ pub struct AppState {
     pub pause_warned: Option<Time>,
     pub update_checked: Option<Time>,
     pub update_notified: Option<String>,
+    /// The version Not now was pressed for, so the window's update line stays away until a newer one.
+    pub update_dismissed: Option<String>,
     pub last_daily_log: Option<crate::time::Date>,
     pub runs_since_heartbeat: u32,
     /// Notifications held back during quiet hours, as "title: line", shown together when they end.
