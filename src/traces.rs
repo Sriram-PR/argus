@@ -477,8 +477,10 @@ foreach ($i in $items) {{
                 if (Get-Service -Name $i.name -ErrorAction SilentlyContinue) {{ throw 'it is still there, waiting to be deleted; restart Windows and try again' }}
                 $start = switch ($i.startMode) {{ 'Auto' {{ 'Automatic' }} 'Disabled' {{ 'Disabled' }} default {{ 'Manual' }} }}
                 New-Service -Name $i.name -BinaryPathName $i.binPath -DisplayName $i.displayName -StartupType $start | Out-Null
+                # reg.exe reports success on stderr, which PowerShell 5.1 would turn into a stopping error; its exit code decides.
+                $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
                 & reg.exe import $i.reg 2>&1 | Out-Null
-                $code = $LASTEXITCODE; $global:LASTEXITCODE = 0
+                $code = $LASTEXITCODE; $global:LASTEXITCODE = 0; $ErrorActionPreference = $eap
                 if ($code) {{ throw 'recreated, but its other settings did not come back' }}
                 "put back service $($i.name)"
             }}
