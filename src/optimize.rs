@@ -671,13 +671,14 @@ pub const TWEAKS: &[Tweak] = &[
         id: "game-recording",
         category: Category::Gaming,
         name: "Turn off Game Bar background recording",
-        detail: "Stops Game Bar recording in the background and capturing clips during games.",
+        detail: "Stops Game Bar recording in the background and capturing clips during games, including Record what happened under Gaming > Captures.",
         caution: "",
         power: None,
         extra: None,
         changes: &[
             Change { path: r"HKCU\System\GameConfigStore", name: "GameDVR_Enabled", value: Val::Dword(0) },
             Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", name: "AppCaptureEnabled", value: Val::Dword(0) },
+            Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", name: "HistoricalCaptureEnabled", value: Val::Dword(0) },
         ],
     },
     Tweak {
@@ -977,7 +978,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "HideFileExt" | "HiberbootEnabled" | "fAllowToGetHelp" | "Start_TrackProgs" => ON,
         "PreventDeviceMetadataFromNetwork" => Is(Val::Dword(0)),
         "StartupDelayInMSec" | "ExcludeWUDriversInQualityUpdate" | "StartupBoostEnabled" | "BackgroundModeEnabled" => Absent,
-        "NoAutorun" | "EnableMulticast" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
+        "HistoricalCaptureEnabled" | "NoAutorun" | "EnableMulticast" | "EnablePeriodicBackup" | "DisableWpbtExecution" | "IsBatteryPercentageEnabled" | "RealTimeIsUniversal" => Absent,
         // Windows writes 2 (don't show) once the option has been used.
         "Hidden" => Is(Val::Dword(2)),
         // Restore Num Lock as it was last time, which a fresh Windows has for every account and the sign-in screen.
