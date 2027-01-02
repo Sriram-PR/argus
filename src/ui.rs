@@ -4221,7 +4221,7 @@ impl App {
 
     fn optimize_page(&mut self, ui: &mut egui::Ui) {
         ui.add(
-            egui::Label::new(RichText::new("Windows settings that make the PC lighter or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
+            egui::Label::new(RichText::new("Windows settings that make the PC lighter, safer or more private. Each shows the exact script before it runs; Undo puts back what you had before.").color(dim()))
                 .wrap(),
         );
         ui.add_space(10.0);

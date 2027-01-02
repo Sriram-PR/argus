@@ -142,9 +142,13 @@ fn unquoted_services() -> Vec<(String, String)> {
 fn unquoted_found(name: &str, exe: &str, exists: impl Fn(&str) -> bool) -> Found {
     let taken: Vec<String> = candidates(exe).into_iter().filter(|c| exists(c)).collect();
     let detail = if taken.is_empty() {
+        let all = candidates(exe);
+        let places = match all.len() {
+            1 => all[0].clone(),
+            n => format!("{} or {} other place{} along the path", all[0], n - 1, if n == 2 { "" } else { "s" }),
+        };
         format!(
-            "{exe} has spaces but no quotes, so Windows would run a program at {} instead, if one were put there. Windows' usual folder permissions stop ordinary accounts doing that, so it's a flaw for the app's maker to fix: update or reinstall the app.",
-            candidates(exe).join(" or ")
+            "{exe} has spaces but no quotes, so Windows would run a program at {places} instead, if one were put there. Windows' usual folder permissions stop ordinary accounts doing that, so it's a flaw for the app's maker to fix: update or reinstall the app."
         )
     } else {
         format!("{exe} has spaces but no quotes, and a program is already at {}, which Windows runs instead when the service starts. Check what that file is.", taken.join(" and "))
@@ -291,7 +295,7 @@ mod tests {
         assert_eq!(unquoted(r"\SystemRoot\System32\drivers\x.sys"), None);
         assert_eq!(candidates(r"C:\Program Files\A B\x.exe"), [r"C:\Program.exe", r"C:\Program Files\A.exe"]);
         let f = unquoted_found("Svc", r"C:\Program Files\A B\x.exe", |_| false);
-        assert!(f.detail.contains(r"C:\Program.exe or C:\Program Files\A.exe") && f.fix.is_empty());
+        assert!(f.detail.contains(r"C:\Program.exe or 1 other place along the path") && f.fix.is_empty(), "{}", f.detail);
         let f = unquoted_found("Svc", r"C:\Program Files\A B\x.exe", |p| p == r"C:\Program.exe");
         assert!(f.detail.contains(r"already at C:\Program.exe"), "{}", f.detail);
     }
