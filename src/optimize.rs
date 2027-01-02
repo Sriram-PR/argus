@@ -618,6 +618,107 @@ pub fn undo_script(saved: &[Saved]) -> String {
     lines.join("\n")
 }
 
+/// A saved value as a person reads it.
+pub fn shown(s: &Saved) -> String {
+    match &s.value {
+        None => "not set".into(),
+        Some(v) => match v.kind {
+            1 | 2 => format!("\"{}\"", utf16(&v.bytes)),
+            4 if v.bytes.len() >= 4 => u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]).to_string(),
+            7 => utf16(&v.bytes).split('\0').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", "),
+            11 if v.bytes.len() >= 8 => u64::from_le_bytes(v.bytes[..8].try_into().unwrap()).to_string(),
+            _ => format!("{} bytes", v.bytes.len()),
+        },
+    }
+}
+
+/// Whether a value is back the way it was saved, so a tweak's saved values can be let go.
+pub fn is_back(s: &Saved) -> bool {
+    if let Some(rest) = s.path.strip_prefix("powercfg:") {
+        let (subgroup, setting) = rest.split_once(':').unwrap_or((rest, ""));
+        let Some(p) = TWEAKS.iter().filter_map(|t| t.power.as_ref()).find(|p| p.subgroup == subgroup && p.setting == setting) else { return false };
+        let want = s.value.as_ref().filter(|v| v.bytes.len() >= 4).map(|v| u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]]));
+        return want.is_none() || power_dc(p) == want;
+    }
+    let now = checks::open_key(&s.path).and_then(|k| k.get_raw_value(&s.name).ok());
+    match (&s.value, now) {
+        (None, None) => true,
+        (Some(v), Some(n)) => v.kind == n.vtype as u32 && v.bytes == n.bytes.as_ref(),
+        _ => false,
+    }
+}
+
+/// Puts back every tweak's saved values, each on its own so one that fails doesn't stop the rest; fails at the end
+/// naming the ones that didn't come back.
+pub fn restore_all_script(tweaks: &[(String, Vec<Saved>)]) -> String {
+    let mut out = vec!["$failed = New-Object System.Collections.Generic.List[string]".to_string()];
+    for (name, saved) in tweaks {
+        let body = undo_script(saved);
+        if body.is_empty() {
+            continue;
+        }
+        out.push(format!("try {{\n{body}\n}} catch {{\n    $failed.Add({n} + ': ' + $_.Exception.Message)\n}}\n$global:LASTEXITCODE = 0", n = q(name)));
+    }
+    out.push("if ($failed.Count) { throw ('not put back: ' + ($failed -join '; ')) }".into());
+    out.join("\n")
+}
+
+/// The saved registry values as a .reg file, for putting them back by hand. Power plan settings can't be in one.
+pub fn reg_file(tweaks: &[(String, Vec<Saved>)]) -> String {
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(",");
+    let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
+    for (name, saved) in tweaks {
+        let regs: Vec<&Saved> = saved.iter().filter(|s| !s.path.starts_with("powercfg:")).collect();
+        if regs.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\r\n; {name}\r\n"));
+        let mut key = "";
+        for s in regs {
+            if s.path != key {
+                key = &s.path;
+                let (hive, rest) = key.split_once('\\').unwrap_or((key, ""));
+                let hive = match hive.to_ascii_uppercase().as_str() {
+                    "HKCU" => "HKEY_CURRENT_USER".to_string(),
+                    "HKLM" => "HKEY_LOCAL_MACHINE".to_string(),
+                    _ => hive.to_string(),
+                };
+                out.push_str(&format!("[{hive}\\{rest}]\r\n"));
+            }
+            let name = format!("\"{}\"", s.name.replace('\\', "\\\\").replace('"', "\\\""));
+            let data = match &s.value {
+                None => "-".to_string(),
+                Some(v) => match v.kind {
+                    1 => format!("\"{}\"", utf16(&v.bytes).replace('\\', "\\\\").replace('"', "\\\"")),
+                    4 if v.bytes.len() >= 4 => format!("dword:{:08x}", u32::from_le_bytes([v.bytes[0], v.bytes[1], v.bytes[2], v.bytes[3]])),
+                    3 => format!("hex:{}", hex(&v.bytes)),
+                    k => format!("hex({k:x}):{}", hex(&v.bytes)),
+                },
+            };
+            out.push_str(&format!("{name}={data}\r\n"));
+        }
+    }
+    out
+}
+
+/// Writes restore.ps1 and values.reg to `dir`, so the saved values can be put back without argus.
+pub fn export(tweaks: &[(String, Vec<Saved>)], dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let admin = tweaks.iter().flat_map(|(_, s)| s).any(|s| crate::fix::reg_needs_admin(&s.path));
+    let check = if admin {
+        "if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Some of these values need admin: run this from PowerShell opened as administrator.' }\n"
+    } else {
+        ""
+    };
+    let script = format!("# Puts back the values you had before argus changed these tweaks.\n$ErrorActionPreference = 'Stop'\n{check}{}\n'Done.'\n", restore_all_script(tweaks));
+    // PowerShell 5.1 reads a script without a BOM as ANSI; .reg files are UTF-16 like regedit writes them.
+    let mut ps = vec![0xEF, 0xBB, 0xBF];
+    ps.extend_from_slice(script.as_bytes());
+    std::fs::write(dir.join("restore.ps1"), ps).map_err(|e| e.to_string())?;
+    let reg: Vec<u8> = [0xFEFFu16].into_iter().chain(reg_file(tweaks).encode_utf16()).flat_map(|u| u.to_le_bytes()).collect();
+    std::fs::write(dir.join("values.reg"), reg).map_err(|e| e.to_string())
+}
+
 /// Checked first in an admin script; Windows makes at most one restore point a day and says so as a warning.
 pub fn restore_point_script(label: &str) -> String {
     format!(
@@ -863,6 +964,62 @@ mod tests {
             assert_eq!((&v.vtype, v.bytes.as_ref()), (vtype, bytes.as_slice()), "{name}");
         }
         assert!(key.get_raw_value("Gone [x]*").is_err());
+    }
+
+    #[test]
+    fn restore_all_carries_on_past_a_failure_and_names_it() {
+        let (t, key) = TestKey::new("optall");
+        key.set_value("A", &7u32).unwrap();
+        let path = t.path("");
+        let good = tweak(vec![Change { path, name: "A", value: Val::Dword(0) }]);
+        let saved = snapshot(good);
+        ok(&apply_script(good));
+        assert!(!is_back(&saved[0]));
+        let bad = vec![Saved { path: r"HKXX\Nowhere".into(), name: "V".into(), value: Some(SavedValue { kind: 4, bytes: 1u32.to_le_bytes().to_vec() }), key_existed: true, created_from: None }];
+        let script = restore_all_script(&[("Broken one".into(), bad), ("Good one".into(), saved.clone())]);
+        let text = crate::fix::run_wrapped(&script);
+        assert!(text.starts_with("FAILED: not put back: Broken one:"), "{text}");
+        assert!(!text.contains("Good one"), "{text}");
+        assert_eq!(key.get_value::<u32, _>("A").unwrap(), 7, "the good one was still put back");
+        assert!(is_back(&saved[0]));
+    }
+
+    #[test]
+    fn reg_file_puts_every_value_type_back() {
+        let (t, key) = TestKey::new("optreg");
+        let originals = [
+            ("Str \"q\" \\ it's ü", RegType::REG_SZ, utf16z(&[r#"C:\x "y" ü"#])),
+            ("Exp", RegType::REG_EXPAND_SZ, utf16z(&[r"%TEMP%\x"])),
+            ("Multi", RegType::REG_MULTI_SZ, utf16z(&["a", "b ü", ""])),
+            ("Q", RegType::REG_QWORD, 0x1_0000_0002u64.to_le_bytes().to_vec()),
+            ("Bin", RegType::REG_BINARY, vec![0, 1, 255]),
+            ("Dw", RegType::REG_DWORD, 7u32.to_le_bytes().to_vec()),
+        ];
+        for (name, vtype, bytes) in &originals {
+            key.set_raw_value(name, &RegValue { bytes: bytes.clone().into(), vtype: vtype.clone() }).unwrap();
+        }
+        let path = t.path("");
+        let mut changes: Vec<Change> = originals.iter().map(|(name, ..)| Change { path, name, value: Val::Dword(1) }).collect();
+        changes.push(Change { path, name: "Gone", value: Val::Dword(1) });
+        let tw = tweak(changes);
+        let saved = snapshot(tw);
+        ok(&apply_script(tw));
+        let dir = std::env::temp_dir().join(format!("argus-test-{}-export", std::process::id()));
+        export(&[("Test tweak".into(), saved.clone())], &dir).unwrap();
+        let reg = dir.join("values.reg").display().to_string().replace('\'', "''");
+        ok(&format!("$ErrorActionPreference = 'Continue'\n& reg.exe import '{reg}' 2>&1 | Out-Null\nif ($LASTEXITCODE) {{ throw \"reg import: $LASTEXITCODE\" }}"));
+        for (name, vtype, bytes) in &originals {
+            let v = key.get_raw_value(name).unwrap();
+            assert_eq!((&v.vtype, v.bytes.as_ref()), (vtype, bytes.as_slice()), "{name}");
+        }
+        assert!(key.get_raw_value("Gone").is_err(), "a value that wasn't there is deleted again");
+        assert!(saved.iter().all(is_back));
+        ok(&apply_script(tw));
+        let ps = std::fs::read(dir.join("restore.ps1")).unwrap();
+        assert!(ps.starts_with(&[0xEF, 0xBB, 0xBF]));
+        ok(std::str::from_utf8(&ps[3..]).unwrap());
+        assert!(saved.iter().all(is_back), "restore.ps1 puts them back too");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

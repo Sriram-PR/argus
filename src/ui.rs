@@ -506,6 +506,7 @@ pub struct App {
     import_job: Job<Option<(String, setup::Setup)>>,
     import_confirm: Option<(String, setup::Setup)>,
     backup_picker: bool,
+    tweak_backups: bool,
     remove_confirm: Option<(String, String)>,
     welcome: (&'static str, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
@@ -600,6 +601,7 @@ impl App {
             import_job: None,
             import_confirm: None,
             backup_picker: false,
+            tweak_backups: false,
             remove_confirm: None,
             welcome: ("common", true, true),
             tweak_states: None,
@@ -876,10 +878,29 @@ impl App {
                     Err(e) => self.say(format!("{name}: fix failed. {}", e.trim_start_matches("FAILED: "))),
                 },
                 After::Optimize => {
+                    if id == "tweak-restore-all" {
+                        // Only what really came back is let go; anything that failed keeps its saved values for another try.
+                        let back: Vec<String> = self.st.tweak_undo.iter().filter(|(_, v)| v.iter().all(optimize::is_back)).map(|(k, _)| k.clone()).collect();
+                        let _ = state::update(|s| {
+                            for k in &back {
+                                s.tweak_undo.remove(k);
+                                s.tweak_saved_at.remove(k);
+                            }
+                        });
+                        self.reload_state();
+                        let mut unwatched = false;
+                        for k in &back {
+                            unwatched |= config::remove_check(&format!("tweak-{k}")).unwrap_or(false);
+                        }
+                        if unwatched {
+                            self.cfg = config::load();
+                        }
+                    }
                     if let Some(tid) = id.strip_prefix("tweak-undo-").filter(|_| r.is_ok()) {
                         let tid = tid.to_string();
                         let _ = state::update(|s| {
                             s.tweak_undo.remove(&tid);
+                            s.tweak_saved_at.remove(&tid);
                         });
                         self.reload_state();
                         // A watch on a setting you just undid would only report it as changed back.
@@ -2627,6 +2648,19 @@ impl App {
                         },
                     );
                 }
+                let saved_n = self.st.tweak_undo.len();
+                if saved_n > 0 {
+                    setting_row(
+                        ui,
+                        "Tweak backups",
+                        &format!("The values you had before argus changed {saved_n} tweak{}, kept so Undo can put them back.", if saved_n == 1 { "" } else { "s" }),
+                        |ui| {
+                            if bordered_button(ui, "Show").clicked() {
+                                self.tweak_backups = true;
+                            }
+                        },
+                    );
+                }
                 setting_row(ui, "Your setup", "Your checks, muted checks and settings in one file, for another PC or after reinstalling Windows.", |ui| {
                     if self.import_job.is_some() || self.export_job.is_some() {
                         ui.label(RichText::new("waiting for the file dialog…").color(dim()));
@@ -3904,6 +3938,93 @@ impl App {
         }
     }
 
+    /// The values argus saved before changing each tweak, with Restore all and Export.
+    fn tweak_backups_dialog(&mut self, ctx: &egui::Context) {
+        if !self.tweak_backups {
+            return;
+        }
+        let entries: Vec<(String, Vec<optimize::Saved>)> = self.st.tweak_undo.iter().map(|(id, v)| (optimize::find(id).map(|t| t.name.to_string()).unwrap_or_else(|| id.clone()), v.clone())).collect();
+        let admin = entries.iter().flat_map(|(_, v)| v).any(|s| fix::reg_needs_admin(&s.path));
+        let busy = self.actions.iter().any(|a| a.after == After::Optimize);
+        let (mut restore, mut export, mut close) = (false, false, false);
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("tweak-backups")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.label(RichText::new("Tweak backups").font(semibold(16.0)).color(fg()));
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Before argus first changes a tweak, it saves the values you had. Restore all puts every one back; Export saves them as a .reg file and a restore.ps1 that work without argus.",
+                    )
+                    .color(dim()),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (id, v) in &self.st.tweak_undo {
+                    let name = optimize::find(id).map(|t| t.name).unwrap_or(id.as_str());
+                    let when = self.st.tweak_saved_at.get(id).map(|t| format!("  ·  saved {}", t.format("%d %b %Y %H:%M"))).unwrap_or_default();
+                    ui.label(RichText::new(format!("{name}{when}")).color(fg()));
+                    for s in v {
+                        let place = if s.path.starts_with("powercfg:") { "Power plan, on battery".to_string() } else { format!("{}\\{}", s.path, s.name) };
+                        let line = format!("{place}: {}", optimize::shown(s));
+                        ui.add(egui::Label::new(RichText::new(format!("    {line}")).color(dim()).size(12.5)).truncate()).on_hover_text(line);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(14.0);
+            button_row(ui, |ui| {
+                if ui.add_enabled(!busy, flat_button("Restore all", true)).clicked() {
+                    restore = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Export", false)).clicked() {
+                    export = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Close", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if restore {
+            self.pending = Some(Pending {
+                id: "tweak-restore-all".into(),
+                name: "Restore all tweak backups".into(),
+                kind: "MAINT",
+                plan: fix::Plan {
+                    summary: format!(
+                        "Puts back the values you had before argus changed {} tweak{}. Each is restored on its own, so one that fails doesn't stop the rest; backups are kept for any that don't come back.",
+                        entries.len(),
+                        if entries.len() == 1 { "" } else { "s" }
+                    ),
+                    action: fix::Action::Script { script: optimize::restore_all_script(&entries), admin },
+                },
+                wait_minutes: 5,
+                after: After::Optimize,
+            });
+            close = true;
+        }
+        if export {
+            let dir = config::data_dir().join("tweak-backups").join(Time::now().format("%Y%m%d-%H%M%S"));
+            let msg = match optimize::export(&entries, &dir) {
+                Ok(()) => {
+                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                    state::log("INFO", format!("Tweak backups exported to {}", dir.display()));
+                    format!("Saved to {}: values.reg and restore.ps1.", dir.display())
+                }
+                Err(e) => format!("Couldn't export: {e}"),
+            };
+            self.say(msg);
+        }
+        if close {
+            self.tweak_backups = false;
+        }
+    }
+
     /// Lists the saved copies of checks.toml; picking one puts it back.
     fn backup_dialog(&mut self, ctx: &egui::Context) {
         if !self.backup_picker {
@@ -4693,6 +4814,7 @@ impl App {
                     let saved = optimize::snapshot(t);
                     let _ = state::update(|s| {
                         s.tweak_undo.entry(t.id.to_string()).or_insert(saved);
+                        s.tweak_saved_at.entry(t.id.to_string()).or_insert_with(Time::now);
                     });
                     self.reload_state();
                 }
@@ -4897,6 +5019,7 @@ impl eframe::App for App {
         self.preset_dialog(&ctx);
         self.import_dialog(&ctx);
         self.backup_dialog(&ctx);
+        self.tweak_backups_dialog(&ctx);
         self.add_check_dialog(&ctx);
         self.edit_check_dialog(&ctx);
         self.remove_dialog(&ctx);

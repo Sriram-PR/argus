@@ -152,6 +152,8 @@ pub struct AppState {
     pub disk_health: std::collections::BTreeMap<String, String>,
     /// Values as they were before argus first applied each Optimize tweak, by tweak id; Undo restores them.
     pub tweak_undo: std::collections::BTreeMap<String, Vec<crate::optimize::Saved>>,
+    /// When each tweak's values in `tweak_undo` were saved.
+    pub tweak_saved_at: std::collections::BTreeMap<String, Time>,
     pub update_reports: Vec<UpdateReport>,
     pub removed_checks: Vec<RemovedCheck>,
     /// Removed apps you stopped watching, as they were written in the pattern, so they can be watched again.

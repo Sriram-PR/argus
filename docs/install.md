@@ -30,7 +30,9 @@ Everything argus keeps is in `%LOCALAPPDATA%\argus` (`C:\Users\<you>\AppData\Loc
 | `argus.log` | what changed and when; trimmed to the last 2,000 lines |
 | `fixes\` | every fix and maintenance script you confirmed, with its result |
 | `icon.png` | the icon notifications use |
-| `backups\` | your previous `checks.toml`, each time a preset, a restore or removing a check changed it |
+| `backups\` | your previous `checks.toml`, each time a preset, a restore, Accept, Edit or removing a check changed it |
+| `tweak-backups\` | only after **Export** in Settings → Tweak backups: `values.reg` and `restore.ps1` with the values you had before argus changed each tweak |
+| `removed\` | only after removing what a program left behind: its backup and `restore.ps1` |
 | `app-state.bad-*.json` | only if `app-state.json` couldn't be read: the unreadable copy, kept aside |
 | `keytest.log` | only after running `argus.exe --keytest` |
 
