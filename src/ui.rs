@@ -943,10 +943,13 @@ impl App {
                             self.cfg = config::load();
                         }
                     }
+                    // The tweak's own "Takes effect ..." sentence, so the result says when as well as that it's done.
+                    let when =
+                        id.strip_prefix("tweak-apply-").or_else(|| id.strip_prefix("tweak-undo-")).and_then(optimize::find).and_then(optimize::timing).map(|w| format!(" {w}")).unwrap_or_default();
                     self.say(match r {
                         Ok(out) => match out.lines().find(|l| l.starts_with(optimize::NO_RESTORE_POINT)) {
-                            Some(l) => format!("{name}: done, but {}.", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
-                            None => format!("{name}: done."),
+                            Some(l) => format!("{name}: done, but {}.{when}", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
+                            None => format!("{name}: done.{when}"),
                         },
                         Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
@@ -998,6 +1001,9 @@ impl App {
                     }
                     if id == "remove-traces" || id == "restore-traces" {
                         let text = match (&r, id == "remove-traces") {
+                            (Ok(out), true) if out.contains("Windows finishes deleting it after a restart") => {
+                                format!("{name}: done. A service that was still in use goes when Windows restarts. Put back restores it all from the backup.")
+                            }
                             (Ok(_), true) => format!("{name}: done. Put back restores it all from the backup."),
                             (Ok(_), false) => format!("{name}: done."),
                             (Err(e), _) => format!("{name}: {}", e.trim_start_matches("FAILED: ")),
@@ -2854,7 +2860,7 @@ impl App {
         let (open, _) = section_row(ui, &mut self.open_sections, "set-graphics", "Graphics per app", &summary, dim(), None);
         if open {
             section_body(ui, |ui| {
-                setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches after a restart. Removing one hands it back to Windows.", |ui| {
+                setting_row(ui, "Add an app", "Each selected app uses the discrete GPU when plugged in and the integrated GPU on battery, or always one of them. Windows applies this when an app starts, so an app that's already open switches when you close and reopen it. Removing one hands it back to Windows.", |ui| {
                     if let Some(name) = &single {
                         ui.add_enabled(false, flat_button("Choose app", false)).on_disabled_hover_text(format!("This PC has one graphics chip, {name}. Choosing a chip per app needs two, such as an integrated one and a discrete one."));
                     } else if self.gpu_pick_job.is_some() {
@@ -3243,9 +3249,10 @@ impl App {
                                     kind: "MAINT",
                                     plan: fix::Plan {
                                         summary: format!(
-                                            "{} starts with Windows {}. The app and its startup entry stay; only the on/off switch Task Manager uses changes.",
+                                            "{} starts with Windows {}. The app and its startup entry stay; only the on/off switch Task Manager uses changes.{}",
                                             e.name,
-                                            if e.enabled { "no longer" } else { "again" }
+                                            if e.enabled { "no longer" } else { "again" },
+                                            if e.enabled { " If it's running now, it keeps running until you close it." } else { " It starts at your next sign-in." }
                                         ),
                                         action: fix::Action::Script { script: startup::switch_script(e, !e.enabled), admin: e.admin() },
                                     },
@@ -4019,11 +4026,15 @@ impl App {
                                         Some(v) => ("Puts back the values from before argus first changed them.", v.clone()),
                                         None => ("argus didn't make this change, so it has nothing earlier to put back. This sets each value to what a fresh Windows has.", optimize::defaults(t)),
                                     };
+                                    let summary = match optimize::timing(t) {
+                                        Some(when) => format!("{summary} {when}"),
+                                        None => summary.to_string(),
+                                    };
                                     want = Some(Pending {
                                         id: format!("tweak-undo-{}", t.id),
                                         name: format!("Undo {}", t.name),
                                         kind: "MAINT",
-                                        plan: fix::Plan { summary: summary.into(), action: fix::Action::Script { script: optimize::undo_script(&values), admin: t.admin() } },
+                                        plan: fix::Plan { summary, action: fix::Action::Script { script: optimize::undo_script(&values), admin: t.admin() } },
                                         wait_minutes: 5,
                                         after: After::Optimize,
                                     });
@@ -4145,7 +4156,7 @@ impl App {
                 kind: "MAINT",
                 plan: fix::Plan {
                     summary: format!(
-                        "Puts back the values you had before argus changed {} tweak{}. Each is restored on its own, so one that fails doesn't stop the rest; backups are kept for any that don't come back.",
+                        "Puts back the values you had before argus changed {} tweak{}. Each is restored on its own, so one that fails doesn't stop the rest; backups are kept for any that don't come back. Some take effect only after Explorer restarts, you sign in again or Windows restarts, as each tweak says.",
                         entries.len(),
                         if entries.len() == 1 { "" } else { "s" }
                     ),

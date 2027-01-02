@@ -271,7 +271,7 @@ pub fn run() {
                         .any(|e| crate::gpu::targets(e).iter().any(|t| running.contains(&t.display().to_string().to_lowercase())));
                     if any_open {
                         let source = if plugged { "Plugged in" } else { "On battery" };
-                        notify::toast_replacing("gpu", "argus", &format!("{source}: apps set by power source use the {which} GPU. Open ones switch after a restart."), "settings");
+                        notify::toast_replacing("gpu", "argus", &format!("{source}: apps set by power source use the {which} GPU. Open ones switch when you reopen them."), "settings");
                     }
                 }
             }

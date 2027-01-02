@@ -117,7 +117,7 @@ pub fn plan(check: &Check, result: &CheckResult) -> Option<Plan> {
             action: script(format!("Get-ScheduledTask -TaskName {} | Disable-ScheduledTask | Out-Null", q(task)), true),
         },
         Kind::Service { service, start } => Plan {
-            summary: format!("Sets the {service} service to start {start}. It doesn't start or stop it now."),
+            summary: format!("Sets the {service} service to start {start}. It doesn't start or stop it now; the new start type applies from the next restart."),
             action: script(format!("Set-Service -Name {} -StartupType {}", q(service), q(start)), true),
         },
         Kind::DeliveryOptimization { .. } => Plan {

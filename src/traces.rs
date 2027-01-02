@@ -399,7 +399,7 @@ fn remove_one(t: &Trace) -> String {
             id = q(&t.id)
         ),
         Kind::Service => format!(
-            "$sn = {sn}\n$s = Get-CimInstance Win32_Service -Filter \"Name='$($sn.Replace(\"'\", \"\\'\"))'\"\nif (-not $s) {{ throw 'no such service' }}\n$reg = Join-Path $dir ('service-' + $sn + '.reg')\n& reg.exe export ('HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + $sn) $reg /y | Out-Null\nif ($LASTEXITCODE) {{ throw 'could not back up its settings' }}\n$done.Add([pscustomobject]@{{ kind = 'Service'; name = $sn; displayName = $s.DisplayName; binPath = $s.PathName; startMode = $s.StartMode; reg = $reg }})\nif ($s.State -ne 'Stopped') {{ Stop-Service -Name $sn -Force -ErrorAction SilentlyContinue }}\n$o = & sc.exe delete $sn\n$code = $LASTEXITCODE; $global:LASTEXITCODE = 0\n# 1072: marked for deletion, gone once nothing holds it open.\nif ($code -and $code -ne 1072) {{ throw \"sc.exe delete stopped with exit code $code\" }}",
+            "$sn = {sn}\n$s = Get-CimInstance Win32_Service -Filter \"Name='$($sn.Replace(\"'\", \"\\'\"))'\"\nif (-not $s) {{ throw 'no such service' }}\n$reg = Join-Path $dir ('service-' + $sn + '.reg')\n& reg.exe export ('HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + $sn) $reg /y | Out-Null\nif ($LASTEXITCODE) {{ throw 'could not back up its settings' }}\n$done.Add([pscustomobject]@{{ kind = 'Service'; name = $sn; displayName = $s.DisplayName; binPath = $s.PathName; startMode = $s.StartMode; reg = $reg }})\nif ($s.State -ne 'Stopped') {{ Stop-Service -Name $sn -Force -ErrorAction SilentlyContinue }}\n$o = & sc.exe delete $sn\n$code = $LASTEXITCODE; $global:LASTEXITCODE = 0\n# 1072: marked for deletion, gone once nothing holds it open.\nif ($code -and $code -ne 1072) {{ throw \"sc.exe delete stopped with exit code $code\" }}\n# Something still holds it open, so Windows only marks it and finishes at the next restart.\nif (Get-Service -Name $sn -ErrorAction SilentlyContinue) {{ $global:ArgusAfterRestart = $true }}",
             sn = q(&t.id)
         ),
     }
@@ -416,7 +416,7 @@ pub fn remove_script(items: &[Trace], dir: &std::path::Path) -> String {
     for t in items {
         let label = format!("{}: {}", t.kind.label(), t.name);
         s += &format!(
-            "\n# {label}\ntry {{\n    & {{\n{}\n    }} | Out-Null\n    \"removed \" + {l}\n}} catch {{\n    $failed += {l} + ' (' + $_.Exception.Message + ')'\n}}\nSave-Done\n",
+            "\n# {label}\ntry {{\n    $global:ArgusAfterRestart = $false\n    & {{\n{}\n    }} | Out-Null\n    if ($global:ArgusAfterRestart) {{ \"removed \" + {l} + '; Windows finishes deleting it after a restart' }} else {{ \"removed \" + {l} }}\n}} catch {{\n    $failed += {l} + ' (' + $_.Exception.Message + ')'\n}}\nSave-Done\n",
             remove_one(t),
             l = q(&label)
         );

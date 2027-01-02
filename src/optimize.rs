@@ -170,7 +170,7 @@ pub const TWEAKS: &[Tweak] = &[
         category: Category::Ads,
         name: "Remove web results from Start search",
         detail: "Start search shows only apps, files and settings, without Bing results.",
-        caution: "Takes effect after Explorer restarts or you sign in again.",
+        caution: EXPLORER_RESTART,
         power: None,
         changes: &[Change { path: r"HKCU\Software\Policies\Microsoft\Windows\Explorer", name: "DisableSearchBoxSuggestions", value: Val::Dword(1) }],
     },
@@ -215,7 +215,7 @@ pub const TWEAKS: &[Tweak] = &[
         category: Category::Background,
         name: "Stop Edge running in the background",
         detail: "Edge stops starting with Windows to open faster (Startup boost) and stops running after you close it.",
-        caution: "Uses Edge's policies, which apply to every account; Edge then says it's managed by your organization.",
+        caution: "Uses Edge's policies, which apply to every account; Edge then says it's managed by your organization. Edge picks this up within about 15 minutes or when it restarts; an Edge already running in the background keeps running until you quit it from its tray icon.",
         power: None,
         changes: &[Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "StartupBoostEnabled", value: Val::Dword(0) }, Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Edge", name: "BackgroundModeEnabled", value: Val::Dword(0) }],
     },
@@ -298,7 +298,7 @@ pub const TWEAKS: &[Tweak] = &[
         category: Category::Ads,
         name: "Turn off search highlights",
         detail: "Search stops showing daily highlights and trending content.",
-        caution: "",
+        caution: EXPLORER_RESTART,
         power: None,
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings", name: "IsDynamicSearchBoxEnabled", value: Val::Dword(0) }],
     },
@@ -967,6 +967,14 @@ pub fn restore_point_script(label: &str) -> String {
     )
 }
 
+/// When a tweak takes effect, if not at once: the caution's "Takes effect ..." sentence, repeated for Undo and the result.
+pub fn timing(t: &Tweak) -> Option<&'static str> {
+    let c = t.caution;
+    let start = c.find("Takes effect").or_else(|| c.find("Takes full effect"))?;
+    let end = c[start..].find('.').map(|e| start + e + 1).unwrap_or(c.len());
+    Some(&c[start..end])
+}
+
 /// A restore point before a change: if Windows can't make one, the change still goes ahead, and the output says so.
 pub fn restore_point_before(label: &str) -> String {
     not_fatal(&restore_point_script(label))
@@ -1268,6 +1276,14 @@ mod tests {
         ok(&undo_script(&defaults(tw)));
         assert_eq!(key.get_value::<String, _>("F").unwrap(), "511", "the feature's own on bit stays on");
         assert_eq!(state(tw), State::Off);
+    }
+
+    #[test]
+    fn timing_is_the_takes_effect_sentence() {
+        assert_eq!(find("mouse-acceleration").and_then(timing), Some("Takes effect after you sign out and back in."));
+        assert_eq!(find("search-highlights").and_then(timing), Some(EXPLORER_RESTART));
+        assert_eq!(find("telemetry-service").and_then(timing), Some("Takes effect after a restart."));
+        assert_eq!(find("transparency").and_then(timing), None);
     }
 
     #[test]

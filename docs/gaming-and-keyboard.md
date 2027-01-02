@@ -21,7 +21,7 @@ Windows holds notifications back while a game is full screen, so each warning al
 
 This needs two graphics chips, a power-saving one and a high-performance one, as most gaming laptops have. argus asks Windows which chip it uses for each. On a PC where the same chip does both, the section says so, **Choose app** is greyed out (hover it for why), and Home shows the chip's name instead of which chip is in use.
 
-argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you restart it; if an app set by power source is open when you plug in or unplug, one notification says so.
+argus sets the same per-app choice as Settings → System → Display → Graphics, under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, and leaves any other options stored there (such as Auto HDR) alone. argus switches the moment Windows reports the change. Windows applies the choice when an app starts, so an app that's already open keeps its GPU until you close and reopen it; if an app set by power source is open when you plug in or unplug, one notification says so.
 
 Some apps, Discord among them, install each version in its own `app-x.y.z` folder, and Windows keeps the choice per exe path. For those, argus covers every version folder and checks again every minute, so an update doesn't undo it.
 
