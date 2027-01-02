@@ -4250,24 +4250,27 @@ impl App {
         section_body(ui, |ui| {
             ui.add(egui::Label::new(RichText::new("Settings that tuning tools and guides often change, which make Windows slower, less safe or use more power. Fix puts back Windows' default.").color(dim()).size(12.5)).wrap());
             ui.add_space(6.0);
-            let rows = found.iter().map(|f| (f.id, f.title, f.detail.clone(), Some(f))).chain(std::iter::once((
+            let rows = found.iter().map(|f| (f.id, f.title.clone(), f.detail.clone(), Some(f))).chain(std::iter::once((
                 "boot",
-                "Debugging-only timer options at startup",
+                "Debugging-only timer options at startup".to_string(),
                 format!("Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.", harmful::BOOT_OPTIONS.join(", ")),
                 None,
             )));
-            for (id, title, detail, f) in rows {
-                hover_block(ui, egui::Id::unique(("harmful", id)), |row| {
+            for (n, (id, title, detail, f)) in rows.enumerate() {
+                hover_block(ui, egui::Id::unique(("harmful", id, n)), |row| {
                     let w = row.available_width();
                     fixed(row, (w - 260.0).max(120.0), |ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(title).color(fg()));
+                            ui.label(RichText::new(&title).color(fg()));
                             ui.add(egui::Label::new(RichText::new(&detail).color(dim()).size(12.5)).wrap());
                         });
                     });
                     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let pid = format!("harmful-{id}");
-                        if running.contains(&pid) {
+                        // Reported only: the app's maker has to fix it.
+                        if f.is_some_and(|f| f.fix.is_empty()) {
+                            ui.label(RichText::new("for the app's maker").color(faint()));
+                        } else if running.contains(&pid) {
                             busy_note(ui, "working…");
                         } else if !busy && text_button(ui, if f.is_some() { "Fix" } else { "Check" }).clicked() {
                             let (script, admin, when) = match f {
@@ -4278,7 +4281,7 @@ impl App {
                                 Some(_) => format!("Puts back Windows' default. {detail}{}", when.map(|w| format!(" {w}")).unwrap_or_default()),
                                 None => "Lists the PC's boot options and removes any of the debugging-only timer ones that are set. Nothing else is changed; a removal takes effect after a restart.".into(),
                             };
-                            want = Some(Pending { id: pid, name: title.to_string(), kind: "MAINT", plan: fix::Plan { summary, action: fix::Action::Script { script, admin } }, wait_minutes: 5, after: After::Optimize });
+                            want = Some(Pending { id: pid, name: title.clone(), kind: "MAINT", plan: fix::Plan { summary, action: fix::Action::Script { script, admin } }, wait_minutes: 5, after: After::Optimize });
                         }
                     });
                 });

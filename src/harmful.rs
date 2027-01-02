@@ -6,7 +6,7 @@ use crate::optimize::{self, Power};
 
 pub struct Found {
     pub id: &'static str,
-    pub title: &'static str,
+    pub title: String,
     /// What is set now and why it's worth undoing.
     pub detail: String,
     pub fix: String,
@@ -98,7 +98,58 @@ pub fn read() -> Reading {
 }
 
 pub fn scan() -> Vec<Found> {
-    found(&read())
+    let mut out = found(&read());
+    out.extend(unquoted_services().into_iter().map(|(name, path)| unquoted_found(&name, &path, |p| std::path::Path::new(p).exists())));
+    out
+}
+
+/// A service's program path up to `.exe` when it has a space and no quotes: Windows then tries each
+/// space as the end of the path, so `C:\Program Files\A B\x.exe` first tries `C:\Program.exe`.
+pub fn unquoted(image: &str) -> Option<&str> {
+    let image = image.trim();
+    if image.starts_with('"') {
+        return None;
+    }
+    let end = image.to_ascii_lowercase().find(".exe")? + 4;
+    let exe = &image[..end];
+    exe.contains(' ').then_some(exe)
+}
+
+/// The paths Windows would try before the real one.
+pub fn candidates(exe: &str) -> Vec<String> {
+    exe.match_indices(' ').map(|(i, _)| format!("{}.exe", &exe[..i])).collect()
+}
+
+/// Services run by Windows as programs (not drivers) with such a path.
+fn unquoted_services() -> Vec<(String, String)> {
+    let Some(root) = checks::open_key(r"HKLM\SYSTEM\CurrentControlSet\Services") else { return vec![] };
+    let mut out = vec![];
+    for name in root.enum_keys().flatten() {
+        let Ok(k) = root.open_subkey(&name) else { continue };
+        // 0x10 and 0x20: a service in its own process or a shared one; drivers are loaded by the kernel, not from this path.
+        let Ok(kind) = k.get_value::<u32, _>("Type") else { continue };
+        if kind & 0x30 == 0 {
+            continue;
+        }
+        let Ok(image) = k.get_value::<String, _>("ImagePath") else { continue };
+        if let Some(exe) = unquoted(&image) {
+            out.push((name, exe.to_string()));
+        }
+    }
+    out
+}
+
+fn unquoted_found(name: &str, exe: &str, exists: impl Fn(&str) -> bool) -> Found {
+    let taken: Vec<String> = candidates(exe).into_iter().filter(|c| exists(c)).collect();
+    let detail = if taken.is_empty() {
+        format!(
+            "{exe} has spaces but no quotes, so Windows would run a program at {} instead, if one were put there. Windows' usual folder permissions stop ordinary accounts doing that, so it's a flaw for the app's maker to fix: update or reinstall the app.",
+            candidates(exe).join(" or ")
+        )
+    } else {
+        format!("{exe} has spaces but no quotes, and a program is already at {}, which Windows runs instead when the service starts. Check what that file is.", taken.join(" and "))
+    };
+    Found { id: "unquoted", title: format!("The {name} service's path isn't quoted"), detail, fix: String::new(), admin: true, when: None }
 }
 
 pub fn found(r: &Reading) -> Vec<Found> {
@@ -107,7 +158,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if let Some(n) = r.spectre_override.filter(|n| n & 3 != 0) {
         out.push(Found {
             id: "spectre",
-            title: "CPU security protections are turned off",
+            title: "CPU security protections are turned off".into(),
             detail: format!("FeatureSettingsOverride is {n}, which turns off Windows' protection against Spectre and Meltdown, CPU flaws that let a program or a web page read other programs' memory. Any speed gain on recent CPUs is small."),
             fix: remove(MEMORY, &["FeatureSettingsOverride", "FeatureSettingsOverrideMask"]),
             admin: true,
@@ -117,7 +168,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.global_timer == Some(1) {
         out.push(Found {
             id: "global-timer",
-            title: "The system-wide timer setting is on",
+            title: "The system-wide timer setting is on".into(),
             detail: "GlobalTimerResolutionRequests brings back the old behaviour where one app asking for a finer timer keeps the whole PC at it. Microsoft says finer timers stop the CPU saving power; since 2020 Windows gives each app its own.".into(),
             fix: remove(KERNEL, &["GlobalTimerResolutionRequests"]),
             admin: true,
@@ -127,7 +178,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.sysmain_start == Some(4) {
         out.push(Found {
             id: "sysmain",
-            title: "SysMain is disabled",
+            title: "SysMain is disabled".into(),
             detail: "SysMain keeps the apps you use often ready in memory so they open faster. Microsoft advises against disabling it, and tests find no speed gain from doing so.".into(),
             fix: "Set-Service -Name SysMain -StartupType Automatic\nStart-Service -Name SysMain\nWrite-Output 'SysMain: automatic and running'".into(),
             admin: true,
@@ -137,7 +188,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.battery && r.min_cpu_dc == Some(100) {
         out.push(Found {
             id: "min-cpu",
-            title: "The CPU never slows down on battery",
+            title: "The CPU never slows down on battery".into(),
             detail: "The power plan's minimum processor state on battery is 100%, so the CPU stays at full speed even when idle, costing battery and heat. Windows' plans use 5%.".into(),
             fix: format!(
                 "powercfg /setdcvalueindex SCHEME_CURRENT {} {} 5\nif ($LASTEXITCODE) {{ throw \"powercfg stopped with exit code $LASTEXITCODE\" }}\npowercfg /setactive SCHEME_CURRENT\nWrite-Output 'Minimum processor state on battery: 5%'",
@@ -151,7 +202,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.battery && ultimate {
         out.push(Found {
             id: "ultimate",
-            title: "Ultimate Performance is the power plan on a PC with a battery",
+            title: "Ultimate Performance is the power plan on a PC with a battery".into(),
             detail: "Microsoft made this plan for workstations; it keeps the hardware from saving power, which drains a battery and adds heat. Balanced still gives full speed when something needs it.".into(),
             fix: format!("powercfg /setactive {BALANCED}\nif ($LASTEXITCODE) {{ throw \"powercfg stopped with exit code $LASTEXITCODE\" }}\nWrite-Output 'Power plan: Balanced'"),
             admin: false,
@@ -163,7 +214,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if let Some(n) = low(r.mouse_queue) {
         out.push(Found {
             id: "mouse-queue",
-            title: "The mouse input buffer is smaller than Windows' default",
+            title: "The mouse input buffer is smaller than Windows' default".into(),
             detail: format!("MouseDataQueueSize is {n}, below Windows' 100. Microsoft only documents raising it; set low, clicks and movement can be lost."),
             fix: remove(r"HKLM\SYSTEM\CurrentControlSet\Services\mouclass\Parameters", &["MouseDataQueueSize"]),
             admin: true,
@@ -173,7 +224,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if let Some(n) = low(r.keyboard_queue) {
         out.push(Found {
             id: "keyboard-queue",
-            title: "The keyboard input buffer is smaller than Windows' default",
+            title: "The keyboard input buffer is smaller than Windows' default".into(),
             detail: format!("KeyboardDataQueueSize is {n}, below Windows' 100. Microsoft only documents raising it; set low, key presses can be lost."),
             fix: set(r"HKLM\SYSTEM\CurrentControlSet\Services\kbdclass\Parameters", "KeyboardDataQueueSize", 100),
             admin: true,
@@ -183,7 +234,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.responsiveness == Some(100) {
         out.push(Found {
             id: "responsiveness",
-            title: "Multimedia scheduling is turned off",
+            title: "Multimedia scheduling is turned off".into(),
             detail: "SystemResponsiveness is 100, which Microsoft documents as turning off the scheduler that keeps audio and video smooth while the PC is busy. Lower values than Windows' 20 make no difference, as Windows treats them as 20.".into(),
             fix: set(SYSTEM_PROFILE, "SystemResponsiveness", 20),
             admin: true,
@@ -193,7 +244,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.pua_policy == Some(0) || (r.pua_policy.is_none() && matches!(r.pua, Some(0 | 2))) {
         out.push(Found {
             id: "pua",
-            title: "Potentially unwanted app blocking is off",
+            title: "Potentially unwanted app blocking is off".into(),
             detail: "Microsoft Defender isn't blocking adware, bundled toolbars and similar unwanted apps, which it does on a new Windows. Only matters if Defender is your antivirus.".into(),
             fix: format!(
                 "{}\nSet-MpPreference -PUAProtection Enabled\nif ((Get-MpPreference).PUAProtection -ne 1) {{ throw 'Microsoft Defender did not keep the change. It needs to be the active antivirus.' }}\nWrite-Output 'Potentially unwanted app blocking: on'",
@@ -206,7 +257,7 @@ pub fn found(r: &Reading) -> Vec<Found> {
     if r.sehop_off == Some(1) {
         out.push(Found {
             id: "sehop",
-            title: "Exception chain validation (SEHOP) is off",
+            title: "Exception chain validation (SEHOP) is off".into(),
             detail: "SEHOP stops a kind of attack on 32-bit programs and is on by default in Windows 11. DisableExceptionChainValidation turns it off.".into(),
             fix: remove(KERNEL, &["DisableExceptionChainValidation"]),
             admin: true,
@@ -230,6 +281,20 @@ pub fn boot_script() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unquoted_paths_with_spaces_before_the_exe_count() {
+        assert_eq!(unquoted(r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\Upc.exe"), Some(r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\Upc.exe"));
+        assert_eq!(unquoted(r#""C:\Program Files\A\b.exe" -x"#), None);
+        assert_eq!(unquoted(r"C:\Windows\system32\svchost.exe -k netsvcs -p"), None, "spaces only in the arguments");
+        assert_eq!(unquoted(r"C:\Tools\a.EXE /run now"), None);
+        assert_eq!(unquoted(r"\SystemRoot\System32\drivers\x.sys"), None);
+        assert_eq!(candidates(r"C:\Program Files\A B\x.exe"), [r"C:\Program.exe", r"C:\Program Files\A.exe"]);
+        let f = unquoted_found("Svc", r"C:\Program Files\A B\x.exe", |_| false);
+        assert!(f.detail.contains(r"C:\Program.exe or C:\Program Files\A.exe") && f.fix.is_empty());
+        let f = unquoted_found("Svc", r"C:\Program Files\A B\x.exe", |p| p == r"C:\Program.exe");
+        assert!(f.detail.contains(r"already at C:\Program.exe"), "{}", f.detail);
+    }
 
     fn clean() -> Reading {
         Reading {
