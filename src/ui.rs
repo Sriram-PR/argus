@@ -1007,6 +1007,7 @@ impl App {
                     }
                     if id.starts_with("temp-") {
                         self.say(match &r {
+                            Ok(out) if id == "temp-dumps" => format!("{name}: {}.", out.lines().rev().find(|l| l.starts_with("moved")).unwrap_or("done")),
                             Ok(out) => format!("{name}: {}. Files in use or changed in the last day were kept.", out.lines().rev().find(|l| l.starts_with("freed")).unwrap_or("done")),
                             Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                         });
@@ -2332,6 +2333,65 @@ impl App {
                         let updates = t.updates.map(mb).unwrap_or_else(|| "size unknown: only administrators can look inside".into());
                         ui.label(RichText::new(format!("      Windows temp folder  ·  {windows}")).color(dim()));
                         ui.label(RichText::new(format!("      Windows Update downloads  ·  {updates}")).color(dim()));
+                        ui.add_space(6.0);
+                        let dump_bytes: u64 = t.dumps.iter().map(|d| d.bytes).sum();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("App crash dumps").color(fg()));
+                            let count = match t.dumps.len() {
+                                0 => "none".to_string(),
+                                1 => format!("1 file  ·  {}", mb(dump_bytes)),
+                                n => format!("{n} files  ·  {}", mb(dump_bytes)),
+                            };
+                            ui.label(RichText::new(count).color(dim()).size(12.5));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if self.is_running("temp-dumps") {
+                                    busy_note(ui, "moving…");
+                                } else if !t.dumps.is_empty() {
+                                    if !busy && bordered_button(ui, "Move to Recycle Bin").clicked() {
+                                        let paths: Vec<std::path::PathBuf> = t.dumps.iter().map(|d| d.path.clone()).collect();
+                                        let mut p = script("temp-dumps", "Move crash dumps to the Recycle Bin", temp::dumps_script(&paths), false, 5);
+                                        p.plan.summary = format!(
+                                            "Moves the {} crash dump{} Windows saved when apps crashed ({}) to the Recycle Bin. They're only useful to send to an app's developer; argus's crash findings come from Windows' event log, not these files.",
+                                            paths.len(),
+                                            if paths.len() == 1 { "" } else { "s" },
+                                            mb(dump_bytes)
+                                        );
+                                        want = Some(p);
+                                    }
+                                    ui.add_space(8.0);
+                                    if bordered_button(ui, "Open folder").clicked() {
+                                        let _ = std::process::Command::new("explorer.exe").arg(temp::dumps_dir()).spawn();
+                                    }
+                                }
+                            });
+                        });
+                        for d in t.dumps.iter().take(5) {
+                            let when = d.modified.and_then(Time::from_system).map(|m| m.format("%d %b %Y").to_string()).unwrap_or_default();
+                            ui.label(RichText::new(format!("      {}  ·  {when}  ·  {}", d.app, mb(d.bytes))).color(dim()));
+                        }
+                        if t.dumps.len() > 5 {
+                            ui.label(RichText::new(format!("      and {} more", t.dumps.len() - 5)).color(dim()));
+                        }
+                        if let Some(old) = t.windows_old {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Previous Windows installation").color(fg()));
+                                ui.label(RichText::new(mb(old)).color(dim()).size(12.5));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if bordered_button(ui, "Open Storage settings").clicked() {
+                                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:storagesense").spawn();
+                                    }
+                                });
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("      Windows.old, kept after a feature update so you can go back, usually for 10 days. Windows removes it itself: Storage > Temporary files > Previous Windows installation(s).")
+                                        .color(dim())
+                                        .size(12.5),
+                                )
+                                .wrap(),
+                            );
+                        }
                     }
                 }
             });

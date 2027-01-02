@@ -9,6 +9,56 @@ pub struct Sizes {
     /// None when the folder can't be read without admin.
     pub windows: Option<u64>,
     pub updates: Option<u64>,
+    /// Crash dumps Windows saved for apps that crashed, newest first.
+    pub dumps: Vec<Dump>,
+    /// The copy of the previous Windows a feature update keeps for going back; None when there isn't one.
+    pub windows_old: Option<u64>,
+}
+
+pub struct Dump {
+    pub path: PathBuf,
+    /// The app that crashed, from the file name, like `explorer.exe`.
+    pub app: String,
+    pub bytes: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// Where Windows Error Reporting saves apps' crash dumps by default. Nothing argus reports comes from these:
+/// its crash findings read the event log.
+pub fn dumps_dir() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("CrashDumps")
+}
+
+/// Crash dumps are named like `app.exe.1234.dmp`, after the app and its process id.
+fn dump_app(name: &str) -> String {
+    let stem = name.strip_suffix(".dmp").unwrap_or(name);
+    match stem.rsplit_once('.') {
+        Some((app, pid)) if pid.chars().all(|c| c.is_ascii_digit()) => app.to_string(),
+        _ => stem.to_string(),
+    }
+}
+
+pub fn dumps() -> Vec<Dump> {
+    let mut out: Vec<Dump> = std::fs::read_dir(dumps_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("dmp")))
+        .filter_map(|e| {
+            let md = e.metadata().ok()?;
+            Some(Dump { app: dump_app(&e.file_name().to_string_lossy()), path: e.path(), bytes: md.len(), modified: md.modified().ok() })
+        })
+        .collect();
+    out.sort_by_key(|d| std::cmp::Reverse(d.modified));
+    out
+}
+
+/// Moves the crash dumps to the Recycle Bin, each by its own path, so one that's gone or in use doesn't stop the rest.
+pub fn dumps_script(paths: &[PathBuf]) -> String {
+    let list = paths.iter().map(|p| format!("'{}'", p.display().to_string().replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+    format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic\n$moved = 0\n$failed = @()\nforeach ($f in @({list})) {{\n    if (-not (Test-Path -LiteralPath $f)) {{ continue }}\n    try {{ [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f, 'OnlyErrorDialogs', 'SendToRecycleBin'); $moved++ }} catch {{ $failed += (Split-Path -Leaf $f) }}\n}}\nWrite-Output \"moved $moved to the Recycle Bin\"\nif ($failed) {{ throw ('not moved: ' + ($failed -join ', ')) }}"
+    )
 }
 
 fn windows_dir() -> PathBuf {
@@ -58,7 +108,15 @@ pub fn sizes() -> Sizes {
         user_cleanable: cleanable_size(&temp),
         windows: readable_size(&windows_dir().join("Temp")),
         updates: readable_size(&windows_dir().join(r"SoftwareDistribution\Download")),
+        dumps: dumps(),
+        windows_old: windows_old(),
     }
+}
+
+fn windows_old() -> Option<u64> {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let dir = PathBuf::from(format!(r"{drive}\Windows.old"));
+    dir.is_dir().then(|| crate::leftovers::size_of(&dir))
 }
 
 /// Deletes what's in the folders and hasn't changed for a day, so files an open app or a running
@@ -117,6 +175,18 @@ mod tests {
         assert!(live.exists(), "an old folder with something recent inside stays");
         assert!(root.join("outside.tmp").exists(), "nothing outside the folder is touched");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn crash_dumps_are_named_by_app_and_go_to_the_recycle_bin() {
+        assert_eq!(super::dump_app("explorer.exe.12345.dmp"), "explorer.exe");
+        assert_eq!(super::dump_app("Rainbow Six.exe.7.dmp"), "Rainbow Six.exe");
+        assert_eq!(super::dump_app("odd.dmp"), "odd");
+        let s = super::dumps_script(&[std::path::PathBuf::from(r"C:\x\it's.dmp")]);
+        assert!(s.contains(r"foreach ($f in @('C:\x\it''s.dmp'))") && s.contains("'SendToRecycleBin'"), "{s}");
+        // A dump already gone is skipped, not an error.
+        assert_eq!(crate::fix::run_wrapped(&super::dumps_script(&[std::env::temp_dir().join("argus-no-such.dmp")])), "OK\nmoved 0 to the Recycle Bin");
+        let _ = super::dumps();
     }
 
     #[test]
