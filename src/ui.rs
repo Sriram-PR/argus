@@ -300,6 +300,17 @@ struct AddCheck {
     name: String,
 }
 
+/// A check being edited: its id stays, so its mute and history stay with it.
+struct EditCheck {
+    id: String,
+    kind: config::Kind,
+    name: String,
+    group: String,
+    note: String,
+    target: String,
+    error: Option<String>,
+}
+
 fn spawn_job<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Receiver<Result<T, String>> {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
@@ -398,6 +409,7 @@ pub struct App {
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
+    edit_check: Option<EditCheck>,
     services_job: Job<Vec<checks::ServiceInfo>>,
     restore_point: bool,
     gpu_pick_job: Job<Option<String>>,
@@ -490,6 +502,7 @@ impl App {
             tweak_states: None,
             startup: None,
             add_check: None,
+            edit_check: None,
             services_job: None,
             restore_point: true,
             gpu_pick_job: None,
@@ -1505,7 +1518,7 @@ impl App {
                 // A child UI drawn into the row's already-reserved rect, so the row isn't laid out twice.
                 let mut row = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
                 let name_w = (w * 0.42).max(200.0);
-                let detail_w = (w - name_w - 190.0).max(80.0);
+                let detail_w = (w - name_w - 240.0).max(80.0);
                 fixed(&mut row, name_w, |ui| {
                     ui.add(egui::Label::new(RichText::new(&c.name).color(if muted { dim() } else { fg() })).truncate());
                 });
@@ -1525,6 +1538,18 @@ impl App {
                         ui.add_space(12.0);
                         if text_button(ui, "Remove").clicked() {
                             self.remove_confirm = Some((c.id.clone(), c.name.clone()));
+                        }
+                        ui.add_space(12.0);
+                        if text_button(ui, "Edit").clicked() {
+                            self.edit_check = Some(EditCheck {
+                                id: c.id.clone(),
+                                kind: c.kind.clone(),
+                                name: c.name.clone(),
+                                group: c.group.clone(),
+                                note: c.note.clone(),
+                                target: c.kind.target().map(|(_, v)| v).unwrap_or_default(),
+                                error: None,
+                            });
                         }
                     }
                 });
@@ -3996,6 +4021,110 @@ impl App {
         }
     }
 
+    /// Name, group, note and what the check wants; only the fields that changed are written.
+    fn edit_check_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.edit_check.take() else { return };
+        let (mut save, mut close) = (false, false);
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("edit-check")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.label(RichText::new("Edit check").font(semibold(16.0)).color(fg()));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(e.kind.describe()).color(dim())).wrap());
+            ui.add_space(12.0);
+            let field = |ui: &mut egui::Ui, label: &str, text: &mut String| {
+                ui.horizontal(|ui| {
+                    fixed(ui, 90.0, |ui| {
+                        ui.label(RichText::new(label).color(dim()));
+                    });
+                    ui.add(egui::TextEdit::singleline(text).desired_width(480.0));
+                });
+            };
+            field(ui, "Name", &mut e.name);
+            field(ui, "Group", &mut e.group);
+            ui.horizontal_top(|ui| {
+                fixed(ui, 90.0, |ui| {
+                    ui.label(RichText::new("Note").color(dim()));
+                });
+                ui.add(egui::TextEdit::multiline(&mut e.note).desired_rows(3).desired_width(480.0));
+            });
+            match &e.kind {
+                config::Kind::Service { .. } => {
+                    ui.horizontal(|ui| {
+                        fixed(ui, 90.0, |ui| {
+                            ui.label(RichText::new("Should start").color(dim()));
+                        });
+                        let cur = ["Automatic", "Manual", "Disabled"].into_iter().find(|s| *s == e.target);
+                        if let Some(v) = segmented(ui, &[("Automatic", "Automatic"), ("Manual", "Manual"), ("Disabled", "Disabled")], cur) {
+                            e.target = v.into();
+                        }
+                    });
+                }
+                config::Kind::DiskFree { .. } => field(ui, "Min GB free", &mut e.target),
+                k if k.target().is_some() => field(ui, "Should be", &mut e.target),
+                _ => {}
+            }
+            if let Some(err) = &e.error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(err).color(signal()));
+            }
+            ui.add_space(16.0);
+            button_row(ui, |ui| {
+                if ui.add_enabled(!e.name.trim().is_empty(), flat_button("Save", true)).clicked() {
+                    save = true;
+                }
+                ui.add_space(8.0);
+                if ui.add(flat_button("Cancel", false)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if save {
+            let old = self.cfg.as_ref().ok().and_then(|c| c.checks.iter().find(|c| c.id == e.id).cloned());
+            let mut fields: Vec<(&str, toml::Value)> = vec![];
+            let mut target_changed = false;
+            let result = (|| -> Result<(), String> {
+                let old = old.ok_or("it's no longer in checks.toml")?;
+                for (key, new, was) in [("name", e.name.trim(), old.name.as_str()), ("group", e.group.trim(), old.group.as_str()), ("note", e.note.trim(), old.note.as_str())] {
+                    if new != was {
+                        fields.push((key, new.into()));
+                    }
+                }
+                if let Some((key, was)) = e.kind.target() {
+                    if e.target.trim() != was.trim() {
+                        fields.push((key, e.kind.target_value(&e.target).map_err(|m| format!("Should be: {m}"))?));
+                        target_changed = true;
+                    }
+                }
+                if fields.is_empty() {
+                    return Ok(());
+                }
+                config::backup_current()?;
+                fields.iter().try_for_each(|(k, v)| config::set_check_field(&e.id, k, v))
+            })();
+            match result {
+                Ok(()) => {
+                    if !fields.is_empty() {
+                        self.cfg = config::load();
+                        state::log("INFO", format!("Edited check: {}", e.name.trim()));
+                        if target_changed {
+                            // What it reported was against the old value; the next check decides again.
+                            let _ = state::update(|s| s.results.retain(|r| r.id != e.id));
+                            self.reload_state();
+                            self.start_check(ctx);
+                        }
+                        self.say(format!("Saved {}.", e.name.trim()));
+                    }
+                    close = true;
+                }
+                Err(m) => e.error = Some(m),
+            }
+        }
+        if !close {
+            self.edit_check = Some(e);
+        }
+    }
+
     /// Asks before taking a check out of checks.toml, which is backed up first.
     fn remove_dialog(&mut self, ctx: &egui::Context) {
         let Some((id, name)) = self.remove_confirm.clone() else { return };
@@ -4595,6 +4724,7 @@ impl eframe::App for App {
         self.import_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.add_check_dialog(&ctx);
+        self.edit_check_dialog(&ctx);
         self.remove_dialog(&ctx);
         self.welcome_dialog(&ctx);
         self.toasts_overlay(&ctx);

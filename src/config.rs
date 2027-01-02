@@ -180,6 +180,34 @@ impl Kind {
             Kind::DiskFree { drive, min_gb } => format!("Drive {drive} has at least {min_gb} GB free"),
         }
     }
+
+    /// The field holding what the check wants, as text to edit. None for kinds that only look for something.
+    pub fn target(&self) -> Option<(&'static str, String)> {
+        match self {
+            Kind::Registry { expected, .. } | Kind::JsonFlag { expected, .. } => Some(("expected", expected.to_string())),
+            Kind::Service { start, .. } => Some(("start", start.clone())),
+            Kind::DeliveryOptimization { expected } | Kind::KnownFolder { expected, .. } => Some(("expected", expected.clone())),
+            Kind::DiskFree { min_gb, .. } => Some(("min_gb", min_gb.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Edited text for the field `target` names, in the type the check had: a number stays a number.
+    pub fn target_value(&self, text: &str) -> Result<toml::Value, String> {
+        let t = text.trim();
+        let number = || t.parse::<i64>().map(toml::Value::Integer).map_err(|_| format!("{t:?} isn't a whole number"));
+        match self {
+            Kind::Registry { expected, .. } | Kind::JsonFlag { expected, .. } => match expected {
+                Expected::Int(_) => number(),
+                Expected::Bool(_) => t.parse::<bool>().map(toml::Value::Boolean).map_err(|_| format!("{t:?} isn't true or false")),
+                Expected::Text(_) => Ok(text.into()),
+            },
+            Kind::DiskFree { .. } => t.parse::<u64>().map(|n| toml::Value::Integer(n as i64)).map_err(|_| format!("{t:?} isn't a whole number of GB")),
+            Kind::Service { .. } if !["Automatic", "Manual", "Disabled"].contains(&t) => Err(format!("{t:?} isn't Automatic, Manual or Disabled")),
+            _ if t.is_empty() => Err("it can't be empty".into()),
+            _ => Ok(t.into()),
+        }
+    }
 }
 
 /// Copies checks.toml to backups\checks-<time>.toml, if there is one. Returns the backup's path.
@@ -423,11 +451,12 @@ fn block_in(text: &str, id: &str) -> Option<String> {
     Some(lines[start..end].join("\n").trim_end().to_string())
 }
 
-/// Sets one field of the `[[check]]` with this id, leaving the rest of the file as written.
+/// Sets one field of the `[[check]]` with this id, adding it after the id if the check doesn't have it,
+/// and leaving the rest of the file as written.
 pub fn set_check_field(id: &str, key: &str, value: &toml::Value) -> Result<(), String> {
     let path = checks_file();
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let out = with_field(&text, id, key, value).ok_or_else(|| format!("{id} has no {key} in checks.toml"))?;
+    let out = with_field(&text, id, key, value).ok_or_else(|| format!("{id} is no longer in checks.toml"))?;
     parse(&out)?;
     std::fs::write(&path, out).map_err(|e| e.to_string())
 }
@@ -442,8 +471,14 @@ fn with_field(text: &str, id: &str, key: &str, value: &toml::Value) -> Option<St
         }
     })?;
     let end = (start + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
-    let line = (start..end).find(|&i| lines[i].trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('=')))?;
-    lines[line] = format!("{key} = {value}");
+    let set = format!("{key} = {value}");
+    match (start..end).find(|&i| lines[i].trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='))) {
+        Some(line) => lines[line] = set,
+        None => {
+            let id_line = (start..end).find(|&i| lines[i].trim() == target)?;
+            lines.insert(id_line + 1, set);
+        }
+    }
     let mut s = lines.join("\n");
     s.push('\n');
     Some(s)
@@ -530,6 +565,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edited_targets_keep_their_type() {
+        let reg = |e: Expected| Kind::Registry { path: "HKCU\\X".into(), value: "V".into(), expected: e };
+        assert_eq!(reg(Expected::Int(0)).target(), Some(("expected", "0".into())));
+        assert_eq!(reg(Expected::Int(0)).target_value(" 5 "), Ok(toml::Value::Integer(5)));
+        assert!(reg(Expected::Int(0)).target_value("five").is_err());
+        assert_eq!(reg(Expected::Text("1".into())).target_value("2"), Ok(toml::Value::String("2".into())), "text that looks like a number stays text");
+        assert_eq!(reg(Expected::Bool(true)).target_value("false"), Ok(toml::Value::Boolean(false)));
+        let disk = Kind::DiskFree { drive: "C:".into(), min_gb: 20 };
+        assert_eq!(disk.target(), Some(("min_gb", "20".into())));
+        assert!(disk.target_value("-1").is_err());
+        let svc = Kind::Service { service: "S".into(), start: "Disabled".into() };
+        assert_eq!(svc.target_value("Manual"), Ok(toml::Value::String("Manual".into())));
+        assert!(svc.target_value("Sometimes").is_err());
+        assert_eq!(Kind::ProcessAbsent { process: "x".into() }.target(), None);
+    }
+
+    #[test]
     fn a_field_is_set_in_its_own_check_only() {
         let text = "# mine\n[[check]]\nid = \"a\"\nname = \"A\"\nkind = \"registry\"\npath = 'HKCU\\X'\nvalue = \"V\"\nexpected = 0  # was off\n\n[[check]]\nid = \"b\"\nname = \"B\"\nkind = \"service\"\nservice = \"S\"\nstart = \"Disabled\"\nstart_note_x = 1\n";
         let out = with_field(text, "a", "expected", &toml::Value::Integer(1)).unwrap();
@@ -541,7 +593,9 @@ mod tests {
         let path = toml::Value::String(r#"C:\Users\it's "x""#.into());
         let out = with_field(text, "a", "expected", &path).unwrap();
         assert!(matches!(&parse(&out).unwrap().checks[0].kind, Kind::Registry { expected: Expected::Text(t), .. } if t == r#"C:\Users\it's "x""#), "{out}");
-        assert!(with_field(text, "a", "start", &toml::Value::Integer(1)).is_none(), "a field the check doesn't have");
+        let out = with_field(text, "a", "note", &toml::Value::String("mine".into())).unwrap();
+        assert!(out.contains("id = \"a\"\nnote = \"mine\"\nname = \"A\""), "a field the check doesn't have goes after its id: {out}");
+        assert_eq!(parse(&out).unwrap().checks[0].note, "mine");
         assert!(with_field(text, "c", "expected", &toml::Value::Integer(1)).is_none());
     }
 

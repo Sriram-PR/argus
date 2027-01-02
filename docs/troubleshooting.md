@@ -2,7 +2,7 @@
 
 ## A check says "can't check"
 
-argus couldn't read what the check looks at. Usually the thing is gone: a startup entry, service or settings file was renamed or uninstalled. Hover the check to see what it reads, then update or remove it in `checks.toml`, or mute it.
+argus couldn't read what the check looks at. Usually the thing is gone: a startup entry, service or settings file was renamed or uninstalled. Hover the check to see what it reads, then **Edit** or **Remove** it in Checks, or mute it.
 
 ## A check keeps saying "changed" after I changed the setting on purpose
 
