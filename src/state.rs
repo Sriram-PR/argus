@@ -105,7 +105,7 @@ impl Default for Settings {
             gpu_always_discrete: vec![],
             gpu_always_integrated: vec![],
             winget_skip: vec![],
-            theme: "ink".into(),
+            theme: "paper".into(),
             quiet_hours: true,
             quiet_from: 23,
             quiet_to: 8,
@@ -379,7 +379,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!((s.interval_minutes, s.first_check_delay_seconds), (60, 120));
         assert_eq!((s.quiet_hours, s.quiet_from, s.quiet_to), (true, 23, 8));
-        assert_eq!((s.theme.as_str(), s.vpn_words.as_str()), ("ink", "vpn, wireguard"));
+        assert_eq!((s.theme.as_str(), s.vpn_words.as_str()), ("paper", "vpn, wireguard"));
         assert!(s.notifications && s.defer_while_gaming && s.game_warnings && s.monthly_notice);
         assert!(!s.awake && s.awake_until.is_none() && !s.awake_screen && !s.remap_copilot);
     }
@@ -399,7 +399,7 @@ mod tests {
         }"#;
         let s: AppState = serde_json::from_str(old).unwrap();
         assert_eq!((s.settings.interval_minutes, s.settings.notifications), (30, false));
-        assert_eq!((s.settings.quiet_from, s.settings.quiet_to, s.settings.theme.as_str()), (23, 8, "ink"));
+        assert_eq!((s.settings.quiet_from, s.settings.quiet_to, s.settings.theme.as_str()), (23, 8, "paper"));
         assert_eq!(s.muted, ["disk-c"]);
         assert!(s.results[0].items.is_empty() && s.results[0].status == Status::Changed);
         assert_eq!(s.results[0].since, Time::parse("2026-12-31T07:51:22.1576018Z").unwrap());

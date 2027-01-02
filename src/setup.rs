@@ -131,6 +131,6 @@ mod tests {
     fn older_setup_file_gets_default_settings() {
         let text = r#"{"argus_setup":1,"exported":"1 Dec 2026","checks":"","muted":[],"settings":{"interval_minutes":15}}"#;
         let s = read(text).unwrap();
-        assert_eq!((s.settings.interval_minutes, s.settings.quiet_from, s.settings.theme.as_str()), (15, 23, "ink"));
+        assert_eq!((s.settings.interval_minutes, s.settings.quiet_from, s.settings.theme.as_str()), (15, 23, "paper"));
     }
 }

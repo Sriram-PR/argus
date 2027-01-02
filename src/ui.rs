@@ -32,6 +32,22 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 /// Settings → Appearance, by id and name. The first is the default.
 pub const THEMES: [(&str, &str, Palette); 4] = [
     (
+        "paper",
+        "Paper",
+        Palette {
+            bg: rgb(243, 241, 236),
+            panel: rgb(233, 230, 223),
+            hover: rgb(222, 218, 210),
+            fg: rgb(20, 20, 20),
+            dim: rgb(100, 97, 91),
+            faint: rgb(165, 161, 152),
+            line: rgb(196, 192, 184),
+            signal: rgb(206, 50, 24),
+            ok: rgb(20, 20, 20),
+            dark: false,
+        },
+    ),
+    (
         "ink",
         "Ink",
         Palette {
@@ -77,22 +93,6 @@ pub const THEMES: [(&str, &str, Palette); 4] = [
             signal: rgb(255, 90, 78),
             ok: rgb(91, 157, 255),
             dark: true,
-        },
-    ),
-    (
-        "paper",
-        "Paper",
-        Palette {
-            bg: rgb(243, 241, 236),
-            panel: rgb(233, 230, 223),
-            hover: rgb(222, 218, 210),
-            fg: rgb(20, 20, 20),
-            dim: rgb(100, 97, 91),
-            faint: rgb(165, 161, 152),
-            line: rgb(196, 192, 184),
-            signal: rgb(206, 50, 24),
-            ok: rgb(20, 20, 20),
-            dark: false,
         },
     ),
 ];
@@ -1838,23 +1838,27 @@ impl App {
                     }
                     _ => {}
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    for (id, label, s, wait, what) in [
+                let running: Vec<bool> = ["scan-full", "defs"].iter().map(|id| self.is_running(id)).collect();
+                setting_row(ui, "Scan and update", "Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.", |ui| {
+                    // Laid out from the right, so the last is added first.
+                    for (i, (id, label, s, wait, what)) in [
                         ("scan-full", "Full scan", maint::full_scan_script(), 600, "Defender checks every file on every drive. It takes a while and slows the PC a little meanwhile."),
                         ("defs", "Update definitions", maint::definitions_script(), 30, "Downloads Defender's latest list of known threats now, instead of waiting for Windows to do it on its own."),
-                    ] {
-                        if self.is_running(id) {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .rev()
+                    {
+                        if running[i] {
                             busy_note(ui, if id == "defs" { "updating…" } else { "scanning…" });
                         } else if ui.add(flat_button(label, false)).clicked() {
                             let mut p = script(id, label, s, false, wait);
                             p.plan.summary = what.into();
                             want = Some(p);
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                     }
                 });
-                ui.label(RichText::new("Scans run as you and keep going if this window is closed. A full scan takes a while and slows the PC a little.").color(dim()).size(12.5));
             });
         }
 
@@ -1923,7 +1927,12 @@ impl App {
         }
         if open {
             section_body(ui, |ui| {
-                ui.horizontal(|ui| {
+                setting_row(ui, "Restore points", "Listing and creating restore points needs admin. argus can make one before admin tweaks; restoring is done in Windows' own tool.", |ui| {
+                    if ui.add(flat_button("Open System Restore", false)).on_hover_text("Windows' own tool for going back to a restore point").clicked() {
+                        // rstrui needs admin, which a plain process start can't ask for; Explorer's launch shows the prompt.
+                        let _ = std::process::Command::new("explorer.exe").arg(format!(r"{}\System32\rstrui.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))).spawn();
+                    }
+                    ui.add_space(8.0);
                     if running_create {
                         busy_note(ui, "creating…");
                     } else if ui.add(flat_button("Create one now", false)).clicked() {
@@ -1934,12 +1943,7 @@ impl App {
                             "Saves a System Restore point now. Windows makes at most one a day, so it may say one was made recently instead.",
                         ));
                     }
-                    if ui.add(flat_button("Open System Restore", false)).on_hover_text("Windows' own tool for going back to a restore point").clicked() {
-                        // rstrui needs admin, which a plain process start can't ask for; Explorer's launch shows the prompt.
-                        let _ = std::process::Command::new("explorer.exe").arg(format!(r"{}\System32\rstrui.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))).spawn();
-                    }
                 });
-                ui.label(RichText::new("Listing and creating restore points needs admin. argus can make one before admin tweaks; restoring is done in Windows' own tool.").color(dim()).size(12.5));
                 if let Some(points) = &self.restore_points {
                     ui.add_space(6.0);
                     for (when, what) in points {
@@ -1995,7 +1999,7 @@ impl App {
         if open {
             section_body(ui, |ui| {
                 for g in gaming {
-                    ui.horizontal(|ui| {
+                    list_row(ui, |ui| {
                         fixed(ui, LABEL_W, |ui| {
                             ui.label(RichText::new(short(g.name)).color(dim())).on_hover_text(g.name);
                         });
@@ -2006,9 +2010,11 @@ impl App {
                                 None => "not set",
                             }));
                         });
-                        if text_button(ui, "Open settings").clicked() {
-                            let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
-                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if text_button(ui, "Open settings").clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(g.page).spawn();
+                            }
+                        });
                     });
                 }
                 ui.label(RichText::new("Turning hardware-accelerated GPU scheduling on or off needs a restart.").color(dim()).size(12.5));
@@ -2182,7 +2188,10 @@ impl App {
                     for p in self.st.deleted_leftovers.clone() {
                         let id = format!("unrecycle-{p}");
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate());
+                            // A path in its own column is cut short (in full on hover) instead of running under Restore.
+                            fixed(ui, (ui.available_width() - 110.0).max(100.0), |ui| {
+                                ui.add(egui::Label::new(RichText::new(&p).color(fg())).truncate()).on_hover_text(&p);
+                            });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self.is_running(&id) {
                                     ui.label(RichText::new("restoring…").color(dim()));
@@ -2211,7 +2220,9 @@ impl App {
                     let mut unignore: Option<String> = None;
                     for p in &self.st.ignored_leftovers {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(p).color(fg())).truncate());
+                            fixed(ui, (ui.available_width() - 110.0).max(100.0), |ui| {
+                                ui.add(egui::Label::new(RichText::new(p).color(fg())).truncate()).on_hover_text(p);
+                            });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if text_button(ui, "Unignore").clicked() {
                                     unignore = Some(p.clone());
@@ -2340,14 +2351,25 @@ impl App {
             });
         });
         if failed_any {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.")
-                        .color(dim()),
-                );
-                if bordered_button(ui, "Open sign-in options").clicked() {
-                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:signinoptions").spawn();
-                }
+            // The text keeps to its own column and the button sits at the right edge, level with the row's other buttons.
+            ui.horizontal(|ui| {
+                let text_w = (ui.available_width() - 200.0).max(200.0);
+                fixed(ui, text_w, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "A failed sign-in is a wrong PIN, password, face or fingerprint at the sign-in or lock screen, usually a typo. If one wasn't you, change your PIN and password.",
+                            )
+                            .color(dim()),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if bordered_button(ui, "Open sign-in options").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg("ms-settings:signinoptions").spawn();
+                    }
+                });
             });
         }
         if act {
@@ -2477,7 +2499,9 @@ impl App {
         let mut dismiss: Option<usize> = None;
         let mut want: Option<Pending> = None;
         let mut any = false;
-        let text_w = (ui.available_width() - time_w - action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
+        // Room for a wake finding's own button beside Dismiss.
+        let finding_action_w = 260.0;
+        let text_w = (ui.available_width() - time_w - finding_action_w - 2.0 * ui.spacing().item_spacing.x).max(200.0);
         for (i, f) in self.st.findings.iter().enumerate() {
             if f.dismissed && !self.show_dismissed {
                 continue;
@@ -2497,6 +2521,15 @@ impl App {
                         if !detail.is_empty() {
                             ui.add(egui::Label::new(RichText::new(&detail).color(dim()).size(12.5)).wrap());
                         }
+                    });
+                })).response;
+                // Centred on however tall the text turned out.
+                ui.allocate_ui_with_layout(Vec2::new(finding_action_w, text.rect.height()), Layout::right_to_left(Align::Center), |ui| {
+                    ui.scope(|ui| {
+                        if !f.dismissed && text_button(ui, "Dismiss").clicked() {
+                            dismiss = Some(i);
+                        }
+                        ui.add_space(12.0);
                         if !f.dismissed && head.starts_with("PC woke itself") && text_button(ui, "Turn off wake timers").clicked() {
                             want = Some(Pending {
                                 id: "wake-timers-off".into(),
@@ -2512,14 +2545,6 @@ impl App {
                         }
                         if !f.dismissed && head.contains("): woken by ") && text_button(ui, "Open Device Manager").on_hover_text("Find the device, open Properties > Power Management and untick 'Allow this device to wake the computer'").clicked() {
                             let _ = std::process::Command::new("mmc.exe").arg("devmgmt.msc").spawn();
-                        }
-                    });
-                })).response;
-                // Centred on however tall the text turned out.
-                ui.allocate_ui_with_layout(Vec2::new(action_w, text.rect.height()), Layout::right_to_left(Align::Center), |ui| {
-                    ui.scope(|ui| {
-                        if !f.dismissed && text_button(ui, "Dismiss").clicked() {
-                            dismiss = Some(i);
                         }
                     });
                 });
@@ -2643,21 +2668,28 @@ impl App {
             ui.add_space(10.0);
         }
 
-        let (open, _) =
-            section_row(ui, &mut self.open_sections, "set-appearance", "Appearance", &format!("{} theme", THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.1).unwrap_or(THEMES[0].1)), dim(), None);
-        if open {
-            section_body(ui, |ui| {
-                setting_row(ui, "Theme", "Ink is argus's own look. Ember is warmer, Harbor is cool like Windows, Paper is light.", |ui| {
-                    let opts: Vec<(&str, &'static str)> = THEMES.iter().map(|t| (t.1, t.0)).collect();
-                    let current = THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.0).unwrap_or(THEMES[0].0);
-                    if let Some(id) = segmented(ui, &opts, Some(current)) {
-                        s.theme = id.to_string();
-                        set_theme(id);
-                        apply_visuals(ui.ctx());
-                        changed = true;
-                    }
-                });
+        // The theme is the only appearance setting, so its choices sit on the row itself instead of behind a fold.
+        {
+            let w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+            let mut row = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+            fixed(&mut row, 180.0_f32.min(w * 0.3), |ui| {
+                ui.label(RichText::new("Appearance").font(semibold(14.5)).color(fg()));
             });
+            row.label(RichText::new("Theme").color(dim()));
+            row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(30.0);
+                let opts: Vec<(&str, &'static str)> = THEMES.iter().map(|t| (t.1, t.0)).collect();
+                let current = THEMES.iter().find(|t| t.0 == s.theme).map(|t| t.0).unwrap_or(THEMES[0].0);
+                let tips: Vec<&str> = THEMES.iter().map(|t| theme_tip(t.0)).collect();
+                if let Some(id) = segmented_tips(ui, &opts, Some(current), &tips) {
+                    s.theme = id.to_string();
+                    set_theme(id);
+                    apply_visuals(ui.ctx());
+                    changed = true;
+                }
+            });
+            ui.add_space(2.0);
         }
 
         let every = if s.interval_minutes % 60 == 0 { format!("{} h", s.interval_minutes / 60) } else { format!("{} min", s.interval_minutes) };
@@ -3780,8 +3812,14 @@ impl App {
                                 }
                                 if !installed_pass {
                                     list_row(ui, |ui| {
-                                        ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
-                                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
+                                        // Name and status in columns, so the status lines up whatever the name's length.
+                                        let name_w = (ui.available_width() * 0.4).clamp(160.0, 360.0);
+                                        fixed(ui, name_w, |ui| {
+                                            ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
+                                        });
+                                        fixed(ui, 150.0, |ui| {
+                                            ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
+                                        });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if w_parts.is_empty() {
                                                 if text_button(ui, "Watch again").clicked() {
@@ -3820,8 +3858,14 @@ impl App {
                                         ui.add(egui::Label::new(RichText::new(inst.join(", ")).color(dim()).size(12.5)).truncate());
                                         return;
                                     }
-                                    ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
-                                    ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
+                                    // Name and status in columns, so the status lines up whatever the name's length.
+                                    let name_w = (ui.available_width() * 0.4).clamp(160.0, 360.0);
+                                    fixed(ui, name_w, |ui| {
+                                        ui.add(egui::Label::new(RichText::new(p.label).color(dim())).truncate());
+                                    });
+                                    fixed(ui, 150.0, |ui| {
+                                        ui.label(RichText::new(if w_parts.is_empty() { "removed, not watched" } else { "removed, watched" }).color(dim()).size(12.5));
+                                    });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if w_parts.is_empty() {
                                             if text_button(ui, "Watch again").clicked() {
@@ -3861,8 +3905,13 @@ impl App {
                         for (part, on) in &others {
                             let plain = config::plain_part(part);
                             list_row(ui, |ui| {
-                                ui.add(egui::Label::new(RichText::new(&plain).color(dim())).truncate()).on_hover_text(part);
-                                ui.label(RichText::new(if *on { "removed, watched" } else { "removed, not watched" }).color(dim()).size(12.5));
+                                let name_w = (ui.available_width() * 0.4).clamp(160.0, 360.0);
+                                fixed(ui, name_w, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&plain).color(dim())).truncate()).on_hover_text(part);
+                                });
+                                fixed(ui, 150.0, |ui| {
+                                    ui.label(RichText::new(if *on { "removed, watched" } else { "removed, not watched" }).color(dim()).size(12.5));
+                                });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if *on {
                                         if text_button(ui, "Stop watching").clicked() {
@@ -5315,9 +5364,13 @@ impl eframe::App for App {
                 if self.cfg.is_err() && self.tab != Tab::Checks {
                     let mut go = false;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Your checks can't be read, so argus isn't checking anything.").color(signal()));
-                        ui.add_space(12.0);
-                        go = text_button(ui, "Open Checks to fix it").clicked();
+                        fixed(ui, (ui.available_width() - 200.0).max(200.0), |ui| {
+                            ui.add(egui::Label::new(RichText::new("Your checks can't be read, so argus isn't checking anything.").color(signal())).wrap());
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(scroll_strip(ui));
+                            go = text_button(ui, "Open Checks to fix it").clicked();
+                        });
                     });
                     if go {
                         self.tab = Tab::Checks;
@@ -5482,14 +5535,33 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
 
 /// A row of choices with the selected one highlighted. Returns the newly picked value.
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], selected: Option<T>) -> Option<T> {
+    segmented_tips(ui, options, selected, &[])
+}
+
+/// What a theme looks like, shown when hovering it in Settings.
+fn theme_tip(id: &str) -> &'static str {
+    match id {
+        "ink" => "Near-black with red",
+        "ember" => "Warm greys with amber",
+        "harbor" => "Cool blue-greys, like Windows",
+        "paper" => "Light, the default",
+        _ => "",
+    }
+}
+
+/// `segmented`, with `tips[i]` shown when hovering option `i`.
+fn segmented_tips<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], selected: Option<T>, tips: &[&str]) -> Option<T> {
     let mut picked = None;
     egui::Frame::new().stroke(Stroke::new(1.0, line())).corner_radius(CornerRadius::same(5)).inner_margin(Margin::same(2)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.horizontal(|ui| {
             // Inside a right-to-left row the cells are placed from the right, so feed them reversed.
             let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
-            let order: Vec<&(&str, T)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
-            for (label, value) in order {
+            let mut order: Vec<(usize, &(&str, T))> = options.iter().enumerate().collect();
+            if rtl {
+                order.reverse();
+            }
+            for (i, (label, value)) in order {
                 let sel = selected == Some(*value);
                 let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.5), fg());
                 let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(22.0, 10.0), Sense::click());
@@ -5503,7 +5575,11 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], sele
                 }
                 let color = if sel || resp.hovered() { fg() } else { dim() };
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, FontId::proportional(13.5), color);
-                if resp.clicked() && !sel {
+                let clicked = resp.clicked();
+                if let Some(tip) = tips.get(i) {
+                    resp.on_hover_text(*tip);
+                }
+                if clicked && !sel {
                     picked = Some(*value);
                 }
             }
@@ -6060,8 +6136,9 @@ fn default_window_size() -> [f32; 2] {
 }
 
 /// The window size for a work area of `w` by `h` points.
+/// 60% of the screen each way, but never below the window's smallest size or above the screen.
 fn fit_window(w: f32, h: f32) -> [f32; 2] {
-    [(w * 0.85).max(1200.0).min(w), (h * 0.9).max(820.0).min(h)]
+    [(w * 0.6).round().max(760.0).min(w), (h * 0.6).round().max(480.0).min(h)]
 }
 
 /// A full-width row that highlights under the pointer; its text buttons stay faint until then.
@@ -6211,7 +6288,11 @@ fn trace_hover(t: &traces::Trace) -> String {
 
 fn toolbar(ui: &mut egui::Ui, note: &str, buttons: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.label(RichText::new(note).color(dim()));
+        // The note keeps to its own column, so a long one is cut short (in full on hover) instead of running under the buttons.
+        let note_w = (ui.available_width() - 300.0).max(120.0);
+        fixed(ui, note_w, |ui| {
+            ui.add(egui::Label::new(RichText::new(note).color(dim())).truncate()).on_hover_text(note);
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Lines up with the section line's own button, which sits left of its open/close arrow.
             ui.add_space(29.0);
@@ -6609,15 +6690,14 @@ mod tests {
     }
 
     #[test]
-    fn window_fills_most_of_a_large_screen() {
-        assert_eq!(fit_window(2000.0, 1200.0), [1700.0, 1080.0]);
-        assert_eq!(fit_window(1300.0, 900.0), [1200.0, 820.0]);
+    fn window_opens_at_60_percent_of_the_screen() {
+        assert_eq!(fit_window(2000.0, 1200.0), [1200.0, 720.0]);
+        assert_eq!(fit_window(1000.0, 500.0), [760.0, 480.0], "never below the smallest window");
     }
 
     #[test]
     fn window_never_outgrows_a_small_screen() {
-        assert_eq!(fit_window(1024.0, 700.0), [1024.0, 700.0]);
-        assert_eq!(fit_window(1250.0, 700.0), [1200.0, 700.0]);
+        assert_eq!(fit_window(700.0, 400.0), [700.0, 400.0]);
     }
 
     #[test]
