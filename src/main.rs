@@ -3,8 +3,7 @@
 //! argus.exe --check    one check run, then exit
 //! argus.exe --keytest  log key events for 20 s to keytest.log
 
-// Tests stay console programs, so their output shows in a terminal.
-#![cfg_attr(not(test), windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
 
 mod activity;
 mod apps;
