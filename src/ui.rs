@@ -243,6 +243,18 @@ enum Undo {
     Unforget(state::RemovedCheck),
 }
 
+/// What happens to a watch once the action with this id succeeds: something switched off is
+/// watched from then on, something switched back on stops being watched.
+enum WatchNext {
+    Add(NewCheck),
+    Remove(String),
+}
+
+enum NewCheck {
+    Text(String),
+    Table(toml::Table),
+}
+
 struct Pending {
     id: String,
     name: String,
@@ -544,6 +556,7 @@ pub struct App {
     /// The welcome's choices: preset, Start with Windows, notifications, Start menu shortcut.
     welcome: (&'static str, bool, bool, bool),
     tweak_states: Option<(Instant, Vec<optimize::State>)>,
+    watch_next: std::collections::HashMap<String, WatchNext>,
     harmful: Option<(Instant, Vec<harmful::Found>)>,
     startup: Option<(Instant, Vec<startup::Entry>)>,
     add_check: Option<AddCheck>,
@@ -649,6 +662,7 @@ impl App {
             remove_confirm: None,
             welcome: ("common", true, true, true),
             tweak_states: None,
+            watch_next: Default::default(),
             harmful: None,
             startup: None,
             add_check: None,
@@ -961,13 +975,31 @@ impl App {
                             self.cfg = config::load();
                         }
                     }
+                    let mut watching = String::new();
+                    match self.watch_next.remove(&id).filter(|_| r.is_ok()) {
+                        Some(WatchNext::Add(c)) => {
+                            let added = match c {
+                                NewCheck::Text(t) => config::add_check(&t).is_ok(),
+                                NewCheck::Table(t) => config::add_check_table(t).is_ok(),
+                            };
+                            if added {
+                                self.cfg = config::load();
+                                state::log("INFO", format!("Watching {name}"));
+                                watching = " argus watches it now; Unwatch stops that.".into();
+                            }
+                        }
+                        Some(WatchNext::Remove(check)) if config::remove_check(&check).unwrap_or(false) => {
+                            self.cfg = config::load();
+                        }
+                        _ => {}
+                    }
                     // The tweak's own "Takes effect ..." sentence, so the result says when as well as that it's done.
                     let when =
                         id.strip_prefix("tweak-apply-").or_else(|| id.strip_prefix("tweak-undo-")).and_then(optimize::find).and_then(optimize::timing).map(|w| format!(" {w}")).unwrap_or_default();
                     self.say(match r {
                         Ok(out) => match out.lines().find(|l| l.starts_with(optimize::NO_RESTORE_POINT)) {
-                            Some(l) => format!("{name}: done, but {}.{when}", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
-                            None => format!("{name}: done.{when}"),
+                            Some(l) => format!("{name}: done, but {}.{when}{watching}", l.trim_end_matches('.').replacen("No restore point was made", "no restore point was made", 1)),
+                            None => format!("{name}: done.{when}{watching}"),
                         },
                         Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
@@ -3477,6 +3509,14 @@ impl App {
                             }
                             let once = matches!(e.place, startup::Place::Once(_));
                             if !once && !busy && text_button(ui, label).clicked() {
+                                let next = match (&watcher, e.enabled) {
+                                    (None, true) => Some(WatchNext::Add(NewCheck::Table(e.check()))),
+                                    (Some(id), false) => Some(WatchNext::Remove(id.clone())),
+                                    _ => None,
+                                };
+                                if let Some(n) = next {
+                                    self.watch_next.insert(format!("startup-{}", startup::slug(&e.name)), n);
+                                }
                                 *want = Some(Pending {
                                     id: format!("startup-{}", startup::slug(&e.name)),
                                     name: format!("{} {} at startup", if e.enabled { "Turn off" } else { "Turn on" }, e.name),
@@ -3629,6 +3669,14 @@ impl App {
                         } else if t.protected() {
                             ui.label(RichText::new("protected").color(faint())).on_hover_text("Windows doesn't let other programs change this task");
                         } else if !busy && text_button(ui, if t.enabled() { "Turn off" } else { "Turn on" }).clicked() {
+                            let next = match (&watcher, t.enabled()) {
+                                (None, true) => Some(WatchNext::Add(NewCheck::Table(tasks::check(t)))),
+                                (Some(id), false) => Some(WatchNext::Remove(id.clone())),
+                                _ => None,
+                            };
+                            if let Some(n) = next {
+                                self.watch_next.insert(pid.clone(), n);
+                            }
                             *want = Some(Pending {
                                 id: pid.clone(),
                                 name: format!("Turn {} the {} task", if t.enabled() { "off" } else { "on" }, t.name),
@@ -4481,6 +4529,7 @@ impl App {
         let mut want: Option<Pending> = None;
         let mut watch: Option<&'static optimize::Tweak> = None;
         let mut unwatch: Option<&'static optimize::Tweak> = None;
+        let mut auto_watch: Option<(String, WatchNext)> = None;
 
         for &cat in cats {
             let in_cat: Vec<(&'static optimize::Tweak, &optimize::State)> = optimize::TWEAKS.iter().zip(&states).filter(|(t, _)| t.category == cat).collect();
@@ -4560,6 +4609,9 @@ impl App {
                                     let _ = std::process::Command::new("explorer.exe").arg(uri).spawn();
                                 }
                             } else if *st != optimize::State::On && pointless.is_none() && !busy && text_button(ui, "Apply").clicked() {
+                                if optimize::watchable(t) && !watched.iter().any(|w| *w == format!("tweak-{}", t.id)) {
+                                    auto_watch = Some((format!("tweak-apply-{}", t.id), WatchNext::Add(NewCheck::Text(optimize::check_toml(t)))));
+                                }
                                 want = Some(Pending {
                                     id: format!("tweak-apply-{}", t.id),
                                     name: t.name.to_string(),
@@ -4605,6 +4657,9 @@ impl App {
                 Err(e) => format!("Couldn't add the check: {e}"),
             };
             self.say(msg);
+        }
+        if let Some((id, w)) = auto_watch {
+            self.watch_next.insert(id, w);
         }
         if want.is_some() {
             self.pending = want;
