@@ -6,7 +6,7 @@ A check watches one setting and tells you when it stops being the way you set it
 
 On first start argus sets up its bundled **Basic** set: free space on C:, suggested apps, advertising ID, tailored experiences, update peer sharing and Game Bar recording. After that, checks come from:
 
-- **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, a process that shouldn't be running, or a Store app that should stay removed.
+- **Add check** on the Checks page: a service's start type, a registry value, a scheduled task that should stay off, free space on a drive, a program that should stay uninstalled, a process that shouldn't be running, a Store app that should stay removed, where updates come from (**Update sharing**: Microsoft only, or also PCs on your network or the internet), a scheduled task that should stay gone (**Task gone**, by name, `*` allowed, in any folder), or where a folder such as Documents, Pictures or Downloads is (**Folder**, so you hear if it moves, say into OneDrive).
 - **Watch** on a tweak (Tweaks, or Ads and suggestions and AI features on Apps), on a startup app you've turned off (Apps → Startup apps), or on a removed Store app (Apps → Preinstalled apps). Removing Store apps from Preinstalled apps also watches them.
 - **Settings → Start from a preset**, which replaces all your checks with a ready-made set: **Basic**, **Privacy**, **No ads**, **No AI**, **Security** or **Gaming** (see [Presets](#presets)).
 
@@ -92,7 +92,7 @@ Before a preset, a restore, an import, Accept, Edit or Remove changes your check
 
 ## The checks.toml file
 
-For what the app doesn't build, such as a Store-app pattern that matches several apps, a check that no scheduled task matches a name, a value in an app's JSON settings file, a known folder, Delivery Optimization's mode or a custom Fix script, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
+For what the app doesn't build, such as a Store-app pattern that matches several apps, a value in an app's JSON settings file or a custom Fix script, edit `checks.toml` in the data folder (`%LOCALAPPDATA%\argus`). After editing, open **Settings → Checks → Edit the file (advanced) → Reload**, or restart argus.
 
 ### Layout of a check
 

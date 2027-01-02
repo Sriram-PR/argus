@@ -306,6 +306,24 @@ enum AddKind {
     Program,
     Process,
     StoreApp,
+    UpdateSharing,
+    TaskGone,
+    Folder,
+}
+
+/// Delivery Optimization's download modes as Get-DOConfig names them, with what each means.
+const DO_MODES: [(&str, &str); 3] = [("CdnOnly", "Microsoft only"), ("Lan", "Microsoft and PCs on my network"), ("Internet", "Microsoft and PCs on the internet")];
+
+/// Folders File Explorer shows, with their names under User Shell Folders (Downloads only has its GUID there).
+const FOLDERS: [(&str, &str); 6] =
+    [("Documents", "Personal"), ("Pictures", "My Pictures"), ("Music", "My Music"), ("Videos", "My Video"), ("Desktop", "Desktop"), ("Downloads", "{374DE290-123F-4565-9164-39C4925E467B}")];
+
+/// Where a folder is now, as Windows stores it (say %USERPROFILE%\Documents), or None if it has no setting.
+fn folder_now(value: &str) -> Option<String> {
+    match checks::reg_read(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders", value)? {
+        checks::RegVal::Text(t) => Some(t),
+        _ => None,
+    }
 }
 
 /// The Add check dialog's choices so far.
@@ -332,6 +350,11 @@ struct AddCheck {
     current: Option<Option<checks::RegVal>>,
     expected: String,
     name: String,
+    do_mode: String,
+    gone_task: String,
+    /// The folder's name under User Shell Folders, and where it is now.
+    folder: String,
+    folder_at: Option<String>,
 }
 
 /// A check being edited: its id stays, so its mute and history stay with it.
@@ -359,6 +382,12 @@ fn add_name(a: &AddCheck) -> String {
         AddKind::Disk => format!("{} has at least {} GB free", a.drive, a.min_gb.trim()),
         AddKind::Program if !a.program.trim().is_empty() => format!("{} stays uninstalled", a.program.trim()),
         AddKind::Process if !a.process.trim().is_empty() => format!("{} isn't running", process_name(&a.process)),
+        AddKind::UpdateSharing => DO_MODES.iter().find(|m| m.0 == a.do_mode).map(|m| format!("Updates come from {}", m.1.to_lowercase())).unwrap_or_default(),
+        AddKind::TaskGone if !a.gone_task.trim().is_empty() => format!("No {} task", a.gone_task.trim()),
+        AddKind::Folder => match (FOLDERS.iter().find(|f| f.1 == a.folder), &a.folder_at) {
+            (Some(f), Some(at)) => format!("{} stays at {at}", f.0),
+            _ => String::new(),
+        },
         _ => String::new(),
     }
 }
@@ -439,6 +468,25 @@ fn add_table(a: &AddCheck) -> Option<toml::Table> {
             set("pattern", format!("(?i){}", regex::escape(name)).into());
         }
         AddKind::StoreApp => return None,
+        AddKind::UpdateSharing => {
+            DO_MODES.iter().find(|m| m.0 == a.do_mode)?;
+            set("kind", "delivery_optimization".into());
+            set("expected", a.do_mode.clone().into());
+        }
+        AddKind::TaskGone => {
+            let task = a.gone_task.trim();
+            if task.is_empty() || task.contains('\\') {
+                return None;
+            }
+            set("kind", "tasks_absent".into());
+            set("task", task.into());
+        }
+        AddKind::Folder => {
+            FOLDERS.iter().find(|f| f.1 == a.folder)?;
+            set("kind", "known_folder".into());
+            set("value", a.folder.clone().into());
+            set("expected", a.folder_at.clone()?.into());
+        }
         AddKind::Process => {
             let name = process_name(&a.process);
             if name.is_empty() || name.contains(['\\', '/']) {
@@ -5196,6 +5244,9 @@ impl App {
                 ("Program", AddKind::Program),
                 ("Process", AddKind::Process),
                 ("Store app", AddKind::StoreApp),
+                ("Update sharing", AddKind::UpdateSharing),
+                ("Task gone", AddKind::TaskGone),
+                ("Folder", AddKind::Folder),
             ];
             if let Some(m) = segmented(ui, &kinds, Some(a.mode)) {
                 if m != a.mode {
@@ -5370,6 +5421,61 @@ impl App {
                         }
                     });
                     ui.label(RichText::new("argus tells you if a program with this file name is running when it checks.").color(dim()).size(12.5));
+                }
+                AddKind::UpdateSharing => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Updates from");
+                        let opts: Vec<(&str, &str)> = DO_MODES.iter().map(|m| (m.1, m.0)).collect();
+                        if let Some(m) = segmented(ui, &opts, Some(a.do_mode.as_str())) {
+                            a.do_mode = m.to_string();
+                            a.name = add_name(&a);
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("argus tells you if Windows starts getting updates another way, say after an update or a policy changes it. It reads the mode Windows actually uses.")
+                                .color(dim())
+                                .size(12.5),
+                        )
+                        .wrap(),
+                    );
+                }
+                AddKind::TaskGone => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Task name");
+                        if ui.add(egui::TextEdit::singleline(&mut a.gone_task).hint_text("OneDrive*").desired_width(300.0)).changed() {
+                            a.name = add_name(&a);
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("argus tells you if a scheduled task with this name comes back, in any folder. * matches anything, so OneDrive* catches every OneDrive task.")
+                                .color(dim())
+                                .size(12.5),
+                        )
+                        .wrap(),
+                    );
+                }
+                AddKind::Folder => {
+                    ui.horizontal(|ui| {
+                        label(ui, "Folder");
+                        let opts: Vec<(&str, &str)> = FOLDERS.iter().map(|f| (f.0, f.1)).collect();
+                        let cur = a.folder.clone();
+                        if let Some(f) = segmented(ui, &opts, Some(cur.as_str())) {
+                            a.folder = f.to_string();
+                            a.folder_at = folder_now(f);
+                            a.name = add_name(&a);
+                        }
+                    });
+                    match (&a.folder_at, a.folder.is_empty()) {
+                        (_, true) => {}
+                        (Some(at), _) => {
+                            ui.add(egui::Label::new(RichText::new(format!("It's at {at} now. argus tells you if it moves, say into OneDrive.")).color(fg())).wrap());
+                        }
+                        (None, _) => {
+                            ui.label(RichText::new("Windows has no setting for this folder, so it can't be watched.").color(signal()));
+                        }
+                    }
                 }
                 AddKind::StoreApp => {
                     ui.horizontal(|ui| {
@@ -7291,6 +7397,31 @@ mod tests {
             config::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}")).checks.remove(0)
         };
         let base = || AddCheck { drive: "C:".into(), min_gb: "20".into(), ..Default::default() };
+
+        let mut a = base();
+        a.mode = AddKind::UpdateSharing;
+        assert!(add_table(&a).is_none(), "no mode picked");
+        a.do_mode = "CdnOnly".into();
+        a.name = add_name(&a);
+        assert_eq!(a.name, "Updates come from microsoft only");
+        assert!(matches!(parsed(&a).kind, config::Kind::DeliveryOptimization { ref expected } if expected == "CdnOnly"));
+
+        let mut a = base();
+        a.mode = AddKind::TaskGone;
+        a.gone_task = r"\X\Y".into();
+        assert!(add_table(&a).is_none(), "a name, not a path");
+        a.gone_task = " OneDrive* ".into();
+        a.name = add_name(&a);
+        assert!(matches!(parsed(&a).kind, config::Kind::TasksAbsent { ref task } if task == "OneDrive*"));
+
+        let mut a = base();
+        a.mode = AddKind::Folder;
+        a.folder = "Personal".into();
+        assert!(add_table(&a).is_none(), "not read yet");
+        a.folder_at = Some(r"%USERPROFILE%\Documents".into());
+        a.name = add_name(&a);
+        assert_eq!(a.name, r"Documents stays at %USERPROFILE%\Documents");
+        assert!(matches!(parsed(&a).kind, config::Kind::KnownFolder { ref value, .. } if value == "Personal"));
         let mut a = base();
         a.mode = AddKind::Service;
         assert!(add_table(&a).is_none(), "nothing picked yet");
