@@ -1,7 +1,7 @@
 use crate::config::{self, Check, Config};
 use crate::state::{self, AppState, Status};
 use crate::time::{Dur, Time};
-use crate::{activity, apps, awake, checks, dns, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, update, winget};
+use crate::{activity, apps, awake, checks, dns, fix, harmful, leftovers, maint, optimize, portable, programs, setup, startup, tasks, temp, traces, tray, uninstall, update, winget};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -550,6 +550,7 @@ pub struct App {
     import_confirm: Option<(String, setup::Setup)>,
     backup_picker: bool,
     tweak_backups: bool,
+    uninstall_open: bool,
     /// The Clean up dialog: every backup argus keeps, and the ones ticked to go.
     cleanup: Option<(Vec<config::Stored>, std::collections::HashSet<std::path::PathBuf>)>,
     remove_confirm: Option<(String, String)>,
@@ -658,6 +659,7 @@ impl App {
             import_confirm: None,
             backup_picker: false,
             tweak_backups: false,
+            uninstall_open: false,
             cleanup: None,
             remove_confirm: None,
             welcome: ("common", true, true, true),
@@ -3352,6 +3354,11 @@ impl App {
                         }
                     }
                 });
+                setting_row(ui, "Uninstall argus", "Removes argus and its data from this PC. What it changed in Windows stays as it is.", |ui| {
+                    if bordered_button(ui, "Uninstall…").clicked() {
+                        self.uninstall_open = true;
+                    }
+                });
             });
         }
         if want.is_some() {
@@ -4753,6 +4760,88 @@ impl App {
         }
     }
 
+    /// What Uninstall takes away and what it leaves, with Export for tweak backups, which go with the data folder.
+    fn uninstall_dialog(&mut self, ctx: &egui::Context) {
+        if !self.uninstall_open {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap_or_default();
+        let data = config::data_dir();
+        let backups = self.st.tweak_undo.len();
+        let (mut go, mut export, mut close) = (false, false, false);
+        let frame = egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0, line())).inner_margin(Margin::same(24));
+        egui::Modal::new(egui::Id::unique("uninstall")).frame(frame).backdrop_color(Color32::from_black_alpha(170)).show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.label(RichText::new("Uninstall argus").font(semibold(16.0)).color(fg()));
+            ui.add_space(8.0);
+            ui.label(RichText::new("This goes:").color(fg()));
+            for line in uninstall::what_goes(&exe, &data) {
+                ui.add(egui::Label::new(RichText::new(format!("·  {line}")).color(dim())).wrap());
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("This stays:").color(fg()));
+            ui.add(
+                egui::Label::new(RichText::new("·  Tweaks you applied, apps you removed, and startup apps and tasks you turned off. Undo them in argus first if you want them back.").color(dim()))
+                    .wrap(),
+            );
+            if backups > 0 {
+                ui.add_space(8.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{backups} tweak{} have the values you had before, kept in the data folder. Export saves them to your Desktop as a .reg file and a restore.ps1 that work without argus.",
+                            if backups == 1 { "" } else { "s" }
+                        ))
+                        .color(signal()),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if ui.add(flat_button("Uninstall", true)).clicked() {
+                    go = true;
+                }
+                ui.add_space(10.0);
+                if backups > 0 && bordered_button(ui, "Export tweak backups").clicked() {
+                    export = true;
+                }
+                ui.add_space(10.0);
+                if bordered_button(ui, "Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if export {
+            let entries: Vec<(String, Vec<optimize::Saved>)> =
+                self.st.tweak_undo.iter().map(|(id, v)| (optimize::find(id).map(|t| t.name.to_string()).unwrap_or_else(|| id.clone()), v.clone())).collect();
+            // Shell Folders has the Desktop where it really is, say moved into OneDrive.
+            let desktop = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+                .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")
+                .and_then(|k| k.get_value::<String, _>("Desktop"))
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| std::path::PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Desktop"));
+            let dir = desktop.join(format!("argus tweak backups {}", Time::now().format("%Y%m%d-%H%M%S")));
+            self.say(match optimize::export(&entries, &dir) {
+                Ok(()) => {
+                    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                    format!("Saved to {}: values.reg and restore.ps1.", dir.display())
+                }
+                Err(e) => format!("Couldn't export: {e}"),
+            });
+        }
+        if go {
+            match uninstall::start(&start_menu_link()) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => self.say(format!("Couldn't uninstall: {e}")),
+            }
+            close = true;
+        }
+        if close {
+            self.uninstall_open = false;
+        }
+    }
+
     /// The backups Clean up may offer: not the folder a removal that's still running is writing to.
     fn cleanable(&self) -> Vec<config::Stored> {
         config::stored_backups().into_iter().filter(|s| self.traces_removing.as_ref().is_none_or(|(dir, _)| *dir != s.path)).collect()
@@ -6017,6 +6106,7 @@ impl eframe::App for App {
         self.import_dialog(&ctx);
         self.backup_dialog(&ctx);
         self.tweak_backups_dialog(&ctx);
+        self.uninstall_dialog(&ctx);
         self.cleanup_dialog(&ctx);
         self.add_check_dialog(&ctx);
         self.edit_check_dialog(&ctx);

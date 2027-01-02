@@ -33,6 +33,7 @@ mod time;
 mod traces;
 mod tray;
 mod ui;
+mod uninstall;
 mod update;
 mod winget;
 
