@@ -1070,6 +1070,13 @@ impl App {
                         }
                         _ => {}
                     }
+                    // What the boot options Check found, shown instead of a bare "done" and kept for its row.
+                    let boot_said = r
+                        .as_ref()
+                        .ok()
+                        .filter(|_| id == "harmful-boot")
+                        .map(|out| out.lines().map(str::trim).filter(|l| l.starts_with("None of") || l.starts_with("Removed")).collect::<Vec<_>>().join(" "))
+                        .filter(|s| !s.is_empty());
                     // The tweak's own "Takes effect ..." sentence, so the result says when as well as that it's done.
                     let when =
                         id.strip_prefix("tweak-apply-").or_else(|| id.strip_prefix("tweak-undo-")).and_then(optimize::find).and_then(optimize::timing).map(|w| format!(" {w}")).unwrap_or_default();
@@ -1081,6 +1088,11 @@ impl App {
                         },
                         Err(e) => format!("{name}: failed. {}", e.trim_start_matches("FAILED: ")),
                     });
+                    if let Some(said) = boot_said {
+                        let _ = state::update(|s| s.boot_checked = Some((Time::now(), said.clone())));
+                        self.reload_state();
+                        self.say(format!("{name}: {said}"));
+                    }
                     self.tweak_states = None;
                     self.harmful = None;
                     self.startup = None;
@@ -4681,10 +4693,13 @@ impl App {
             let rows = shown.into_iter().map(|f| (f.id, f.title.clone(), f.detail.clone(), Some(f))).chain(std::iter::once((
                 "boot",
                 "Debugging-only timer options at startup".to_string(),
-                format!(
-                    "Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.",
-                    harmful::BOOT_OPTIONS.join(", ")
-                ),
+                match &self.st.boot_checked {
+                    Some((when, said)) => format!("Checked {}: {said}", when.format("%d %b %H:%M")),
+                    None => format!(
+                        "Guides set boot options like {} to change the PC's timer; Microsoft documents them for debugging only. Reading them needs admin, so Check looks and removes any that are set.",
+                        harmful::BOOT_OPTIONS.join(", ")
+                    ),
+                },
                 None,
             )));
             for (n, (id, title, detail, f)) in rows.enumerate() {
@@ -4717,7 +4732,19 @@ impl App {
                             ui.label(RichText::new("for the app's maker").color(faint()));
                         } else if running.contains(&pid) {
                             busy_note(ui, "working…");
-                        } else if !busy && text_button(ui, if f.is_some() { "Fix" } else { "Check" }).clicked() {
+                        } else if !busy
+                            && text_button(
+                                ui,
+                                if f.is_some() {
+                                    "Fix"
+                                } else if self.st.boot_checked.is_some() {
+                                    "Check again"
+                                } else {
+                                    "Check"
+                                },
+                            )
+                            .clicked()
+                        {
                             let (script, admin, when) = match f {
                                 Some(f) => (f.fix.clone(), f.admin, f.when),
                                 None => (harmful::boot_script(), true, None),

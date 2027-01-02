@@ -129,6 +129,8 @@ pub struct AppState {
     pub ignored_leftovers: Vec<String>,
     /// Worth undoing entries you said are deliberate, by their key.
     pub ignored_harmful: Vec<String>,
+    /// When Check last read the boot options and what it said, since reading them needs admin.
+    pub boot_checked: Option<(Time, String)>,
     /// Portable programs hidden from Apps, by their own folder or file.
     pub ignored_portable: Vec<String>,
     pub deleted_leftovers: Vec<String>,
