@@ -3220,16 +3220,31 @@ impl App {
                     }
                 });
                 setting_row(ui, "Start from a preset", "Replaces your checks with a ready-made set. Your current checks are backed up first.", |ui| {
-                    let tip = config::PRESETS.iter().map(|p| format!("{}: {}", p.name, p.description)).collect::<Vec<_>>().join("\n\n") + "\n\nClick for the full list in the guide.";
-                    if circle_button(ui, "?", 10.0).on_hover_text(tip).clicked() {
-                        let _ = std::process::Command::new("explorer.exe").arg(presets_help("presets")).spawn();
+                    let rtl = ui.layout().prefer_right_to_left();
+                    let help = |ui: &mut egui::Ui| {
+                        let tip = config::PRESETS.iter().map(|p| format!("{}: {}", p.name, p.description)).collect::<Vec<_>>().join("\n\n") + "\n\nClick for the full list in the guide.";
+                        // Centred on the buttons beside it, which are taller than the round mark.
+                        let h = ui.spacing().interact_size.y + 8.0;
+                        ui.allocate_ui_with_layout(Vec2::new(22.0, h), Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                            if circle_button(ui, "?", 10.0).on_hover_text(tip).clicked() {
+                                let _ = std::process::Command::new("explorer.exe").arg(presets_help("presets")).spawn();
+                            }
+                        });
+                    };
+                    if rtl {
+                        help(ui);
+                        ui.add_space(10.0);
                     }
-                    ui.add_space(14.0);
-                    for p in config::PRESETS.iter().rev() {
+                    // Basic first, reading left to right, whichever way the row is laid out.
+                    let order: Vec<&config::Preset> = if rtl { config::PRESETS.iter().rev().collect() } else { config::PRESETS.iter().collect() };
+                    for p in order {
                         if bordered_button(ui, p.name).on_hover_text(p.description).clicked() {
                             self.preset_confirm = Some(p.id);
                         }
-                        ui.add_space(14.0);
+                        ui.add_space(10.0);
+                    }
+                    if !rtl {
+                        help(ui);
                     }
                 });
                 if reload {
