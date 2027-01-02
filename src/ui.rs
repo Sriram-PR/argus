@@ -5831,12 +5831,18 @@ impl App {
                 ui.label(RichText::new("Notifications when something changes").color(fg()));
             });
             ui.add_space(16.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("argus is provided as is, without warranty; you use it at your own risk. Read each script before you confirm it. Details in Settings > Credits & licences.").color(dim()).size(12.5),
-                )
-                .wrap(),
-            );
+            ui.horizontal_top(|ui| {
+                // Segoe's Warning glyph; a plain "!" where the icon font didn't load.
+                let mark = if ICONS.get().copied().unwrap_or(false) { RichText::new('\u{E7BA}').font(icon_font(15.0)) } else { RichText::new("!").font(semibold(15.0)) };
+                ui.label(mark.color(signal()));
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("argus is provided as is, without warranty; you use it at your own risk. Read each script before you confirm it. Details in Settings > Credits & licences.").color(dim()).size(12.5),
+                    )
+                    .wrap(),
+                );
+            });
             ui.add_space(14.0);
             button_row(ui, |ui| {
                 if ui.add(flat_button("Start", true)).clicked() {
