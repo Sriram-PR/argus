@@ -543,6 +543,19 @@ pub const TWEAKS: &[Tweak] = &[
         changes: &[Change { path: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked", name: "{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}", value: Val::Text("") }],
     },
     Tweak {
+        id: "recall",
+        category: Category::Ai,
+        name: "Turn off Recall",
+        detail: "Recall stops saving snapshots of your screen, and the snapshots already saved are deleted. Only Copilot+ PCs have Recall.",
+        caution: "Uses the Windows AI policy, for your account and the whole PC. Microsoft documents it for Windows Pro and above; on Home it may have no effect.",
+        power: None,
+        extra: None,
+        changes: &[
+            Change { path: r"HKCU\Software\Policies\Microsoft\Windows\WindowsAI", name: "DisableAIDataAnalysis", value: Val::Dword(1) },
+            Change { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI", name: "DisableAIDataAnalysis", value: Val::Dword(1) },
+        ],
+    },
+    Tweak {
         id: "edge-ai-model",
         category: Category::Ai,
         name: "Stop Edge downloading its AI model",
@@ -805,8 +818,19 @@ pub fn protected_setting(id: &str) -> Option<(&'static str, &'static str)> {
 pub fn not_applicable(id: &str) -> Option<&'static str> {
     match id {
         "wpbt" if !firmware_has_wpbt() => Some("This PC's firmware doesn't have one, so there's nothing to stop."),
+        "recall" if !has_recall() => Some("This PC doesn't have Recall."),
         _ => None,
     }
+}
+
+/// Whether Windows' AI experience package, which Recall and Click to Do run in, is installed for this account.
+/// Read once: it arrives or goes with a Windows update.
+fn has_recall() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        checks::open_key(r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
+            .is_some_and(|k| k.enum_keys().flatten().any(|n| n.starts_with("MicrosoftWindows.Client.AIX_")))
+    })
 }
 
 /// Whether the firmware offers Windows a program to run at startup (its WPBT table), read without admin.
@@ -995,7 +1019,7 @@ fn fresh(path: &str, name: &str) -> Option<Fresh> {
         "InitialKeyboardIndicators" => Is(Val::Text("2147483648")),
         // Policies: not set on a fresh Windows.
         "AllowNewsAndInterests" | "DisableSearchBoxSuggestions" | "DODownloadMode" | "AllowTelemetry" | "PublishUserActivities" | "UploadUserActivities" => Absent,
-        "GenAILocalFoundationalModelSettings" | "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
+        "DisableAIDataAnalysis" | "GenAILocalFoundationalModelSettings" | "DisableAIFeatures" | "DisableCocreator" | "DisableImageCreator" | "DisableGenerativeFill" => Absent,
         // Holds other DirectX settings too; only the tweak's own pair is taken out, see `defaults`.
         "DirectXUserGlobalSettings" => Absent,
         _ => return None,
