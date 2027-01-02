@@ -436,6 +436,17 @@ $items = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
 $left = New-Object System.Collections.Generic.List[object]
 $failed = @()
 $bin = $null
+$fso = $null
+# The Recycle Bin records the folder's long name, while a path can hold its short 8.3 one (C:\Users\RUNNER~1), so
+# two paths count as the same folder when Windows gives both the same short name.
+function Test-SameFolder($a, $b) {{
+    if ($a -eq $b) {{ return $true }}
+    try {{
+        if (-not $script:fso) {{ $script:fso = New-Object -ComObject Scripting.FileSystemObject }}
+        if ($script:fso.FolderExists($a) -and $script:fso.FolderExists($b)) {{ return $script:fso.GetFolder($a).ShortPath -eq $script:fso.GetFolder($b).ShortPath }}
+    }} catch {{ }}
+    $false
+}}
 foreach ($i in $items) {{
     try {{
         switch ($i.kind) {{
@@ -444,7 +455,7 @@ foreach ($i in $items) {{
                 # Opened only for Recycle Bin items, so a shell that won't start can't block the registry and service ones.
                 if (-not $bin) {{ $bin = (New-Object -ComObject Shell.Application).Namespace(10) }}
                 $from = Split-Path -LiteralPath $i.path; $leaf = Split-Path -Leaf $i.path
-                $item = @($bin.Items() | Where-Object {{ $_.ExtendedProperty('System.Recycle.DeletedFrom') -eq $from -and ($_.Name -eq $leaf -or ($_.Name + [IO.Path]::GetExtension($_.Path)) -eq $leaf) }}) | Select-Object -Last 1
+                $item = @($bin.Items() | Where-Object {{ ($_.Name -eq $leaf -or ($_.Name + [IO.Path]::GetExtension($_.Path)) -eq $leaf) -and (Test-SameFolder $_.ExtendedProperty('System.Recycle.DeletedFrom') $from) }}) | Select-Object -Last 1
                 if (-not $item) {{ throw 'not in the Recycle Bin any more' }}
                 $item.InvokeVerb('undelete')
                 for ($n = 0; $n -lt 20 -and -not (Test-Path -LiteralPath $i.path); $n++) {{ Start-Sleep -Milliseconds 100 }}
@@ -637,9 +648,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn short_path(p: &std::path::Path) -> std::path::PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 || n >= buf.len() {
+            return p.to_path_buf();
+        }
+        std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]))
+    }
+
     #[test]
     fn folders_and_shortcuts_go_to_the_recycle_bin_and_come_back() {
-        let root = std::env::temp_dir().join(format!("argus-trace-{} O'Brien [ü]", std::process::id()));
+        // Through the temp folder's short 8.3 name, as an account with a long name has it: the Recycle Bin records
+        // the long one, so Put back has to match either way.
+        let long = std::env::temp_dir().join(format!("argus-trace-{} O'Brien [ü]", std::process::id()));
+        std::fs::create_dir_all(&long).unwrap();
+        let root = short_path(&long);
         let (folder, menu) = (root.join("Acme"), root.join("Menu"));
         std::fs::create_dir_all(folder.join("sub")).unwrap();
         std::fs::write(folder.join("sub").join("a.txt"), "x").unwrap();
